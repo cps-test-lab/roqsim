@@ -87,7 +87,9 @@ them. `stop: true` makes it look ahead and meet what is in its way at a person's
 output declares the probe's `width`, `horizon`, `decel`, `stop_gap`, `wait_gap`, `clear_time`,
 `tau` and `margin` (`WALKER_AVOIDANCE`), and with `steer: none` it steps aside round what stands in its route and
 back (`sidestep`; `sidestep: false` keeps it standing on its route), all of which `roqsim_nav`'s
-docs describe; a world's own key wins. For ORCA, use `steer: orca`.
+docs describe; a world's own key wins. For ORCA, use `steer: orca`. To the avoidance model a
+walker is a person's disc, of radius 0.23 m (the walker output's `agent_radius`);
+`avoidance.agent_radius` sets another, and `radius`, the width it plans with, does not change it.
 
 Both its probe and its model meet only what the walker perceives: what it can see from an eye 1.64 m
 up within 75 degrees of its heading, once it has been in sight 0.4 s, and for 4 s after it went out
