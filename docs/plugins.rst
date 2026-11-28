@@ -631,16 +631,18 @@ has passed, the speed rises to the set speed with the time constant ``tau``.
 
 **A crosser seen coming** is ``margin``. Without it (the default) a mover judges a crosser only once
 it is in its corridor, by who reaches the crossing first. With it, it judges every thing it
-perceives that moves across its way, before it is in the corridor: from both their motions, the
-least distance, centre to centre, the two would come to, for a crossing within ``horizon`` seconds.
-Where that is at least ``margin`` it walks on, going first or letting the other pass well ahead;
-where it is not, it takes the highest speed that keeps ``margin``, the crosser then passing ahead of
-it, and slows to it at ``decel`` from the speed it has, rather than at once. A crosser already in
-the corridor it passes first only with ``margin`` to spare, and otherwise stands ``wait_gap`` short
-of it. While a model steers the mover, the model judges what crosses, and ``margin`` is not read.
-The ``walker`` output declares ``margin: 0.8``. A ``margin`` without ``decel`` would do nothing, and
-is refused at load; a world that sets ``decel: 0`` and no ``margin`` takes no ``margin`` from its
-embodiment.
+perceives that moves across its way, before it is in the corridor: the mover going along its route
+ahead, round its turns as the corridor follows it, and the thing going on as it goes, the least
+distance, centre to centre, the two would come to within ``horizon`` seconds. Where that is at least
+``margin`` it walks on, going first or letting the other pass well ahead; where it is not, it takes
+the highest speed that keeps ``margin``, the crosser then passing ahead of it, and slows to it at
+``decel`` from the speed it has, rather than at once. Where only standing keeps ``margin``, once it
+has slowed to a crawl it is held, as for what is in its way, and sets off after the settle. A
+crosser already in the corridor it passes first only with ``margin`` to spare, and otherwise stands
+``wait_gap`` short of it. While a model steers the mover, the model judges what crosses, and
+``margin`` is not read. The ``walker`` output declares ``margin: 0.8``. A ``margin`` without
+``decel`` would do nothing, and is refused at load; a world that sets ``decel: 0`` and no ``margin``
+takes no ``margin`` from its embodiment.
 
 .. code-block:: yaml
 
@@ -691,17 +693,19 @@ everything that moves, wherever it is: right for a robot under a navigator, whic
 embodiment that stands for a person declares what it sees (``NavOutput.perception``), and then its
 probe and its model meet only what it perceives. Seen is a clear sight line from an eye
 ``eye_height`` above the bottom of its body to a part of the thing -- the centres of up to four of
-its geoms, visual ones included -- within ``fov`` degrees of its heading; walls, shelves, door frames
-and other movers block it, its own body and what it holds do not. What comes into sight is perceived
-once it has been in sight ``reaction`` seconds; what goes out of sight stays perceived ``memory``
-seconds where it really is, then is forgotten. At the first look of a run, what is in sight is
-perceived at once. What already reaches into its body is in its way whether it perceives it or not.
-It looks only at what is within the reach of its probe and its model, so a mover with nothing near
-casts no ray. A world's keys win over what the embodiment declares, each value taken is logged, and
-``perception: false`` keeps a mover seeing everything. The ``walker`` output declares
-``{eye_height: 1.64, fov: 75, memory: 4.0, reaction: 0.4}`` (m, degrees to each side, s, s). A model
-that cannot limit an agent to what its mover perceives (``AvoidanceModel.perceive``) is refused,
-when the world loads, for a mover that perceives and steers by it; ``give_way`` and ``orca`` can.
+its geoms, visual ones included -- within ``fov`` degrees of its heading; walls, shelves, door
+frames and other movers block it, its own body and what it holds do not. What comes into sight is
+perceived once it has been in sight ``reaction`` seconds, a moment out of it (0.2 s) not starting
+that over; what goes out of sight stays perceived ``memory`` seconds where it really is, then is
+forgotten. At the first look of a run, what is in sight is perceived at once. What already reaches
+into its body is in its way whether it perceives it or not. It looks only at what is within the
+reach of its probe and its model, and beyond it by what it and a thing can close within
+``reaction``, so the reaction runs from coming into sight; a mover with nothing near casts no ray. A
+world's keys win over what the embodiment declares, each value taken is logged, and ``perception:
+false`` keeps a mover seeing everything. The ``walker`` output declares ``{eye_height: 1.64, fov:
+75, memory: 4.0, reaction: 0.4}`` (m, degrees to each side, s, s). A model that cannot limit an
+agent to what its mover perceives (``AvoidanceModel.perceive``) is refused, when the world loads,
+for a mover that perceives and steers by it; ``give_way`` and ``orca`` can.
 
 .. code-block:: yaml
 
@@ -716,11 +720,13 @@ expires, and plans around it. The memory is what makes it work -- the grid is st
 merely re-planned would return the same path and drive into the same obstacle for ever. It is
 deliberately not a costmap: a handful of discs, stamped onto a copy of the raster at plan time and
 nowhere else. ``recovery`` is separate again, for a mover that is wedged rather than merely blocked.
-Waiting for traffic is not being wedged: while the probe holds a mover, or its model holds it back
-for another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it
-wants, not only a wall), the time it stands does not count toward ``stuck_time`` -- a model's hold
-for ``yield_time``, as the probe reads a blockage, so a mover stalled for good before an agent
-standing in its way still recovers round it.
+Waiting for traffic is not being wedged: while the probe holds a mover, while its model holds it
+back for another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what
+it wants, not only a wall), and while the probe slows it to let a crosser go first (``margin``),
+the time it waits does not count toward ``stuck_time``. One rule for all three: without
+``reroute`` never, as a mover that promised its path is never talked into a recovery by waiting;
+with ``reroute`` for ``yield_time``, after which what it waits for may stand there for good and
+recovery is how it gets round.
 
 ``steer`` names the local model, resolved from the ``roqsim_nav.avoidance`` registry -- ORCA is one
 implementation, RVO2's solve ported to Python, walls included. Every mover joins the model whether or not it

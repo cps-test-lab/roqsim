@@ -411,3 +411,64 @@ def test_on_its_route_its_probe_leaves_out_a_robot_round_a_corner_it_cannot_yet_
         )
     finally:
         engine.shutdown()
+
+
+def test_its_reaction_runs_from_coming_into_sight_not_from_coming_into_reach(tmp_path):
+    # A robot in sight far off drives toward it: it is perceived the moment it comes within the
+    # reach the walker acts on, its reaction having run while it was still beyond it.
+    # Standing, without stepping aside, it acts on what is within 6.7 m (its probe's reach and
+    # what a thing at a person's pace covers in its horizon); the robot is in sight from 9.2 m.
+    engine = _engine(
+        tmp_path,
+        [
+            _walker("w", (-4.6, 0.0), [(-4.6, 0.0)], speed=0.0, avoidance={"sidestep": False}),
+            _robot("robot", (4.6, 0.6), goals=[(-3.0, 0.6)], speed=0.46),
+        ],
+    )
+    try:
+        nav = _nav(engine, "w")
+        probe = nav._caution
+        reach = probe.lookahead + probe.horizon * 1.5 + 1.0
+        entered = perceived = None
+        for _ in range(int(10.0 / engine.ctx.dt)):
+            engine.step()
+            t = float(engine.ctx.sim_time)
+            assert entered is not None or _in_sight(engine, "w", "robot") or t < 0.2
+            if entered is None and np.linalg.norm(_xy(engine, "robot") - _xy(engine, "w")) <= reach:
+                entered = t
+            if perceived is None and "robot" in _names(nav, nav._sight.perceived):
+                perceived = t
+        assert entered is not None and perceived is not None
+        assert perceived - entered < 0.1, (
+            f"perceived {perceived - entered:.2f} s after it came within reach, in sight all along"
+        )
+    finally:
+        engine.shutdown()
+
+
+def test_a_moment_out_of_sight_does_not_start_its_reaction_over():
+    # A thing in sight 0.25 s, out of it for one tick, then in sight again: perceived 0.4 s after
+    # it first came into sight, not 0.4 s after it came back.
+    from types import SimpleNamespace
+
+    from roqsim_nav.perception import Sight
+
+    sight = Sight({"reaction": 0.4})
+    sight.attach([])
+    sight._bottom = 0.0
+    tick = 1.0 / 60.0
+    ctx = SimpleNamespace(model=None, data=SimpleNamespace(geom_xpos=np.array([[2.0, 0.0, 0.3]])))
+    things = {7: np.array([0])}
+    first, perceived, n = None, None, 0
+
+    def sees(*_args):
+        return not (0.25 <= n * tick < 0.25 + tick)  # out of sight for one tick at 0.25 s
+
+    sight._sees = sees
+    sight.look(ctx, 0.0, (0.0, 0.0), 0.0, {}, 10.0)  # the run's first look: nothing yet
+    for n in range(1, 60):
+        t = n * tick
+        if 7 in sight.look(ctx, t, (0.0, 0.0), 0.0, things, 10.0) and perceived is None:
+            perceived = t
+        first = first if first is not None else t
+    assert perceived - first == pytest.approx(0.4, abs=tick + 1e-9)

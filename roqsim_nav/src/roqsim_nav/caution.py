@@ -182,6 +182,8 @@ class CautionProbe:
         #: Whether it judges crossers ahead this tick (``margin``): set by its navigator, which
         #: leaves it off while the mover steps aside, when what it meets is already its business.
         self.anticipating = True
+        #: The speed its navigator is pacing it at, set before each check, or ``None``.
+        self.pace: float | None = None
         #: How fast each thing moved, over the last :data:`_SLOWING_WINDOW`: thing -> [(t, speed)].
         self._speeds: dict[int, list] = {}
         #: ``(sim time, *_moving())`` of the tick last looked at.
@@ -402,7 +404,17 @@ class CautionProbe:
         if graded:
             gap, points, hold = self._grade(things, speed, steering, origin_xy, heading)
             if self.margin > 0.0 and not steering and self.anticipating:
-                self.ease = self._anticipate(origin_xy, heading, speed, now)
+                self.ease, crossers = self._anticipate(origin_xy, heading, speed, now, path)
+                if (
+                    not hold
+                    and self.ease is not None
+                    and self.ease <= _EASE_HOLD
+                    and (self.pace is None or self.pace <= _EASE_HOLD)
+                ):
+                    # No speed keeps the margin and it has slowed to a crawl: it waits for the
+                    # crosser as for what is in its way, held, with the settle after.
+                    hold, points = True, points + list(crossers)
+                    self.ease = None
         else:
             hold = gap is not None
         self.gap = gap
@@ -498,58 +510,59 @@ class CautionProbe:
         v = np.asarray(t["v"], dtype=float)
         return self._first(t, origin, heading, speed) and _miss(rel, v, h, speed) >= self.margin
 
-    def _anticipate(self, origin, heading: float, speed: float, now: float) -> float | None:
-        """The speed to slow to for what crosses its way ahead, judged from its motion before it is
-        in the corridor: ``None`` where nothing asks it to slow.
+    def _anticipate(self, origin, heading: float, speed: float, now: float, path=None):
+        """``(ease, crossers)``: the speed to slow to for what crosses its way ahead, judged from
+        its motion before it is in the corridor (``None`` where nothing asks it to slow), and the xy
+        of each crosser it slows for.
 
-        Each perceived thing moving across its way (more across it than half as fast along it, and
-        at :data:`_JUDGED` or faster)
-        whose way crosses its own ahead within ``horizon`` seconds is judged by the least distance,
-        centre to centre, the two would come to, each going on as it goes now. Where that is at
-        least ``margin`` at the mover's speed, it walks on: it goes first, or the other passes well
-        ahead. Where it is not, it takes the highest speed that keeps ``margin`` -- slower, the
-        other passes ahead of it -- or, where none does, the one that keeps the most. Where it gets
-        to the crossing first (:meth:`_first`) and the other is slowing, it walks on. What stands,
-        or goes along its way, is the corridor's to meet."""
-        h = np.array([math.cos(heading), math.sin(heading)])
-        n = np.array([-h[1], h[0]])
+        Its way is its route ahead, as the corridor lays it (:meth:`_legs`): along the path round
+        its turns, not straight on along its heading. Each perceived thing moving at
+        :data:`_JUDGED` or faster is judged against the mover going along that way by the least
+        distance, centre to centre, the two come to within ``horizon`` seconds (exact, leg by leg);
+        it counts when it comes nearest within the horizon, moving across the way there (more across
+        it than half as fast along it). Where that distance is at least ``margin`` at the mover's
+        speed, it walks on: it goes first, or the other passes well ahead. Where it is not, it takes
+        the highest speed that keeps ``margin`` -- slower, the other passes ahead of it -- or, where
+        none does, the one that keeps the most. Where it gets to the crossing first (:meth:`_first`)
+        and the other is slowing, it walks on. What stands, or goes along its way, is the
+        corridor's to meet."""
         o = np.asarray(origin, dtype=float)
-        ease = None
         velocity = self._tick[4] if self._tick is not None else {}
+        if not velocity:
+            return None, []
+        way = _Way(self._legs(o, heading, path))
+        speeds = speed * np.arange(_EASE_STEPS, -1, -1) / _EASE_STEPS  # fastest first
+        ease, crossers = None, []
         for thing, v in velocity.items():
             if self.perceived is not None and thing not in self.perceived:
                 continue
             v = np.asarray(v, dtype=float)
-            v_lat, v_along = float(v @ n), float(v @ h)
-            if float(np.linalg.norm(v)) < _JUDGED or abs(v_lat) <= max(
-                _CROSSING, 0.5 * abs(v_along)
-            ):
+            if float(np.linalg.norm(v)) < _JUDGED:
                 continue
-            rel = np.asarray(self._track[thing][-1][1], dtype=float) - o
-            cross = h[0] * v[1] - h[1] * v[0]
-            # where their ways cross: o + s h = xy + u v
-            s = (rel[0] * v[1] - rel[1] * v[0]) / cross
-            u = (rel[0] * h[1] - rel[1] * h[0]) / cross
-            if s < 0.0 or u < 0.0 or min(u, s / max(speed, 1e-6)) > self.horizon:
+            xy = np.asarray(self._track[thing][-1][1], dtype=float)
+            d_now, t_now = way.closest(xy, v, speed, self.horizon)
+            if t_now <= 1e-6 or t_now >= self.horizon - 1e-6:
+                continue  # drawing apart already, or nearest beyond the horizon
+            d = way.direction(speed * t_now)
+            v_along = float(v @ d)
+            v_lat = float(d[0] * v[1] - d[1] * v[0])
+            if abs(v_lat) <= max(_CROSSING, 0.5 * abs(v_along)):
                 continue
-            if _miss(rel, v, h, speed) >= self.margin:
+            if d_now >= self.margin:
                 continue
-            first = self._first({"xy": o + rel, "v": v}, o, heading, speed)
+            here = math.atan2(float(d[1]), float(d[0]))
+            back = way.at(np.array([speed * t_now]))[0] - d * speed * t_now
+            first = self._first({"xy": xy, "v": v}, back, here, speed)
             if first and self._slowing(thing):
                 # It gets there first and the other is giving way to it: it keeps going first,
                 # as the one ahead does between two people, rather than both giving way alike.
                 continue
-            best, keep = 0.0, -1.0
-            for k in range(_EASE_STEPS, -1, -1):
-                vw = speed * k / _EASE_STEPS
-                d = _miss(rel, v, h, vw)
-                if d >= self.margin:
-                    best = vw
-                    break
-                if d > keep + 1e-9:
-                    best, keep = vw, d
+            least = np.array([way.closest(xy, v, vw, self.horizon)[0] for vw in speeds])
+            keeps = np.flatnonzero(least >= self.margin)
+            best = float(speeds[keeps[0]]) if keeps.size else float(speeds[int(np.argmax(least))])
             ease = best if ease is None else min(ease, best)
-        return ease
+            crossers.append(xy)
+        return ease, crossers
 
     def _slowing(self, thing: int) -> bool:
         """Whether ``thing`` has slowed by more than :data:`_SLOWING` within the last
@@ -899,6 +912,58 @@ _JUDGED = 0.2
 
 #: Speeds tried, between standing and the mover's own, for the highest that lets a crosser go first.
 _EASE_STEPS = 20
+
+#: Eased to this speed or less (m/s) and slowed to it, a mover is held for the crosser instead.
+_EASE_HOLD = 0.05
+
+
+class _Way:
+    """The route ahead as a polyline from the mover: where it is ``s`` metres along it, and the
+    direction it runs there."""
+
+    def __init__(self, legs):
+        pts = [np.asarray(legs[0][0], dtype=float)] + [np.asarray(b, dtype=float) for _, b in legs]
+        self.pts = np.array(pts)
+        seg = np.diff(self.pts, axis=0)
+        self.len = np.linalg.norm(seg, axis=1)
+        self.dir = seg / np.maximum(self.len, 1e-12)[:, None]
+        self.cum = np.concatenate([[0.0], np.cumsum(self.len)])
+
+    def at(self, s):
+        s = np.asarray(s, dtype=float)
+        i = np.clip(np.searchsorted(self.cum, s, side="right") - 1, 0, len(self.len) - 1)
+        return self.pts[i] + self.dir[i] * (s - self.cum[i])[..., None]
+
+    def closest(self, xy, v, speed: float, horizon: float):
+        """``(distance, time)``: the least distance between a mover going ``speed`` along the way
+        and a thing at ``xy`` going ``v``, within ``horizon`` seconds, and when."""
+        xy, v = np.asarray(xy, dtype=float), np.asarray(v, dtype=float)
+        if speed <= 1e-9:
+            w, r0 = v, xy - self.pts[0]
+            t = (
+                0.0
+                if float(w @ w) < 1e-12
+                else min(horizon, max(0.0, -float(r0 @ w) / float(w @ w)))
+            )
+            return float(np.linalg.norm(r0 + w * t)), t
+        best, when = np.inf, 0.0
+        for i in range(len(self.len)):
+            t0, t1 = self.cum[i] / speed, min(horizon, self.cum[i + 1] / speed)
+            if t0 > horizon:
+                break
+            # here the mover is at pts[i] + dir[i] * (speed t - cum[i]): both move straight
+            w = v - speed * self.dir[i]
+            r0 = xy - self.pts[i] + self.dir[i] * self.cum[i]
+            ww = float(w @ w)
+            t = t0 if ww < 1e-12 else min(t1, max(t0, -float(r0 @ w) / ww))
+            d = float(np.linalg.norm(r0 + w * t))
+            if d < best:
+                best, when = d, t
+        return best, when
+
+    def direction(self, s: float):
+        i = int(np.clip(np.searchsorted(self.cum, s, side="right") - 1, 0, len(self.len) - 1))
+        return self.dir[i]
 
 
 def _miss(rel, v, heading, speed: float) -> float:

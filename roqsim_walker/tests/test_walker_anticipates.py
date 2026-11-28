@@ -171,3 +171,68 @@ def test_a_world_that_turns_decel_off_does_not_take_the_walkers_margin(tmp_path)
         assert nav._caution.margin == 0.0
     finally:
         engine.shutdown()
+
+
+@pytest.mark.parametrize("dt", [0.5, 1.0])
+def test_a_walker_eased_for_a_crosser_waits_and_does_not_recover(tmp_path, dt, monkeypatch):
+    # Eased to a near standstill to let the robot go first, it is waiting, not stuck: no recovery
+    # backs it off its route.
+    from roqsim_nav.behavior import NavCore
+
+    calls = []
+    start = NavCore.start_recovery
+    monkeypatch.setattr(NavCore, "start_recovery", lambda self: (calls.append(1), start(self)))
+    engine, reach_line = _world(tmp_path, dt)
+    try:
+        body = mujoco.mj_name2id(
+            engine.ctx.model, mujoco.mjtObj.mjOBJ_BODY, engine.ctx.entities.get("w").body
+        )
+        off = 0.0
+        for _ in range(int((reach_line + 6.0) / engine.ctx.dt)):
+            engine.step()
+            off = max(off, abs(float(engine.ctx.data.xpos[body][1])))
+        assert not calls, f"it recovered {len(calls)} times while it waited for the robot"
+        assert off < 0.05, f"it left its route by {off:.2f} m"
+    finally:
+        engine.shutdown()
+
+
+def test_on_a_turning_route_it_judges_a_crosser_on_the_leg_ahead(tmp_path):
+    # It walks east and turns north at a corner; the robot crosses the north leg 0.6 m past the
+    # corner, from west to east -- along its heading while it walks east, across its way once it
+    # has turned. Judged along its route, it slows for the robot before it turns.
+    from test_walker_sees import _engine, _robot, _walker
+
+    line = (4.0 + 0.6) / 0.5
+    engine = _engine(
+        tmp_path,
+        [
+            _walker("w", (-4.0, 0.0), [(0.0, 0.0), (0.0, 4.0)], speed=0.5),
+            _robot("robot", (-1.2, 0.6), goals=[(1.2, 0.6)], speed=0.46, dwell=line - 1.2 / 0.46),
+        ],
+    )
+    try:
+        speeds = _run_speeds(engine, line + 3.0)
+        walking = speeds[speeds[:, 0] > 1.0]
+        slow = walking[walking[:, 1] < 0.85 * 0.5]
+        assert len(slow), "it never slowed for the robot"
+        assert slow[0, 0] <= line - 1.8, (
+            f"it slowed at {slow[0, 0]:.2f} s for a robot crossing its next leg at {line:.2f} s"
+        )
+    finally:
+        engine.shutdown()
+
+
+def _run_speeds(engine, seconds):
+    """The walker's speed per 0.25 s, and nothing else (``_run`` needs this world's robot)."""
+    model, data = engine.ctx.model, engine.ctx.data
+    body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, engine.ctx.entities.get("w").body)
+    last, last_t, speeds = data.xpos[body][:2].copy(), 0.0, []
+    for _ in range(int(seconds / engine.ctx.dt)):
+        engine.step()
+        t = float(engine.ctx.sim_time)
+        if t - last_t >= 0.25:
+            pos = data.xpos[body][:2].copy()
+            speeds.append((t, float(np.linalg.norm(pos - last)) / (t - last_t)))
+            last, last_t = pos, t
+    return np.array(speeds)

@@ -905,6 +905,10 @@ class NavigatorPlugin(Plugin):
             reach += self._sidestep["onset"]
         if self._avoid is not None and self._yields:
             reach = max(reach, float(getattr(self._avoid.model, "neighbor_dist", 0.0)))
+        # Beyond that by as much as it and a thing can close within its reaction time: a thing
+        # it has had in sight that long is perceived the moment it comes within reach, so its
+        # reaction runs from coming into sight, not from coming into reach.
+        reach += self._sight.reaction * (speed + _PACE)
         model, data = ctx.model, ctx.data
         st = self._state
         probe.perceived = self._sight.look(
@@ -1127,21 +1131,13 @@ class NavigatorPlugin(Plugin):
                 present=bool(entity.present) if entity is not None else True,
             )
             wanted = self._avoid.result(self._agent)
-            if self._yields and self._avoid.holds(self._agent):
-                # Held back for traffic by its model: waiting for a mover to pass is not being
-                # stuck, and must not talk it into a recovery -- for `yield_time`, as the probe
-                # reads a blockage. Held longer, by an agent that stands where its way is, it may
-                # be stalled for good, and recovery is how it gets round.
-                now = float(ctx.sim_time)
-                if self._held_since is None:
-                    self._held_since = now
-                if now - self._held_since < self._caution.yield_time:
-                    self._core.forget_progress()
-            else:
-                self._held_since = None
+            model_holds = self._yields and self._avoid.holds(self._agent)
             if self._core.exact:
                 # still an agent the others give way to, but it walks the legs it was given
                 wanted = preferred
+
+        else:
+            model_holds = False
 
         steering = self._avoid is not None and self._yields and not self._core.exact
         path = self._path_ahead()
@@ -1149,7 +1145,12 @@ class NavigatorPlugin(Plugin):
             wanted, path = self._step_aside(ctx, wanted, path)
         # Stepping aside, it is already dealing with what it meets: crossers are not judged ahead.
         self._caution.anticipating = self._aside <= 0.0
-        if self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering):
+        self._caution.pace = self._paced_speed
+        held = self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering)
+        # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
+        # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
+        self._wait(ctx, model_holds or (not held and self._caution.ease is not None))
+        if held:
             # Hold: do NOT advance along the path. Whether the progress clock is rebased with it
             # depends on what is in the way. Traffic will move, so waiting for it must never look
             # like being stuck -- that is what would turn "wait for the robot to pass" into "back up
@@ -1173,6 +1174,21 @@ class NavigatorPlugin(Plugin):
             return
 
         self._output.emit(ctx, self._paced(wanted, step_dt), yaw, step_dt)
+
+    def _wait(self, ctx, waiting: bool) -> None:
+        """Rebase the progress clock while the mover waits for traffic its probe does not hold it
+        for: held back by its model, or eased by its probe for a crosser. As for a hold of the
+        probe: without ``reroute`` always, since a mover that promised its path is never talked into
+        a recovery; with it, for ``yield_time``, after which what it waits for may stand there for
+        good and recovery is how it gets round."""
+        if not waiting:
+            self._held_since = None
+            return
+        now = float(ctx.sim_time)
+        if self._held_since is None:
+            self._held_since = now
+        if not self._caution.reroute or now - self._held_since < self._caution.yield_time:
+            self._core.forget_progress()
 
     def _paced(self, wanted, dt: float):
         """``wanted`` at the speed the way ahead allows (``avoidance.decel``) and, after a hold,
