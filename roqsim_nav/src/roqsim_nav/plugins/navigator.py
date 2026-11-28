@@ -86,7 +86,7 @@ from roqsim.schema import Field
 from roqsim.types import Length
 
 from .._resolve import RegistryError
-from ..avoidance import NO_AGENT, SERVICE_KEY, resolve_model, service_for
+from ..avoidance import NO_AGENT, SERVICE_KEY, AvoidanceModel, resolve_model, service_for
 from ..avoidance import available as avoidance_models
 from ..behavior import NavCore, NavParams, build_tree
 from ..caution import _CROSSING, RETIRED, CautionProbe
@@ -95,6 +95,8 @@ from ..grid import DEFAULT_RESOLUTION, build_grid, grid_key
 from ..handle import NavHandle, Sequencer
 from ..obstacles import holdable_roots
 from ..outputs import available, resolve_output
+from ..perception import DEFAULTS as PERCEPTION_DEFAULTS
+from ..perception import Sight
 from ..planner import GridPlanner
 from ..state import NavState
 
@@ -139,6 +141,17 @@ OUTPUT_KEYS = (
 #: solver treats it as immovable and it shoves anything free it touches, however politely that thing
 #: stopped for it.
 AVOIDANCE_KEYS = ("steer", "stop", "reroute", "params", "sidestep")
+
+#: Why a `margin` without `decel` is refused: it slows a mover at `decel`, and without one it would
+#: be read and do nothing.
+_MARGIN_NEEDS_DECEL = (
+    "'avoidance.margin' needs 'avoidance.decel' > 0: a crosser is let go first by slowing at "
+    "decel, and without it margin would do nothing"
+)
+
+#: How fast a thing it meets is taken to come at it when it decides how far to look (m/s): a
+#: person's free walking speed, 1.34 m/s, rounded up.
+_PACE = 1.5
 
 #: How the planned path is turned into motion.
 #:
@@ -196,6 +209,12 @@ _PROBE_FIELDS = {
         float, default=None, unit="m", doc="disc a blockage marks; default: half the corridor width"
     ),
     "ignore": Field(list, default=[], doc="entities this mover never stops for"),
+    "margin": Field(
+        float,
+        default=0.0,
+        unit="m",
+        doc="with decel: a crosser passes no nearer, as predicted, or it slows to let it go first",
+    ),
 }
 
 #: ``avoidance.sidestep``: how far a mover on its route may leave it to get round what stands in
@@ -228,6 +247,20 @@ AVOIDANCE_SCHEMA = {
         ),
     ),
     **_PROBE_FIELDS,
+}
+
+#: ``perception:``: what a mover sees and how fast it reacts to it (:mod:`roqsim_nav.perception`).
+PERCEPTION_SCHEMA = {
+    "eye_height": Field(
+        float, default=PERCEPTION_DEFAULTS["eye_height"], unit="m", doc="above its body's bottom"
+    ),
+    "fov": Field(float, default=PERCEPTION_DEFAULTS["fov"], unit="deg", doc="to each side"),
+    "memory": Field(
+        float, default=PERCEPTION_DEFAULTS["memory"], unit="s", doc="what went out of sight is kept"
+    ),
+    "reaction": Field(
+        float, default=PERCEPTION_DEFAULTS["reaction"], unit="s", doc="in sight this long to count"
+    ),
 }
 
 #: ``planner:``.
@@ -296,6 +329,9 @@ def _validate_avoidance(config: dict, base_dir) -> list[str]:
         for key, why in RETIRED.items()
         if key in spec
     ]
+    margin, decel = spec.get("margin"), spec.get("decel")
+    if _number(margin) and margin > 0.0 and _number(decel) and decel <= 0.0:
+        errors.append(_MARGIN_NEEDS_DECEL)
     if spec.get("sidestep") is True:
         errors.append(
             "'avoidance.sidestep' is a block, or false to keep a mover standing before what is in "
@@ -490,6 +526,15 @@ class NavigatorPlugin(Plugin):
         "loop": Field(bool, default=False, doc="cycle the route forever"),
         "arrival_radius": Field(float, default=0.25, unit="m", doc="a goal counts as reached"),
         "avoidance": Field(dict, schema=AVOIDANCE_SCHEMA, doc="what it does about the unplanned"),
+        "perception": Field(
+            (dict, bool),
+            default=None,
+            schema=PERCEPTION_SCHEMA,
+            doc=(
+                "it meets only what it sees; default: everything, or what its embodiment declares; "
+                "false: everything, whatever that declares"
+            ),
+        ),
         "params": Field(dict, default={}, doc="this mover's own keys for the steer model"),
         "radius": Field(float, default=None, unit="m", doc="footprint; default: measured"),
         "max_speed": Field(
@@ -534,6 +579,9 @@ class NavigatorPlugin(Plugin):
         self._period = 0.0
         self._started = False
         self._caution: CautionProbe | None = None
+        #: Since when its avoidance model has held it back for traffic, or ``None``.
+        self._held_since: float | None = None
+        self._sight: Sight | None = None
         self._bid = -1
         self._seq = Sequencer()
         self._plan_pending = True
@@ -545,6 +593,8 @@ class NavigatorPlugin(Plugin):
         self._commanded = False
         #: The ``avoidance:`` keys this mover took from its output, as logged at configure.
         self.avoidance_defaults_taken: dict = {}
+        #: The ``perception:`` keys this mover took from its output, as logged at configure.
+        self.perception_taken: dict = {}
         #: ``(sim time, xy)`` of the last tick, for the velocity of a body whose pose is written.
         self._last_pose: tuple[float, np.ndarray] | None = None
         #: The speed the probe's pace has reached (m/s), or ``None`` while nothing paces it.
@@ -597,6 +647,14 @@ class NavigatorPlugin(Plugin):
             if key not in self.ACTIONS:
                 errors.append(f"'actions' names {key!r}; the actions are {', '.join(self.ACTIONS)}")
         errors += _validate_avoidance(config, self.base_dir)
+        perception = config.get("perception")
+        if isinstance(perception, Mapping):
+            errors += Sight.validate(perception)
+        elif perception is True:
+            errors.append(
+                "'perception: true' says nothing: give its keys ({eye_height, fov, memory, "
+                "reaction}), or leave it out for what the embodiment declares"
+            )
         avoid_spec = config.get("avoidance")
         avoid_spec = avoid_spec if isinstance(avoid_spec, dict) else {}
         exact = config.get("route_mode") == "exact"
@@ -719,6 +777,9 @@ class NavigatorPlugin(Plugin):
             # Stepping aside is for a mover on its route that looks ahead; a steered one is taken
             # round by its model.
             declared.pop("sidestep", None)
+        if "decel" in avoid and not float(avoid["decel"] or 0.0) > 0.0 and "margin" not in avoid:
+            # A world that turns slowing at `decel` off turns off with it what slows at `decel`.
+            declared.pop("margin", None)
         taken = {k: v for k, v in declared.items() if k not in avoid}
         if taken:
             logger.info(
@@ -729,6 +790,10 @@ class NavigatorPlugin(Plugin):
             )
         avoid = {**taken, **avoid}
         self.avoidance_defaults_taken = taken
+        if float(avoid.get("margin") or 0.0) > 0.0 and float(avoid.get("decel") or 0.0) <= 0.0:
+            # Checked once the embodiment's keys are in: a world's margin over its embodiment's
+            # decel, or an embodiment that declares a margin and no decel.
+            raise RuntimeError(f"navigator {self.address!r}: {_MARGIN_NEEDS_DECEL}")
         # `avoidance.steer` names the model that gives way for this mover, or 'none' to never
         # deviate. There is no world-level entry to declare: the model appears when a mover asks to
         # be steered, and the first to ask fixes it for the world.
@@ -739,7 +804,7 @@ class NavigatorPlugin(Plugin):
             # Created here, joined at reset. Configure order is deterministic and every configure
             # precedes every reset, so a mover that only opts OUT still finds the model at reset
             # time and can register as something the others must avoid.
-            service_for(ctx, spec, self.base_dir)
+            service = service_for(ctx, spec, self.base_dir)
 
         self._caution = CautionProbe(
             {
@@ -754,6 +819,17 @@ class NavigatorPlugin(Plugin):
             }
         )
         self._caution.attach(ctx, entity)
+        self._sight = self._perception(entity)
+        if self._sight is not None:
+            self._sight.attach(self._caution._own)
+            if self._yields and type(service.model).perceive is AvoidanceModel.perceive:
+                # Refused at load, not at the first step: a world that cannot run should not start.
+                raise RegistryError(
+                    f"navigator {self.address!r}: avoidance model {steer!r} cannot limit an "
+                    f"agent's steering to what its mover perceives, so this mover's `perception` "
+                    f"cannot apply to its steering. Steer it with a model that can (give_way, "
+                    f"orca), or set `perception: false`."
+                )
         # `sidestep: false` keeps it off, whatever its embodiment declares: a world's own key wins.
         side = avoid.get("sidestep")
         self._sidestep = (
@@ -794,6 +870,55 @@ class NavigatorPlugin(Plugin):
                 pose=lambda: self._pose_snapshot,
             ),
         )
+
+    def _perception(self, entity) -> Sight | None:
+        """What this mover perceives: ``perception:`` over what its embodiment declares, each value
+        taken logged; ``None`` for a mover that perceives everything (none declared, or
+        ``perception: false``)."""
+        own = self.config.get("perception")
+        if own is False:
+            return None
+        declared = dict(getattr(self._output, "perception", None) or {})
+        own = dict(own or {})
+        if not declared and not own:
+            return None
+        taken = {k: v for k, v in declared.items() if k not in own}
+        if taken:
+            logger.info(
+                "navigator %s: perception from its %s output: %s",
+                self.entity,
+                type(self._output).__name__,
+                ", ".join(f"{k}={v}" for k, v in sorted(taken.items())),
+            )
+        self.perception_taken = taken
+        return Sight({**declared, **own})
+
+    def _look(self, ctx, speed: float) -> None:
+        """Look once this tick, and tell the probe what it perceives.
+
+        It looks as far as anything could matter to it: as far as its probe reaches at its speed,
+        plus what a thing walking at a person's pace covers in its ``horizon`` and the distance it
+        steps aside from, and, while a model steers it, as far as the model looks."""
+        probe = self._caution
+        reach = max(probe.lookahead, probe.horizon * speed) + probe.horizon * _PACE + 1.0
+        if self._sidestep is not None:
+            reach += self._sidestep["onset"]
+        if self._avoid is not None and self._yields:
+            reach = max(reach, float(getattr(self._avoid.model, "neighbor_dist", 0.0)))
+        model, data = ctx.model, ctx.data
+        st = self._state
+        probe.perceived = self._sight.look(
+            ctx,
+            float(ctx.sim_time),
+            st.pos,
+            st.yaw,
+            probe.things(model),
+            reach,
+            held=probe.held_geoms(model, data),
+        )
+        if self._avoid is not None and self._yields and self._agent != NO_AGENT:
+            names = probe.owner_names
+            self._avoid.perceive(self._agent, [names[o] for o in probe.perceived if o in names])
 
     def _resolve_output(self, ctx, entity):
         """The embodiment, named or probed. ``auto`` reports every reason it tried, not the first."""
@@ -909,6 +1034,9 @@ class NavigatorPlugin(Plugin):
         # name one declared after this mover.
         self._caution.resolve_ignored(ctx)
         self._caution.reset()
+        self._held_since = None
+        if self._sight is not None:
+            self._sight.reset()
         self._accum = 0.0
         self._started = bool(self.config.get("autostart", True))
         # Run N must not inherit run N-1's route, nor its completion latch.
@@ -985,6 +1113,8 @@ class NavigatorPlugin(Plugin):
         if float(np.hypot(wanted[0], wanted[1])) < STOPPED:
             # Its own route asks for no speed: a dwell, or a goal reached.
             self._caution.leg_ended()
+        if self._sight is not None:
+            self._look(ctx, float(self._state.speed))
         if self._avoid is not None:
             preferred = wanted
             entity = ctx.entities.get(self.entity)
@@ -997,6 +1127,18 @@ class NavigatorPlugin(Plugin):
                 present=bool(entity.present) if entity is not None else True,
             )
             wanted = self._avoid.result(self._agent)
+            if self._yields and self._avoid.holds(self._agent):
+                # Held back for traffic by its model: waiting for a mover to pass is not being
+                # stuck, and must not talk it into a recovery -- for `yield_time`, as the probe
+                # reads a blockage. Held longer, by an agent that stands where its way is, it may
+                # be stalled for good, and recovery is how it gets round.
+                now = float(ctx.sim_time)
+                if self._held_since is None:
+                    self._held_since = now
+                if now - self._held_since < self._caution.yield_time:
+                    self._core.forget_progress()
+            else:
+                self._held_since = None
             if self._core.exact:
                 # still an agent the others give way to, but it walks the legs it was given
                 wanted = preferred
@@ -1005,6 +1147,8 @@ class NavigatorPlugin(Plugin):
         path = self._path_ahead()
         if self._sidestep is not None and not self._yields and not self._core.exact:
             wanted, path = self._step_aside(ctx, wanted, path)
+        # Stepping aside, it is already dealing with what it meets: crossers are not judged ahead.
+        self._caution.anticipating = self._aside <= 0.0
         if self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering):
             # Hold: do NOT advance along the path. Whether the progress clock is rebased with it
             # depends on what is in the way. Traffic will move, so waiting for it must never look
@@ -1032,7 +1176,11 @@ class NavigatorPlugin(Plugin):
 
     def _paced(self, wanted, dt: float):
         """``wanted`` at the speed the way ahead allows (``avoidance.decel``) and, after a hold,
-        rising to it with ``avoidance.tau``. Unchanged for a mover that sets neither."""
+        rising to it with ``avoidance.tau``. Unchanged for a mover that sets neither.
+
+        What is in its way slows it at once to the speed of a stop short of it, which is already
+        at ``decel``; a crosser it lets go first (``avoidance.margin``) slows it at ``decel`` from
+        the speed it has."""
         probe = self._caution
         if not probe.enabled or (probe.decel <= 0.0 and probe.tau <= 0.0):
             return wanted
@@ -1041,15 +1189,20 @@ class NavigatorPlugin(Plugin):
             # Standing at a goal, or with nowhere to go: not a hold, so it walks off as it would.
             self._paced_speed = None
             return wanted
-        target = speed if probe.limit is None else min(speed, probe.limit)
+        hard = speed if probe.limit is None else min(speed, probe.limit)
+        soft = hard if probe.ease is None else min(hard, probe.ease)
         now = self._paced_speed
-        if now is None or target <= now:
+        if now is None or hard <= now and soft >= hard:
             # Slowing follows the stop the gap ahead allows, which is already at `decel`.
-            now = target
-        elif probe.tau > 0.0:
-            now += (target - now) * (1.0 - float(np.exp(-dt / probe.tau)))
-        else:
-            now = target
+            now = hard if now is None or probe.ease is None else min(hard, now)
+        if soft < now:
+            now = max(soft, now - probe.decel * dt)
+        elif soft > now:
+            if probe.tau > 0.0:
+                now += (soft - now) * (1.0 - float(np.exp(-dt / probe.tau)))
+            else:
+                now = soft
+        now = min(now, hard)
         self._paced_speed = now
         return np.asarray(wanted, dtype=float) * (now / speed)
 

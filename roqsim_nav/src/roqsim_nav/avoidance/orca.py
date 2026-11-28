@@ -28,6 +28,10 @@ logger = logging.getLogger(__name__)
 _MAX_NEIGHBORS = 10
 _OBSTACLE_HORIZON = 2.0
 
+#: Slower than this share of its preferred speed, an agent another agent's half-plane rules out is
+#: held for traffic (:meth:`OrcaModel.holds`); one slowed by walls alone is not.
+_HELD = 0.5
+
 
 class OrcaModel(AvoidanceModel):
     """ORCA over every agent of the world, solved agent by agent each step."""
@@ -45,6 +49,8 @@ class OrcaModel(AvoidanceModel):
         self._agents: list[dict] = []
         self._edges = Edges()
         self._excluded: dict[int, set[int]] = {}
+        #: What each agent's mover perceives, as agent ids; an agent not here sees every other.
+        self._perceived: dict[int, set[int]] = {}
         self.neighbor_dist = 4.0
         self.time_horizon = 3.0
         #: The gap two agents keep passing (m), and how much more for each m/s they close at (s).
@@ -99,6 +105,9 @@ class OrcaModel(AvoidanceModel):
     def exclude(self, aid, other) -> None:
         self._excluded.setdefault(aid, set()).add(other)
 
+    def perceive(self, aid, others) -> None:
+        self._perceived[aid] = set(others)
+
     def submit(self, aid, pos, vel, pref_vel, *, present: bool = True) -> None:
         if aid == NO_AGENT:
             return
@@ -135,10 +144,11 @@ class OrcaModel(AvoidanceModel):
                 _OBSTACLE_HORIZON,
             )
             skip = self._excluded.get(i, ())
+            sees = self._perceived.get(i)
             range_sq = agent["neighbor_dist"] ** 2
             near = []
             for j in present:
-                if j == i or j in skip:
+                if j == i or j in skip or (sees is not None and j not in sees):
                     continue
                 d = agents[j]["pos"] - pos
                 dist_sq = float(d[0] * d[0] + d[1] * d[1])
@@ -159,10 +169,25 @@ class OrcaModel(AvoidanceModel):
                 for _, j in near[:_MAX_NEIGHBORS]
             ]
             agent["new"] = np.array(new_velocity(walls, others, agent["max_speed"], agent["pref"]))
+            # Held for traffic: what it wants is ruled out by another agent, not only by walls.
+            pref = agent["pref"]
+            agent["held"] = bool(
+                np.hypot(*agent["new"]) < _HELD * np.hypot(*pref)
+                and any(
+                    line is not None
+                    and (line[2] * (line[1] - pref[1]) - line[3] * (line[0] - pref[0])) > 0.0
+                    for line in others
+                )
+            )
         for agent in agents:
             if agent["yields"]:
                 # What it chose becomes what it moves at, for the others' next solve and its own.
                 agent["vel"] = agent["new"] if agent["present"] else np.zeros(2)
+
+    def holds(self, aid) -> bool:
+        if aid == NO_AGENT:
+            return False
+        return bool(self._agents[aid].get("held", False))
 
     def result(self, aid) -> np.ndarray:
         if aid == NO_AGENT:
@@ -177,10 +202,12 @@ class OrcaModel(AvoidanceModel):
         return np.array(agent["new"], dtype=float)
 
     def reset(self) -> None:
+        self._perceived = {}
         for agent in self._agents:
             agent["pref"] = np.zeros(2)
             agent["vel"] = np.zeros(2)
             agent["new"] = np.zeros(2)
+            agent["held"] = False
             # Nowhere until it is submitted again: a run does not start from where the last one
             # left its agents.
             agent["present"] = False
