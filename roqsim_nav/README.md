@@ -197,9 +197,12 @@ not a costmap — a handful of discs, stamped onto a copy of the raster at plan 
 `recovery` is separate again, for a mover that is wedged rather than merely blocked: after
 `stuck_time` without progress it backs away from the blocker and re-plans. Progress is `stuck_eps`,
 or for a mover whose speed covers less than that in `stuck_time`, half what it does cover: a slow
-mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one its model holds
-back for another agent (`AvoidanceModel.holds`; `orca` tells), for `yield_time`, as the probe reads a
-blockage: waiting for traffic is not being wedged. **Nothing in the
+mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one waiting for
+traffic: held by its probe, held back by its model for another agent (`AvoidanceModel.holds`; `orca`
+tells), or slowed or held by its probe to let a crosser go first (`margin`). One rule for all of
+them: without `reroute` a mover that waits never recovers, however long it waits; with `reroute`
+the wait does not count for `yield_time`, after which what it waits for may stand there for good
+and recovery is how it gets round (`docs/plugins.rst`). **Nothing in the
 navigator's path is random** — give_way, the probe, recovery and the planner are all deterministic
 functions of the world, and the only draw anywhere here is a walker's dwell at a waypoint. Two runs
 of the same world are identical to the bit. What an opponent's path is *not* independent of is the

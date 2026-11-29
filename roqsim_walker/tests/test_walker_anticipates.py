@@ -219,12 +219,15 @@ def test_on_a_turning_route_it_judges_a_crosser_on_the_leg_ahead(tmp_path):
         assert slow[0, 0] <= line - 1.8, (
             f"it slowed at {slow[0, 0]:.2f} s for a robot crossing its next leg at {line:.2f} s"
         )
+        # And where: on the first leg, short of the corner by more than the corner it cuts.
+        assert slow[0, 2] <= -0.4, f"it slowed {-slow[0, 2]:.2f} m before the corner"
     finally:
         engine.shutdown()
 
 
 def _run_speeds(engine, seconds):
-    """The walker's speed per 0.25 s, and nothing else (``_run`` needs this world's robot)."""
+    """The walker's speed per 0.25 s, with when and where (``_run`` needs this world's robot):
+    rows of ``(t, speed, x, y)``."""
     model, data = engine.ctx.model, engine.ctx.data
     body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, engine.ctx.entities.get("w").body)
     last, last_t, speeds = data.xpos[body][:2].copy(), 0.0, []
@@ -233,6 +236,6 @@ def _run_speeds(engine, seconds):
         t = float(engine.ctx.sim_time)
         if t - last_t >= 0.25:
             pos = data.xpos[body][:2].copy()
-            speeds.append((t, float(np.linalg.norm(pos - last)) / (t - last_t)))
+            speeds.append((t, float(np.linalg.norm(pos - last)) / (t - last_t), *pos))
             last, last_t = pos, t
     return np.array(speeds)

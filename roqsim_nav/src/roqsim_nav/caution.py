@@ -184,6 +184,11 @@ class CautionProbe:
         self.anticipating = True
         #: The speed its navigator is pacing it at, set before each check, or ``None``.
         self.pace: float | None = None
+        #: Points of what the mover is to stand for where it is, set by its navigator each tick (a
+        #: walker stepped aside with no heading free); ``None`` for none. Slowed at ``decel`` and
+        #: held once at a crawl, as for a crosser no speed keeps the margin for; held at once
+        #: without ``decel``.
+        self.stand: list | None = None
         #: How fast each thing moved, over the last :data:`_SLOWING_WINDOW`: thing -> [(t, speed)].
         self._speeds: dict[int, list] = {}
         #: ``(sim time, *_moving())`` of the tick last looked at.
@@ -415,8 +420,16 @@ class CautionProbe:
                     # crosser as for what is in its way, held, with the settle after.
                     hold, points = True, points + list(crossers)
                     self.ease = None
+            if not hold and self.stand:
+                if self.pace is None or self.pace <= _EASE_HOLD:
+                    hold, points = True, points + list(self.stand)
+                    self.ease = None
+                else:
+                    self.ease = 0.0
         else:
-            hold = gap is not None
+            hold = gap is not None or bool(self.stand)
+            if self.stand and gap is None:
+                points = list(self.stand)
         self.gap = gap
         if hold:
             self._clear_since = None

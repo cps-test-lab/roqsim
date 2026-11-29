@@ -156,10 +156,9 @@ def test_stepping_round_a_robot_by_a_corner_it_passes_the_corner_and_does_not_tu
         engine.shutdown()
 
 
-def test_stepped_aside_with_no_heading_free_it_stands(tmp_path, monkeypatch):
-    """Off its route, beside the robot it steps round, with no heading free it stands, slowing at
-    ``decel``: walking its route on from there would pass the robot, standing, closer than its
-    clearance."""
+def _boxed_beside_a_robot(tmp_path, monkeypatch):
+    """A walker at 0.8 m/s stepped aside beside a robot standing on its route, before it, from
+    when on no heading is free: ``(engine, its navigator, where it was then)``."""
     import roqsim_nav.plugins.navigator as navigator
 
     robot = {
@@ -172,24 +171,50 @@ def test_stepped_aside_with_no_heading_free_it_stands(tmp_path, monkeypatch):
         "name": "robot",
     }
     engine = _engine(tmp_path, [_walker("w", (-3.0, 0.0), (4.0, 0.0), speed=0.8), robot])
+    steps = int(0.05 / engine.ctx.dt)
+    for _ in range(int(8.0 / 0.05)):
+        for _ in range(steps):
+            engine.step()
+        xy = _xy(engine, "w")
+        if xy[1] < -0.5:
+            break
+    # Beside the robot, before it: its route on from here passes the robot 0.47 m from its
+    # centre, out of the probe's corridor and within the clearance.
+    assert xy[1] < -0.5 and xy[0] < -0.3, f"it did not step aside before the robot: {xy}"
+    monkeypatch.setattr(navigator.NavigatorPlugin, "_freest", lambda *a, **k: None)
+    nav = next(
+        p for p in engine.plugins if isinstance(p, navigator.NavigatorPlugin) and p.entity == "w"
+    )
+    return engine, nav, xy
+
+
+def test_stepped_aside_with_no_heading_free_it_stands(tmp_path, monkeypatch):
+    """Off its route, beside the robot it steps round, with no heading free it stands, slowing at
+    ``decel`` and then held by its probe, as for what is in its way: walking its route on from
+    there would pass the robot, standing, closer than its clearance."""
+    engine, nav, xy = _boxed_beside_a_robot(tmp_path, monkeypatch)
     try:
-        steps = int(0.05 / engine.ctx.dt)
-        for _ in range(int(8.0 / 0.05)):
-            for _ in range(steps):
-                engine.step()
-            xy = _xy(engine, "w")
-            if xy[1] < -0.5:
-                break
-        # Beside the robot, before it: its route on from here passes the robot 0.47 m from its
-        # centre, out of the probe's corridor and within the clearance.
-        assert xy[1] < -0.5 and xy[0] < -0.3, f"it did not step aside before the robot: {xy}"
-        # From here on no heading is free.
-        monkeypatch.setattr(navigator.NavigatorPlugin, "_freest", lambda *a, **k: None)
         track = _run(engine, 3.0, ["w"])["w"]
         moved = float(np.linalg.norm(track[-1] - xy))
         # At 0.8 m/s and 1 m/s2 it stands within 0.32 m, and a tick or two before it starts to.
         assert moved < 0.45, f"it walked on {moved:.2f} m"
         assert float(np.linalg.norm(track[-1] - track[len(track) // 2])) < 0.01, "it did not stand"
+        assert nav._caution.blocked, "it stands without its probe holding it"
+    finally:
+        engine.shutdown()
+
+
+def test_boxed_in_aside_then_sent_an_exact_route_it_walks_it(tmp_path, monkeypatch):
+    """Standing aside with no heading free, then sent a route walked as given: it does not step
+    aside on that route, so nothing boxes it in any more, and it walks the route."""
+    engine, nav, xy = _boxed_beside_a_robot(tmp_path, monkeypatch)
+    try:
+        _run(engine, 2.0, ["w"])
+        nav.send_goals([(xy[0] + 3.0, xy[1])], exact=True)
+        track = _run(engine, 5.0, ["w"])["w"]
+        # Arrived, it goes on with the route its world gives it.
+        least = float(np.linalg.norm(track - (xy[0] + 3.0, xy[1]), axis=1).min())
+        assert least < 0.05, f"it did not walk its exact route: it came {least:.2f} m from its end"
     finally:
         engine.shutdown()
 

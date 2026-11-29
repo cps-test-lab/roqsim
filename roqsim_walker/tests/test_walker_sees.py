@@ -472,3 +472,35 @@ def test_a_moment_out_of_sight_does_not_start_its_reaction_over():
             perceived = t
         first = first if first is not None else t
     assert perceived - first == pytest.approx(0.4, abs=tick + 1e-9)
+
+
+@pytest.mark.parametrize("hidden, restarts", [(0.18, False), (0.24, True)])
+def test_out_of_sight_longer_than_its_grace_it_starts_its_reaction_over(hidden, restarts):
+    # Out of sight just under GRACE (0.2 s), the reaction runs on from first sight; just over it,
+    # the thing is a new sighting, perceived 0.4 s after it came back.
+    from types import SimpleNamespace
+
+    from roqsim_nav.perception import GRACE, Sight
+
+    assert GRACE == pytest.approx(0.2)
+    sight = Sight({"reaction": 0.4})
+    sight.attach([])
+    sight._bottom = 0.0
+    tick = 0.01
+    ctx = SimpleNamespace(model=None, data=SimpleNamespace(geom_xpos=np.array([[2.0, 0.0, 0.3]])))
+    things = {7: np.array([0])}
+    step = 0
+    gone, back = 0.1, 0.1 + hidden
+
+    def sees(*_args):
+        return not (gone <= step * tick < back - 1e-9)
+
+    sight._sees = sees
+    sight.look(ctx, 0.0, (0.0, 0.0), 0.0, {}, 10.0)  # the run's first look: nothing yet
+    perceived = None
+    for step in range(1, 120):
+        t = step * tick
+        if 7 in sight.look(ctx, t, (0.0, 0.0), 0.0, things, 10.0) and perceived is None:
+            perceived = t
+    expected = back + 0.4 if restarts else tick + 0.4
+    assert perceived == pytest.approx(expected, abs=tick + 1e-9)

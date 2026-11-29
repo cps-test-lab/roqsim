@@ -856,7 +856,9 @@ class NavigatorPlugin(Plugin):
             else None
         )
         self._aside = 0.0  # the largest offset of the step aside under way, 0 when on the route
-        self._boxed = False  # stepped aside, with no heading free: it stands
+        #: Stepped aside with no heading free, the points of the standing things that box it in,
+        #: for the probe to stand it for; ``None`` when nothing does.
+        self._boxed = None
         self._side = 0  # the side it stepped to, left 1, right -1; 0 until it has chosen
         self._chosen = None  # (sim time, heading) of the last choice of the freest way
 
@@ -1049,7 +1051,7 @@ class NavigatorPlugin(Plugin):
         self._last_pose = None
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
         self._aside, self._side, self._chosen = 0.0, 0, None
-        self._boxed = False
+        self._boxed = None
         self._state.waypoints[0] = (x, y)
         # Built again on the first tick, against this run's world.
         self._core.planner = None
@@ -1166,17 +1168,16 @@ class NavigatorPlugin(Plugin):
         path = self._path_ahead()
         if self._sidestep is not None and not self._yields and not self._core.exact:
             wanted, path = self._step_aside(ctx, wanted, path)
+        else:
+            # Not stepping aside this tick (an exact route, a model steering): nothing boxes it in.
+            self._boxed = None
         # Stepping aside, it is already dealing with what it meets: crossers are not judged ahead.
         self._caution.anticipating = self._aside <= 0.0
         self._caution.pace = self._paced_speed
+        # Off its route with no heading free, it stands: the probe slows it at `decel` and holds it
+        # once at a crawl, as for a crosser no speed keeps the margin for, the settle after.
+        self._caution.stand = self._boxed
         held = self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering)
-        if self._boxed and not held:
-            # Off its route with no heading free, it stands: slowing to a standstill at `decel`, as
-            # for a crosser it lets go first, or held where it has no `decel` to slow at.
-            if self._caution.decel > 0.0:
-                self._caution.ease = 0.0
-            else:
-                held = True
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
         self._wait(ctx, model_holds or (not held and self._caution.ease is not None))
@@ -1275,7 +1276,7 @@ class NavigatorPlugin(Plugin):
         round beside its route counts as passed once it is past it along the route. The route is
         left and rejoined as events (``sidestep``, ``sidestep_back``), with the offset.
         """
-        self._boxed = False
+        self._boxed = None
         speed = float(np.hypot(wanted[0], wanted[1]))
         if speed < 1e-9 or not path:
             return wanted, path
@@ -1306,11 +1307,14 @@ class NavigatorPlugin(Plugin):
                 if self._aside > 0.0:
                     way = float(np.arctan2(wanted[1], wanted[0]))
                     _, _, on = probe._ahead(ctx, pos, way, path, reach, now, width=wide)
-                    self._boxed = any(
-                        math.hypot(t["v_lat"], t["v_along"]) < _CROSSING
-                        and _in_way(t, speed, horizon)
+                    standing = [
+                        p
                         for t in on
-                    )
+                        if math.hypot(t["v_lat"], t["v_along"]) < _CROSSING
+                        and _in_way(t, speed, horizon)
+                        for p in t["points"]
+                    ]
+                    self._boxed = standing or None
                 return wanted, path
             if self._aside == 0.0:
                 ctx.events.emit(self.entity, "sidestep", at=[float(pos[0]), float(pos[1])])
