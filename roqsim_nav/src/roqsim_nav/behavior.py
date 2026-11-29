@@ -118,6 +118,9 @@ class NavCore:
         #: The current route is walked as given: straight legs between its points, the planner not
         #: asked. Set by a route sent ``exact``, and dropped by the next route.
         self.exact = False
+        #: The mover is beside its route, stepping aside round what is in it: a goal is passed by
+        #: progress along the route, not only within a radius. Set by the controller each tick.
+        self.beside = False
         self.reset()
 
     # -- lifecycle -----------------------------------------------------------------------------
@@ -306,7 +309,12 @@ class NavCore:
             tgt = np.array(st.path[st.path_idx], dtype=float)
             last = st.path_idx == len(st.path) - 1
             radius = st.arrival_radius if last else self.p.waypoint_radius
-            if float(np.linalg.norm(tgt - self._pos)) < radius:
+            reached = float(np.linalg.norm(tgt - self._pos)) < radius
+            if not reached and last and self.beside and not self._dwells():
+                # Beside its route (stepping aside), the goal is passed once the mover is past it
+                # along the route, as the pure pursuit follower has it; one it dwells at it reaches.
+                reached = self._reached_goal()
+            if reached:
                 if last:  # reached the goal
                     lo, hi = st.dwell[st.goal_idx] if st.dwell else (0.0, 0.0)
                     if hi > 0.0:  # pause and stand-idle here for a while
@@ -538,6 +546,11 @@ class NavCore:
         goal_at = self._arc_length(route, len(st.path) - st.path_idx)
         travelled = self._arc_length(route, len(route) - 1) - path_remaining(route, self._pos)
         return travelled >= goal_at - _PROGRESS_EPS
+
+    def _dwells(self) -> bool:
+        """Whether the mover is to dwell at its current goal."""
+        st = self.st
+        return bool(st.dwell) and st.dwell[st.goal_idx][1] > 0.0
 
     def _progress_route(self) -> list[tuple[float, float]]:
         """The polyline progress is measured along: anchor, then the path, then the goals after it.

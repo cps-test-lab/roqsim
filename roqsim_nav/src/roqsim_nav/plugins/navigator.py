@@ -72,6 +72,7 @@ Movers that agree on it share one rasterized grid (see :mod:`roqsim_nav.grid`).
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -415,6 +416,23 @@ def _project(pos, route):
         return np.asarray(pos, dtype=float), 0.0, 0, np.array([1.0, 0.0])
     _, p, left, k, u = best
     return p, left, k, u
+
+
+def _in_way(thing, speed: float, horizon: float) -> bool:
+    """Whether a mover stepping aside at ``speed`` takes ``thing`` (an entry of the probe's
+    ``things``) as in its way: standing, coming the other way or going its way slower, and met
+    within ``horizon`` seconds. Someone coming toward it is in its way even as they step aside
+    themselves, which takes them across its way as fast as toward it: only one moving more across
+    than toward it (more than :data:`_ONCOMING` times as fast) is crossing, and waited for."""
+    v_lat, v_along = thing["v_lat"], thing["v_along"]
+    return (
+        (
+            abs(v_lat) <= max(_CROSSING, 0.5 * abs(v_along))
+            or (v_along < -_CROSSING and abs(v_lat) <= _ONCOMING * -v_along)
+        )
+        and v_along < 0.8 * speed
+        and thing["dist"] / (speed - min(v_along, 0.0)) <= horizon
+    )
 
 
 def _along_route(route, k, point, distance: float):
@@ -838,6 +856,7 @@ class NavigatorPlugin(Plugin):
             else None
         )
         self._aside = 0.0  # the largest offset of the step aside under way, 0 when on the route
+        self._boxed = False  # stepped aside, with no heading free: it stands
         self._side = 0  # the side it stepped to, left 1, right -1; 0 until it has chosen
         self._chosen = None  # (sim time, heading) of the last choice of the freest way
 
@@ -1030,6 +1049,7 @@ class NavigatorPlugin(Plugin):
         self._last_pose = None
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
         self._aside, self._side, self._chosen = 0.0, 0, None
+        self._boxed = False
         self._state.waypoints[0] = (x, y)
         # Built again on the first tick, against this run's world.
         self._core.planner = None
@@ -1104,6 +1124,9 @@ class NavigatorPlugin(Plugin):
         # it has to judge the velocity avoidance produced rather than the raw one. A tick of lag is
         # nothing next to the seconds recovery waits for before it acts.
         self._core.observe(ctx.sim_time, self._state.pos, self._caution.blocker_xy)
+        # Beside its route, stepping aside, it passes a goal it walks round by how far along the
+        # route it is, not within a radius of it: rejoining past a corner, it does not turn back.
+        self._core.beside = self._aside > 0.0
         self._tree.tick()
         if self._core.failure != self._failure_logged:
             self._failure_logged = self._core.failure
@@ -1147,6 +1170,13 @@ class NavigatorPlugin(Plugin):
         self._caution.anticipating = self._aside <= 0.0
         self._caution.pace = self._paced_speed
         held = self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering)
+        if self._boxed and not held:
+            # Off its route with no heading free, it stands: slowing to a standstill at `decel`, as
+            # for a crosser it lets go first, or held where it has no `decel` to slow at.
+            if self._caution.decel > 0.0:
+                self._caution.ease = 0.0
+            else:
+                held = True
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
         self._wait(ctx, model_holds or (not held and self._caution.ease is not None))
@@ -1236,10 +1266,16 @@ class NavigatorPlugin(Plugin):
         keeps from what it passes. Once it has chosen a side it keeps to it, and takes the other
         only where nothing on its own is free; someone coming the other way it passes on the side
         away from them, and on its right when they are on its line, as they do. With nothing in
-        the way, a mover that stepped aside walks back to its route, toward that point.
-        A mover crossing its route is waited for, as before; with no heading free, it stands. The
-        route is left and rejoined as events (``sidestep``, ``sidestep_back``), with the offset.
+        the way, a mover that stepped aside walks back to its route, toward that point, keeping
+        ``sidestep.clearance`` from what it passes off the route: what is within it on the way back
+        has it take the freest heading toward its route.
+        A mover crossing its route is waited for, as before; with no heading free, it walks its
+        route and the probe stands it before what is in it, and off its route, where that would
+        pass someone standing closer than the clearance, it stands where it is. A goal it walks
+        round beside its route counts as passed once it is past it along the route. The route is
+        left and rejoined as events (``sidestep``, ``sidestep_back``), with the offset.
         """
+        self._boxed = False
         speed = float(np.hypot(wanted[0], wanted[1]))
         if speed < 1e-9 or not path:
             return wanted, path
@@ -1257,39 +1293,24 @@ class NavigatorPlugin(Plugin):
         # What it would pass closer than `clearance` is in its way to step round.
         wide = probe.width + 2.0 * side["clearance"]
         _, _, things = probe._ahead(ctx, proj, heading, route[k + 1 :], reach, now, width=wide)
-        # Someone coming toward it is in its way even as they step aside themselves, which takes
-        # them across its way as fast as toward it: only one moving more across than toward it
-        # (more than :data:`_ONCOMING` times as fast) is crossing, and waited for.
-        in_way = [
-            t
-            for t in things
-            if (
-                abs(t["v_lat"]) <= max(_CROSSING, 0.5 * abs(t["v_along"]))
-                or (t["v_along"] < -_CROSSING and abs(t["v_lat"]) <= _ONCOMING * -t["v_along"])
-            )
-            and t["v_along"] < 0.8 * speed
-            and t["dist"] / (speed - min(t["v_along"], 0.0)) <= horizon
-        ]
+        in_way = [t for t in things if _in_way(t, speed, horizon)]
         # Toward a point `back` on along its route, but not past the end of the leg it is on:
         # round a corner, a point beyond it would have it cut the corner.
         target = _along_route(route[: k + 2], k, proj, side["back"])
         if in_way:
-            last = self._chosen
-            if last is not None and now - last[0] < _CHOOSE_EVERY:
-                chosen = last[1]
-            else:
-                # Someone coming the other way is passed on the side away from them, or on its right
-                # where they are on its line: both do, so neither steps into the other's way.
-                oncoming = [t for t in in_way if t["v_along"] < -_CROSSING]
-                prefer = 0
-                if oncoming:
-                    rel = min(oncoming, key=lambda t: t["dist"])["xy"] - pos
-                    # where they are across its route from where it is, left of it positive
-                    across = float(along[0] * rel[1] - along[1] * rel[0])
-                    prefer = 1 if across < -_ON_LINE else -1
-                chosen = self._freest(ctx, pos, heading, offset, target, speed, now, prefer)
-                self._chosen = (now, chosen)
+            chosen = self._choose(ctx, pos, heading, offset, target, speed, now, in_way, along)
             if chosen is None:
+                # With no heading free it walks its route, and the probe stands it before what is
+                # in it; off its route, where that would pass someone standing closer than the
+                # clearance it keeps -- someone else standing aside -- it stands where it is.
+                if self._aside > 0.0:
+                    way = float(np.arctan2(wanted[1], wanted[0]))
+                    _, _, on = probe._ahead(ctx, pos, way, path, reach, now, width=wide)
+                    self._boxed = any(
+                        math.hypot(t["v_lat"], t["v_along"]) < _CROSSING
+                        and _in_way(t, speed, horizon)
+                        for t in on
+                    )
                 return wanted, path
             if self._aside == 0.0:
                 ctx.events.emit(self.entity, "sidestep", at=[float(pos[0]), float(pos[1])])
@@ -1299,25 +1320,72 @@ class NavigatorPlugin(Plugin):
             to = target - pos
             dist = float(np.linalg.norm(to))
             self._aside = max(self._aside, abs(offset))
-            return (to / dist * speed if dist > 1e-9 else wanted), None
+            if dist <= 1e-9:
+                return wanted, None
+            # Back to its route it keeps the clearance it kept stepping aside: what stands beside
+            # the way back, off its route -- someone else still standing aside -- is passed as
+            # what stands in its route is, on the freest heading toward the same point, and on
+            # the side of its route: the way back is toward it.
+            back = float(np.arctan2(to[1], to[0]))
+            _, _, things = probe._ahead(ctx, pos, back, None, reach, now, width=wide)
+            beside = [t for t in things if _in_way(t, speed, horizon)]
+            if beside:
+                toward = -1 if offset > 0.0 else 1
+                chosen = self._choose(
+                    ctx, pos, heading, offset, target, speed, now, beside, along, own=toward
+                )
+                if chosen is not None:
+                    return np.array([np.cos(chosen), np.sin(chosen)]) * speed, None
+            return to / dist * speed, None
         if self._aside > 0.0:
             ctx.events.emit(self.entity, "sidestep_back", offset=round(self._aside, 3))
             self._aside = 0.0
             self._side = 0
         return wanted, path
 
+    def _choose(self, ctx, pos, heading, offset, target, speed, now, in_way, along, own=None):
+        """The heading to step aside on, chosen again every :data:`_CHOOSE_EVERY` seconds; ``own``
+        as for :meth:`_freest`."""
+        last = self._chosen
+        if last is not None and now - last[0] < _CHOOSE_EVERY:
+            return last[1]
+        # Someone coming the other way is passed on the side away from them, or on its right
+        # where they are on its line: both do, so neither steps into the other's way.
+        oncoming = [t for t in in_way if t["v_along"] < -_CROSSING]
+        prefer = 0
+        if oncoming:
+            rel = min(oncoming, key=lambda t: t["dist"])["xy"] - pos
+            # where they are across its route from where it is, left of it positive
+            across = float(along[0] * rel[1] - along[1] * rel[0])
+            prefer = 1 if across < -_ON_LINE else -1
+        chosen = self._freest(ctx, pos, heading, offset, target, speed, now, prefer, own)
+        self._chosen = (now, chosen)
+        return chosen
+
     def _freest(
-        self, ctx, pos, heading: float, offset: float, target, speed: float, now: float, prefer=0
+        self,
+        ctx,
+        pos,
+        heading: float,
+        offset: float,
+        target,
+        speed: float,
+        now: float,
+        prefer=0,
+        own=None,
     ):
         """The heading with the freest way within 90 degrees of ``heading`` and ``sidestep.max`` of
         the route, toward ``target``; ``None`` where none is free.
 
         Of the side it has chosen, or else of ``prefer`` (left 1, right -1, 0 either), only where
-        none on that side or straight on is free the other side's."""
+        none on that side or straight on is free the other side's. ``own`` is a side to turn to
+        that is not chosen: the way back to its route, which leaves the side it stepped to as it
+        was."""
         probe, side = self._caution, self._sidestep
         reach = max(side["onset"], probe.lookahead, probe.horizon * speed)
         goal = float(np.arctan2(target[1] - pos[1], target[0] - pos[0]))
-        own = self._side or prefer
+        side_given = own is not None
+        own = own if side_given else (self._side or prefer)
         costs = []
         for step in range(-6, 7):
             turn = np.deg2rad(15.0 * step)
@@ -1345,7 +1413,7 @@ class NavigatorPlugin(Plugin):
         if not mine:
             return None
         _, step, best = min(mine)
-        if step != 0:
+        if step != 0 and not side_given:
             self._side = 1 if step > 0 else -1
         return best
 

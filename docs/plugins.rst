@@ -672,7 +672,13 @@ with the freest way: of the headings within 90 degrees of its route's, every 15 
 along with ``clearance`` more each side, the one that brings it nearest a point ``back`` metres on
 along its route. It never goes further than ``max`` from its route, steps aside as soon as what is
 in its way is ``onset`` away at its own pace (sooner for what comes the other way), and walks back
-to its route once past. Someone coming the other way it passes on the side away from them, and on
+to its route once past, keeping ``clearance`` on the way back too: what stands beside it, off the
+route, such as someone else still standing aside, it passes on the freest heading toward its route,
+not the shortest. A goal it walks round beside its route, a corner, is passed once it is past it
+along the route, not only within ``arrival_radius`` of it, so it does not turn back for it (one it
+dwells at it reaches). With no heading free it walks its route, standing before what is in it;
+off its route, where that would pass someone standing closer than ``clearance``, it stands where it
+is, slowing at ``decel``. Someone coming the other way it passes on the side away from them, and on
 its right when they are on its line, so two meeting head-on step to opposite sides; once it has
 chosen a side it keeps to it, and takes the other only where nothing on its own is free. A mover
 crossing its route is waited for, as above. Leaving and rejoining the route are events:
