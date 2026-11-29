@@ -119,9 +119,8 @@ def test_a_walker_orca_holds_in_a_doorway_for_a_robot_waits_and_arrives(tmp_path
         engine.shutdown()
 
 
-def test_a_walker_orca_holds_before_a_robot_standing_on_its_route_still_gets_round(tmp_path):
-    # held by a robot that does not move, past `yield_time` it is stalled, and recovery is its way
-    # round: a hold of the model is traffic only that long
+def _standing_robot_on_the_route(tmp_path, reroute):
+    """A walker steering with ``orca`` toward a robot standing on its route, ``orca`` holding it."""
     (tmp_path / "robot.xml").write_text(ROBOT)
     walker = {
         "walker": {"walker": "MaleVisitorWalk", "pose": {"position": {"x": -4.0, "y": 0.0}}},
@@ -132,7 +131,7 @@ def test_a_walker_orca_holds_before_a_robot_standing_on_its_route_still_gets_rou
                     "output": "walker",
                     "speed": 0.5,
                     "goals": [[4.0, 0.0]],
-                    "avoidance": {"steer": "orca", "stop": True},
+                    "avoidance": {"steer": "orca", "stop": True, "reroute": reroute},
                 }
             }
         ],
@@ -154,6 +153,19 @@ def test_a_walker_orca_holds_before_a_robot_standing_on_its_route_still_gets_rou
     engine.ctx.seed = 1
     engine.setup()
     engine.reset()
+    return engine
+
+
+@pytest.mark.parametrize("reroute", [False, True])
+def test_held_by_its_model_it_recovers_only_with_reroute(tmp_path, reroute, monkeypatch):
+    # As for a hold of its probe: a mover that promised its path (`reroute: false`) is never talked
+    # into a recovery by waiting; with `reroute`, past `yield_time` it recovers round what stands.
+    from roqsim_nav.behavior import NavCore
+
+    calls = []
+    start = NavCore.start_recovery
+    monkeypatch.setattr(NavCore, "start_recovery", lambda self: (calls.append(1), start(self)))
+    engine = _standing_robot_on_the_route(tmp_path, reroute)
     try:
         body = mujoco.mj_name2id(
             engine.ctx.model, mujoco.mjtObj.mjOBJ_BODY, engine.ctx.entities.get("w").body
@@ -161,6 +173,10 @@ def test_a_walker_orca_holds_before_a_robot_standing_on_its_route_still_gets_rou
         for _ in range(int(30.0 / engine.ctx.dt)):
             engine.step()
         end = engine.ctx.data.xpos[body][:2]
-        assert np.linalg.norm(end - (4.0, 0.0)) < 0.3, f"it did not get round: it is at {end}"
+        if reroute:
+            assert calls, "it never recovered round the robot standing on its route"
+            assert np.linalg.norm(end - (4.0, 0.0)) < 0.3, f"it did not get round: at {end}"
+        else:
+            assert not calls, f"it recovered {len(calls)} times without reroute"
     finally:
         engine.shutdown()

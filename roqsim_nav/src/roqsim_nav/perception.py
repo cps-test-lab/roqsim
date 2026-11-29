@@ -16,12 +16,13 @@ shelf, a door frame, another mover. The mover's own geoms and what it holds do n
 sight line is cast from the thing to the eye, and reaching the mover is reaching the eye.
 
 **Perceived** is what the mover acts on. What comes into sight is perceived once it has stayed in
-sight ``reaction`` seconds; what goes out of sight stays perceived ``memory`` seconds, where it
-really is, and is then forgotten at once. At the first look of a run, what is in sight is perceived
+sight ``reaction`` seconds, a moment out of it (:data:`GRACE`) not starting that over; what goes
+out of sight stays perceived ``memory`` seconds, where it really is, and is then forgotten at once. At the first look of a run, what is in sight is perceived
 at once: the mover has been standing there.
 
 Cost matters, because this runs on the simulation thread: a mover looks only at the things within
-the reach its navigator gives (what its probe and its model could act on), casts at most
+the reach its navigator gives (what its probe and its model could act on, and beyond it by what
+it and a thing close within ``reaction``, so a reaction runs from coming into sight), casts at most
 :data:`POINTS` rays to each, and none to a thing whose every point is outside its field of view.
 """
 
@@ -40,6 +41,12 @@ POINTS = 4
 
 #: How many other parts of the thing itself a sight line passes before it is taken as blocked.
 _PASSES = 4
+
+#: How long a thing may be out of sight (s) and still be the same sighting, its reaction running
+#: on. A choice: tracking survives blanks of 107 ms and more (Horowitz et al. 2006), and a blink
+#: hides the world about as long; 0.2 s keeps a tick or a leg swinging through the line from
+#: restarting the reaction, and is short beside it.
+GRACE = 0.2
 
 #: Defaults of ``perception:``, for the schema and for a mover that declares only some keys.
 DEFAULTS = {"eye_height": 1.6, "fov": 75.0, "memory": 4.0, "reaction": 0.4}
@@ -84,7 +91,8 @@ class Sight:
         self._looked = False
 
     def eye(self, model, data, xy) -> np.ndarray:
-        """The eye, ``eye_height`` above the bottom of the mover's body (measured once a run)."""
+        """The eye, ``eye_height`` above the bottom of the mover's body, measured the first time it
+        looks after it is attached, once per load, and kept for every run."""
         if self._bottom is None:
             own = np.array(sorted(self._own), dtype=int)
             if own.size:
@@ -120,7 +128,9 @@ class Sight:
             if first or thing in self.perceived or now - since >= self.reaction - 1e-9:
                 self.perceived.add(thing)
         for thing in list(self._since):
-            if thing not in seen:
+            # Out of sight for a moment -- a tick, a leg swinging through the line -- it is still
+            # the same sighting: its reaction runs on.
+            if thing not in seen and now - self._last.get(thing, now) > GRACE:
                 del self._since[thing]
         for thing in list(self.perceived):
             if thing not in seen and now - self._last.get(thing, now) > self.memory:
