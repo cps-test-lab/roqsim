@@ -344,8 +344,8 @@ def _body(engine, name):
 def test_two_steering_walkers_at_a_corner_pass_and_arrive(tmp_path, speed):
     """Case 7 steering with give_way: seeing each other only near the corner, the two pass with
     their bodies at most grazing (a walker's hips reach past the 0.23 m disc it is to the model) and
-    both arrive. At 0.5 m/s they stood face to face where they met, each giving way the same way as
-    the other, and neither arrived."""
+    both arrive. At 0.5 m/s they first meet standing face to face, and get past only by giving
+    way to opposite sides."""
     engine = _engine(tmp_path, _case_people_at_a_corner("give_way", speed))
     model, data = engine.ctx.model, engine.ctx.data
     ga, gb = _body(engine, "w"), _body(engine, "robot")

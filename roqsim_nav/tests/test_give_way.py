@@ -124,9 +124,9 @@ def test_a_head_on_pair_already_apart_keeps_the_side_each_is_on():
 
 def test_two_standing_face_to_face_round_a_corner_give_way_to_opposite_sides():
     """Held where they met at a corner, each wanting to go on into the other, their headings 11
-    degrees apart: they give way to opposite sides in the world. Each judging the other against
-    its own heading, one read the other on its line and the other beside it, and both gave way the
-    same way: they stood, then walked into each other."""
+    degrees apart: they give way to opposite sides in the world. Judged against each one's own
+    heading, one would read the other on its line and the other beside it, and both would give way
+    the same way."""
     model = _model()
     a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
     b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
