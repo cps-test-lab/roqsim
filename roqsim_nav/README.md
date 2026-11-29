@@ -194,6 +194,8 @@ steers by it; `perception: false` keeps a mover seeing everything, as one that d
 around it. The memory is what makes it work at all: the grid is static, so a mover that only
 re-planned would compute the same path and drive into the same obstacle again. It is deliberately
 not a costmap — a handful of discs, stamped onto a copy of the raster at plan time and nowhere else.
+A thing crossing its way is not remembered: it is passing, and the mover waits for it rather than
+going round where it happened to be.
 
 `recovery` is separate again, for a mover that is wedged rather than merely blocked: after
 `stuck_time` without progress it backs away from the blocker and re-plans. Progress is `stuck_eps`,

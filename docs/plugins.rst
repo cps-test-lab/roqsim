@@ -727,7 +727,8 @@ for a mover that perceives and steers by it; ``give_way`` and ``orca`` can.
 expires, and plans around it. The memory is what makes it work -- the grid is static, so a mover that
 merely re-planned would return the same path and drive into the same obstacle for ever. It is
 deliberately not a costmap: a handful of discs, stamped onto a copy of the raster at plan time and
-nowhere else. ``recovery`` is separate again, for a mover that is wedged rather than merely blocked.
+nowhere else. A thing crossing its way is not remembered: it is passing, and the mover waits for it
+rather than going round where it happened to be. ``recovery`` is separate again, for a mover that is wedged rather than merely blocked.
 Waiting for traffic is not being wedged: the probe holding a mover, its model holding it back for
 another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it wants,
 not only a wall), and the probe slowing or holding it to let a crosser go first (``margin``) are all

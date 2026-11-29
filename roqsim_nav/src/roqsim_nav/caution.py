@@ -244,8 +244,11 @@ class CautionProbe:
         self.blocker_xy: np.ndarray | None = None
         #: World xy of EVERY geom in the way of the last check, where each comes nearest the
         #: mover. `reroute` marks all of them, which outlines how far the thing that stopped it
-        #: extends across the corridor.
+        #: extends across the corridor. A thing crossing it is not among them: it is passing, and
+        #: a mark would only send the mover round where it happened to be.
         self.blocker_points: list = []
+        # Of the last grading, the points of the things crossing the corridor (:meth:`_grade`).
+        self._passing: list = []
         #: The things it perceives (:mod:`roqsim_nav.perception`), set by its navigator every tick,
         #: or ``None`` for a mover that perceives everything. A thing it does not perceive is not in
         #: its way unless it already reaches into its body: what touches it, it feels.
@@ -406,8 +409,11 @@ class CautionProbe:
         )
         self.limit = None
         self.ease = None
+        # What a hold marks under `reroute` is what is in its way, never a thing crossing it.
+        passing: list = []
         if graded:
             gap, points, hold = self._grade(things, speed, steering, origin_xy, heading)
+            passing = list(self._passing)
             if self.margin > 0.0 and not steering and self.anticipating:
                 self.ease, crossers = self._anticipate(origin_xy, heading, speed, now, path)
                 if (
@@ -418,6 +424,7 @@ class CautionProbe:
                 ):
                     # No speed keeps the margin and it has slowed to a crawl: it waits for the
                     # crosser as for what is in its way, held, with the settle after.
+                    passing += list(crossers)
                     hold, points = True, points + list(crossers)
                     self.ease = None
             if not hold and self.stand:
@@ -428,6 +435,7 @@ class CautionProbe:
                     self.ease = 0.0
         else:
             hold = gap is not None or bool(self.stand)
+            passing = [p for t in things if _crosses(t) for p in t["points"]]
             if self.stand and gap is None:
                 points = list(self.stand)
         self.gap = gap
@@ -437,7 +445,8 @@ class CautionProbe:
                 self._blocked_since = now
             self._was_blocked = True
             self.blocked = True
-            self.blocker_points = points
+            moving = {id(p) for p in passing}
+            self.blocker_points = [p for p in points if id(p) not in moving]
             self.blocker_xy = min(
                 points, key=lambda p: float(np.linalg.norm(p - np.asarray(origin_xy)))
             )
@@ -599,11 +608,10 @@ class CautionProbe:
         """
         half = self.width / 2.0
         gap, points, hold, limit = None, [], False, None
+        self._passing = []
         for t in things:
             v_lat = t["v_lat"]
-            # Across its way, and more across it than half as fast along it: a walker going the same
-            # way sways a little from side to side and is not crossing.
-            crossing = abs(v_lat) > max(_CROSSING, 0.5 * abs(t["v_along"]))
+            crossing = _crosses(t)
             if crossing and t["dist"] > 0.0:
                 # It has left when its trailing edge is past the far side of the corridor.
                 out = (half - t["lat_lo"]) / v_lat if v_lat > 0 else (t["lat_hi"] + half) / -v_lat
@@ -635,6 +643,8 @@ class CautionProbe:
             if gap is None or t["dist"] < gap:
                 gap = t["dist"]
             points.extend(t["points"])
+            if crossing:
+                self._passing.extend(t["points"])
         self.limit = limit
         return gap, points, hold
 
@@ -991,6 +1001,13 @@ def _miss(rel, v, heading, speed: float) -> float:
 #: How far two extents must overlap to meet: a millimetre, so that what rests flush on a mover's top
 #: is not counted as in its way.
 _TOUCH = 1e-3
+
+
+def _crosses(thing) -> bool:
+    """Whether a thing in the corridor (:meth:`CautionProbe._ahead`) is crossing it: across the way,
+    and more across it than half as fast along it. A walker going the same way sways a little from
+    side to side and is not crossing."""
+    return abs(thing["v_lat"]) > max(_CROSSING, 0.5 * abs(thing["v_along"]))
 
 
 def _held_bodies(model, data, own_geoms) -> set[int]:

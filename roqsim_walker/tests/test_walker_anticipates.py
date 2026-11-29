@@ -197,6 +197,32 @@ def test_a_walker_eased_for_a_crosser_waits_and_does_not_recover(tmp_path, dt, m
         engine.shutdown()
 
 
+@pytest.mark.parametrize("dt", [0.5, 1.0])
+def test_with_reroute_a_crosser_it_waits_for_is_not_planned_round(tmp_path, dt, monkeypatch):
+    # A robot crossing its way is passing: held for it under `reroute`, the walker marks no
+    # blockage where the robot happened to be and stays on its route.
+    from roqsim_nav.planner import GridPlanner
+
+    marks = []
+    add = GridPlanner.add_blockage
+    monkeypatch.setattr(
+        GridPlanner, "add_blockage", lambda self, xy, *a: (marks.append(xy), add(self, xy, *a))[1]
+    )
+    engine, reach_line = _world(tmp_path, dt, avoidance={"reroute": True})
+    try:
+        body = mujoco.mj_name2id(
+            engine.ctx.model, mujoco.mjtObj.mjOBJ_BODY, engine.ctx.entities.get("w").body
+        )
+        off = 0.0
+        for _ in range(int((reach_line + 6.0) / engine.ctx.dt)):
+            engine.step()
+            off = max(off, abs(float(engine.ctx.data.xpos[body][1])))
+        assert not marks, f"it marked the passing robot as a blockage {len(marks)} times"
+        assert off < 0.05, f"it left its route by {off:.2f} m"
+    finally:
+        engine.shutdown()
+
+
 def test_on_a_turning_route_it_judges_a_crosser_on_the_leg_ahead(tmp_path):
     # It walks east and turns north at a corner; the robot crosses the north leg 0.6 m past the
     # corner, from west to east -- along its heading while it walks east, across its way once it
