@@ -44,7 +44,9 @@ grouped by what reads them::
       # `avoidance:` holds three independent capabilities, not a ladder (see AVOIDANCE_KEYS for
       # why), and the probe's tuning.
       radius: 0.3             # m, this mover's disc to the avoidance model (default: measured
-                              #   from its footprint) and the planner's inflation (default: 0.3)
+                              #   from its footprint) and the planner's inflation (default: 0.3);
+                              #   `avoidance.agent_radius`, then what its embodiment declares for
+                              #   avoidance, take precedence for the disc
       max_speed: 1.0          # m/s the avoidance model may command it (default: max(1, 2*speed))
       params: {}              # this mover's own keys for the avoidance model, passed to add_agent
 
@@ -141,7 +143,7 @@ OUTPUT_KEYS = (
 #: mover that does neither is not thereby harmless: a mocap body has no degrees of freedom, so the
 #: solver treats it as immovable and it shoves anything free it touches, however politely that thing
 #: stopped for it.
-AVOIDANCE_KEYS = ("steer", "stop", "reroute", "params", "sidestep")
+AVOIDANCE_KEYS = ("steer", "stop", "reroute", "params", "sidestep", "agent_radius")
 
 #: Why a `margin` without `decel` is refused: it slows a mover at `decel`, and without one it would
 #: be read and do nothing.
@@ -238,6 +240,12 @@ AVOIDANCE_SCHEMA = {
     ),
     "reroute": Field(bool, default=False, doc="plan around what stopped it; needs stop"),
     "params": Field(dict, default={}, doc="the steer model's world-level keys"),
+    "agent_radius": Field(
+        float,
+        default=None,
+        unit="m",
+        doc="its disc to the avoidance model; default: its embodiment's, else radius",
+    ),
     "sidestep": Field(
         (dict, bool),
         default=None,
@@ -333,6 +341,9 @@ def _validate_avoidance(config: dict, base_dir) -> list[str]:
     margin, decel = spec.get("margin"), spec.get("decel")
     if _number(margin) and margin > 0.0 and _number(decel) and decel <= 0.0:
         errors.append(_MARGIN_NEEDS_DECEL)
+    agent_radius = spec.get("agent_radius")
+    if _number(agent_radius) and not (math.isfinite(agent_radius) and agent_radius > 0.0):
+        errors.append("'avoidance.agent_radius' must be a finite number > 0")
     if spec.get("sidestep") is True:
         errors.append(
             "'avoidance.sidestep' is a block, or false to keep a mover standing before what is in "
@@ -1622,9 +1633,13 @@ class NavigatorPlugin(Plugin):
                 self._avoid.exclude(self._agent, name)
 
     def _agent_radius(self, ctx) -> float:
-        """This mover's disc to the avoidance model: the one its embodiment declares for avoidance
-        (:attr:`NavOutput.agent_radius`: a walker's is a person's, whatever footprint it plans
-        with), or else its ``radius`` or measured footprint (:meth:`radius`, the planner's)."""
+        """This mover's disc to the avoidance model: the world's ``avoidance.agent_radius``, or the
+        one its embodiment declares for avoidance (:attr:`NavOutput.agent_radius`: a walker's is a
+        person's, whatever footprint it plans with), or else its ``radius`` or measured footprint
+        (:meth:`radius`, the planner's)."""
+        written = (self.config.get("avoidance") or {}).get("agent_radius")
+        if written is not None:
+            return float(written)
         declared = getattr(self._output, "agent_radius", None)
         if declared is not None:
             return float(declared)
