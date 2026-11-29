@@ -24,13 +24,13 @@ Two properties are what make it work rather than merely move things about:
 
 **It picks a side by the encounter, and by a rule where the encounter does not say.** A mover
 crossing its way is passed behind, on the side it comes from -- crossing by where it means to go,
-for an agent this model moves, so a neighbour pushed sideways by its own giving way is not one; one coming the other way, standing,
-or going the same way is passed on the side it is on, judged from where the two come nearest
-against how they move relative to each other, which both of a pair see alike. For one on its line,
-both give way to their own right, so a head-on pair resolves into a pass rather than into the
-mirror-image dance two greedy avoiders fall into. ``side: left`` mirrors that rule for a
-left-hand-traffic world; every agent in a world must agree, which is why it is set once on the
-model rather than per agent.
+for an agent this model moves, so a neighbour pushed sideways by its own giving way is not one;
+one coming the other way, standing, or going the same way is passed on the side it is on, judged
+from where the two come nearest against how they move relative to each other, which both of a
+pair see alike. For one on its line, both give way to their own right, so a head-on pair resolves
+into a pass rather than into the mirror-image dance two greedy avoiders fall into. ``side: left``
+mirrors that rule for a left-hand-traffic world; every agent in a world must agree, which is why
+it is set once on the model rather than per agent.
 
 **It is deterministic.** No sampling, no state carried between solves, no iteration order
 dependence -- the same encounter replays identically, which is the point of an opponent.
@@ -173,8 +173,8 @@ class GiveWayModel(AvoidanceModel):
         distance = float(np.linalg.norm(rel_p))
         if distance > self.neighbor_dist or distance < _STILL:
             return np.zeros(2)
-        # Our INTENDED velocity against their actual one: reacting to what they are doing rather
-        # than to what they intend is what keeps the two sides of an encounter consistent.
+        # Whether and when they conflict: our INTENDED velocity against their actual one, reacting
+        # to what they are doing. Which way to give way is read from intents below.
         rel_v = pref - they["vel"]
         closing = float(rel_p @ rel_v)
         if closing <= 0.0:  # already separating
