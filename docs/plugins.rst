@@ -544,8 +544,9 @@ Which you want follows from what the mover is *for*:
      - It holds and resumes on the leg it was on. Nothing it meets can alter where it goes.
    * - traffic sharing a corridor, which should get past
      - ``{stop: true, steer: give_way}``
-     - Both sides of a head-on encounter alter course to their own right, so the pair parts instead
-       of stopping nose to nose.
+     - Both sides of a head-on encounter pass each other on the side each is on, or alter course to
+       their own right where they are on one line, so the pair parts instead of stopping nose to
+       nose.
    * - a mover that must reach its goal whatever is parked in the way
      - ``{stop: true, steer: give_way, reroute: true}``
      - It remembers what stopped it and plans around. The only setting that lets an encounter change
@@ -571,8 +572,9 @@ whatever ``radius`` it plans with), or else its ``radius``, or else its measured
 planner's inflation is not changed by it, and ``radius`` does not change a disc its embodiment
 declares. Of the entities without a navigator, only
 one whose body is its tree's root joins: one nested in another rides inside its carrier's disc. ``give_way`` passes a mover crossing its way behind it, on the side it comes
-from, and one standing or going its way on the side away from it; head-on, and for one on its line,
-it gives way to its ``side`` (right by default). ``ignore`` applies to steering as to stopping,
+from, and one coming the other way, standing or going its way on the side it is on, judged from
+where the two come nearest against how they move relative to each other, so both of a pair choose
+alike; for one on its line, it gives way to its ``side`` (right by default). ``ignore`` applies to steering as to stopping,
 in both models.
 
 Two settings are worth knowing before a scene misbehaves. ``lookahead`` is clear corridor measured

@@ -23,11 +23,13 @@ omnidirectional base may strafe if it likes.
 Two properties are what make it work rather than merely move things about:
 
 **It picks a side by the encounter, and by a rule where the encounter does not say.** A mover
-crossing its way is passed behind, on the side it comes from; one standing, or going the same way,
-is passed on the side away from it. Head-on, and for one standing on its line, both give way to
-their own right, so a head-on pair resolves into a pass rather than into the mirror-image dance two
-greedy avoiders fall into. ``side: left`` mirrors that rule for a left-hand-traffic world; every
-agent in a world must agree, which is why it is set once on the model rather than per agent.
+crossing its way is passed behind, on the side it comes from; one coming the other way, standing,
+or going the same way is passed on the side it is on, judged from where the two come nearest
+against how they move relative to each other, which both of a pair see alike. For one on its line,
+both give way to their own right, so a head-on pair resolves into a pass rather than into the
+mirror-image dance two greedy avoiders fall into. ``side: left`` mirrors that rule for a
+left-hand-traffic world; every agent in a world must agree, which is why it is set once on the
+model rather than per agent.
 
 **It is deterministic.** No sampling, no state carried between solves, no iteration order
 dependence -- the same encounter replays identically, which is the point of an opponent.
@@ -48,11 +50,11 @@ from . import NO_AGENT, AvoidanceModel
 #: Below this the relative motion is too slow for a closest-approach time to mean anything.
 _STILL = 1e-6
 
-#: Slower than this, another agent is standing for the side it is passed on.
+#: Slower than this, another agent is standing, not crossing: it is passed on the side it is on.
 _STANDING = 0.1
 
-#: How far from its line, beside its heading, a standing agent decides the side it is passed on;
-#: nearer, the rule (``side``) does.
+#: How far to one side another agent must pass, where the two come nearest, for that to decide the
+#: side it is passed on; nearer, it is on the line, and the rule (``side``) does.
 _ON_THE_LINE = 0.05
 
 #: The cosine past which another agent is coming the other way, head-on; between it and its negative
@@ -192,21 +194,44 @@ class GiveWayModel(AvoidanceModel):
         rule = right if self.side == "right" else -right
         their = they["vel"]
         their_speed = float(np.linalg.norm(their))
-        if their_speed > _STANDING and float(heading @ their) / their_speed < -_HEAD_ON:
-            # Head-on: give way to our own right (or left), consistently, so both sides choose
-            # opposite directions in the world and the pair parts, where a "steer away from them"
-            # rule leaves them mirroring each other.
-            lateral = rule
-        elif their_speed > _STANDING and float(heading @ their) / their_speed < _HEAD_ON:
+        if their_speed > _STANDING and abs(float(heading @ their)) / their_speed < _HEAD_ON:
             # Crossing: pass behind it, on the side it comes from.
             lateral = -right if float(their @ right) > 0.0 else right
         else:
-            # Standing, or going our way: pass on the side away from it, by the rule on its line.
-            off = float(rel_p @ right)
-            lateral = rule if abs(off) < _ON_THE_LINE else (-right if off > 0.0 else right)
+            # Head-on, standing, or going our way: pass it on the side it is on, by the rule on
+            # its line.
+            lateral = self._side(they, rel_p, pref, right, rule)
         urgency = 1.0 - t_closest / self.horizon
         tightness = 1.0 - miss / clearance
         return lateral * (self.strength * urgency * tightness)
+
+    def _side(self, they, rel_p, pref, right, rule) -> np.ndarray:
+        """Which way to give way to one coming the other way, standing, or going our way: away
+        from the side it passes on, and by the rule (``side``) where it passes on our line.
+
+        The side is that of where the two come nearest if each goes as it means to -- ours and its
+        preferred velocity, or its actual one for an agent this model does not move -- against how
+        they move relative to each other. Both of a pair see that alike, mirrored, so each passes
+        the other on the same shoulder and the pair parts; judged against each one's own heading
+        instead, two whose headings differ (round a corner) or one already beside the other's way,
+        on the side the rule turns toward, can each read the other on a different side and give way
+        into each other -- the closer, the more urgently.
+        """
+        intent = they["pref"] if they["yields"] else they["vel"]
+        rel_v = pref - intent
+        speed_sq = float(rel_v @ rel_v)
+        if speed_sq < _STILL:
+            miss, along = rel_p, pref
+        else:
+            miss = rel_p - rel_v * max(0.0, float(rel_p @ rel_v) / speed_sq)
+            along = rel_v
+        along = along / float(np.linalg.norm(along))
+        # Positive: it passes on the left of how we move relative to it.
+        off = float(along[0] * miss[1] - along[1] * miss[0])
+        if abs(off) < _ON_THE_LINE:
+            return rule
+        away = np.array([along[1], -along[0]]) if off > 0.0 else np.array([-along[1], along[0]])
+        return right if float(away @ right) > 0.0 else -right
 
     def result(self, aid) -> np.ndarray:
         if aid == NO_AGENT:

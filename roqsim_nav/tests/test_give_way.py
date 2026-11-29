@@ -105,3 +105,34 @@ def test_it_is_deterministic():
     second = _model()
     c, _ = _pair(second)
     assert np.array_equal(first.result(a), second.result(c))
+
+
+def test_a_head_on_pair_already_apart_keeps_the_side_each_is_on():
+    """Coming the other way 0.3 m to its right, each has the other on its right: each gives way to
+    its left, so the pair parts. Giving way to its own right, by the rule, each would steer across
+    the other's way and into it."""
+    model = _model()
+    a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
+    b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
+    model.submit(a, (-0.6, 0.15), (0.5, 0.0), (0.5, 0.0))
+    model.submit(b, (0.6, -0.15), (-0.5, 0.0), (-0.5, 0.0))
+    model.solve(0.02)
+    lat_a, lat_b = float(model.result(a)[1]), float(model.result(b)[1])
+    assert lat_a > 0.0, "it gave way to its right, toward the other's side"
+    assert lat_b < 0.0, "it gave way to its right, toward the other's side"
+
+
+def test_two_standing_face_to_face_round_a_corner_give_way_to_opposite_sides():
+    """Held where they met at a corner, each wanting to go on into the other, their headings 11
+    degrees apart: they give way to opposite sides in the world. Each judging the other against
+    its own heading, one read the other on its line and the other beside it, and both gave way the
+    same way: they stood, then walked into each other."""
+    model = _model()
+    a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
+    b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
+    model.submit(a, (0.59, -2.92), (0.0, 0.0), (0.49, -0.10))
+    model.submit(b, (1.19, -3.09), (0.0, 0.0), (-0.50, -0.02))
+    model.solve(0.02)
+    side_a = float(model.result(a)[1] - (-0.10))
+    side_b = float(model.result(b)[1] - (-0.02))
+    assert side_a * side_b < 0.0, "both gave way the same way in the world: they still meet"

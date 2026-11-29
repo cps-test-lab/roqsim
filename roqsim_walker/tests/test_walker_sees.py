@@ -290,18 +290,18 @@ def _case_behind(steer):
     ]
 
 
-def _case_people_at_a_corner(steer):
-    """Case 7: two walkers at 1.4 m/s reach the corner of two corridors 1.6 m wide at once, one
+def _case_people_at_a_corner(steer, speed=1.4):
+    """Case 7: two walkers at ``speed`` reach the corner of two corridors 1.6 m wide at once, one
     turning north, the other coming south and turning west; the corner's walls hide each from the
     other until they are near it."""
     y0, cx, t = -1.5, 1.0, 0.85
     return [
-        _walker("w", (-4.0, y0), [(cx, y0), (cx, 3.3)], speed=1.4, avoidance={"steer": steer}),
+        _walker("w", (-4.0, y0), [(cx, y0), (cx, 3.3)], speed=speed, avoidance={"steer": steer}),
         _walker(
             "robot",  # the other walker, in the robot's place
             (cx + 0.3, y0 + 4.7),
             [(cx + 0.3, y0 - 0.3), (-4.0, y0 - 0.3)],
-            speed=1.4,
+            speed=speed,
             avoidance={"steer": steer},
         ),
         _wall("a_out", -5.0, y0 - t, cx + t, y0 - t),
@@ -329,6 +329,40 @@ def test_steering_it_does_not_react_to_what_it_has_not_seen(tmp_path, steer, cas
         assert reacted is None or reacted >= seen + 0.3, (
             f"it reacted at {reacted:.2f} s to what it could see only from {seen:.2f} s"
         )
+    finally:
+        engine.shutdown()
+
+
+def _body(engine, name):
+    """The walker's geoms that collide: its legs, hips and torso, not its swinging arms' visuals."""
+    model = engine.ctx.model
+    geoms = entity_geoms(model, engine.ctx.entities.get(name), strict=False)
+    return [g for g in geoms if model.geom_contype[g] or model.geom_conaffinity[g]]
+
+
+@pytest.mark.parametrize("speed", [0.5, 1.4])
+def test_two_steering_walkers_at_a_corner_pass_and_arrive(tmp_path, speed):
+    """Case 7 steering with give_way: seeing each other only near the corner, the two pass with
+    their bodies at most grazing (a walker's hips reach past the 0.23 m disc it is to the model) and
+    both arrive. At 0.5 m/s they stood face to face where they met, each giving way the same way as
+    the other, and neither arrived."""
+    engine = _engine(tmp_path, _case_people_at_a_corner("give_way", speed))
+    model, data = engine.ctx.model, engine.ctx.data
+    ga, gb = _body(engine, "w"), _body(engine, "robot")
+    fromto = np.zeros(6)
+    every = max(1, round(0.05 / engine.ctx.dt))
+    least = np.inf
+    try:
+        for i in range(int((10.0 / speed + 8.0) / engine.ctx.dt)):
+            engine.step()
+            if i % every == 0:
+                gap = min(
+                    mujoco.mj_geomDistance(model, data, x, y, 1.0, fromto) for x in ga for y in gb
+                )
+                least = min(least, gap)
+        assert least > -0.05, f"their bodies met, {-least * 100:.1f} cm into each other"
+        assert np.linalg.norm(_xy(engine, "w") - (1.0, 3.3)) < 0.3, "it did not arrive"
+        assert np.linalg.norm(_xy(engine, "robot") - (-4.0, -1.8)) < 0.3, "it did not arrive"
     finally:
         engine.shutdown()
 
