@@ -23,7 +23,8 @@ omnidirectional base may strafe if it likes.
 Two properties are what make it work rather than merely move things about:
 
 **It picks a side by the encounter, and by a rule where the encounter does not say.** A mover
-crossing its way is passed behind, on the side it comes from; one coming the other way, standing,
+crossing its way is passed behind, on the side it comes from -- crossing by where it means to go,
+for an agent this model moves, so a neighbour pushed sideways by its own giving way is not one; one coming the other way, standing,
 or going the same way is passed on the side it is on, judged from where the two come nearest
 against how they move relative to each other, which both of a pair see alike. For one on its line,
 both give way to their own right, so a head-on pair resolves into a pass rather than into the
@@ -56,6 +57,10 @@ _STANDING = 0.1
 #: How far to one side another agent must pass, where the two come nearest, for that to decide the
 #: side it is passed on; nearer, it is on the line, and the rule (``side``) does.
 _ON_THE_LINE = 0.05
+
+#: The cosine below which two move relative to each other across our way rather than along it, so
+#: that how they move says nothing about which side of it the other is on (about 73 degrees).
+_ACROSS = 0.3
 
 #: The cosine past which another agent is coming the other way, head-on; between it and its negative
 #: it is crossing.
@@ -192,7 +197,9 @@ class GiveWayModel(AvoidanceModel):
         heading = pref / float(np.linalg.norm(pref))
         right = np.array([heading[1], -heading[0]])
         rule = right if self.side == "right" else -right
-        their = they["vel"]
+        # Whether it crosses our way is where it means to go, not where it is being pushed: a
+        # neighbour giving way sideways beside us is not crossing it.
+        their = they["pref"] if they["yields"] else they["vel"]
         their_speed = float(np.linalg.norm(their))
         if their_speed > _STANDING and abs(float(heading @ their)) / their_speed < _HEAD_ON:
             # Crossing: pass behind it, on the side it comes from.
@@ -216,16 +223,21 @@ class GiveWayModel(AvoidanceModel):
         instead, two whose headings differ (round a corner) or one already beside the other's way,
         on the side the rule turns toward, can each read the other on a different side and give way
         into each other -- the closer, the more urgently.
+
+        Where they move relative to each other more across our way than along it -- two going the
+        same way that close in from beside each other -- that motion says nothing about which side
+        of our way the other is on, and the side is where it is beside our heading: each of such a
+        pair, its heading near the other's, reads the other on the opposite side, and they part.
         """
+        heading = pref / float(np.linalg.norm(pref))
         intent = they["pref"] if they["yields"] else they["vel"]
         rel_v = pref - intent
         speed_sq = float(rel_v @ rel_v)
-        if speed_sq < _STILL:
-            miss, along = rel_p, pref
+        along = rel_v / np.sqrt(speed_sq) if speed_sq >= _STILL else heading
+        if speed_sq < _STILL or abs(float(along @ heading)) < _ACROSS:
+            miss, along = rel_p, heading
         else:
             miss = rel_p - rel_v * max(0.0, float(rel_p @ rel_v) / speed_sq)
-            along = rel_v
-        along = along / float(np.linalg.norm(along))
         # Positive: it passes on the left of how we move relative to it.
         off = float(along[0] * miss[1] - along[1] * miss[0])
         if abs(off) < _ON_THE_LINE:

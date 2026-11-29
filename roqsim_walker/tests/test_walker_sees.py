@@ -8,6 +8,8 @@ that declares nothing, or a world's ``perception: false``, sees everything as be
 
 from __future__ import annotations
 
+import itertools
+
 import mujoco
 import numpy as np
 import pytest
@@ -363,6 +365,52 @@ def test_two_steering_walkers_at_a_corner_pass_and_arrive(tmp_path, speed):
         assert least > -0.05, f"their bodies met, {-least * 100:.1f} cm into each other"
         assert np.linalg.norm(_xy(engine, "w") - (1.0, 3.3)) < 0.3, "it did not arrive"
         assert np.linalg.norm(_xy(engine, "robot") - (-4.0, -1.8)) < 0.3, "it did not arrive"
+    finally:
+        engine.shutdown()
+
+
+#: Two groups of three crossing through each other on interleaved lanes 0.2 m apart (walker-natural's
+#: tight group of six): (name, start, goal).
+_GROUP = [
+    ("g0e", (-4.0, -0.5), (4.5, -0.5)),
+    ("g0w", (4.0, -0.7), (-4.5, -0.7)),
+    ("g1e", (-4.3, 0.1), (4.5, 0.1)),
+    ("g1w", (4.3, -0.1), (-4.5, -0.1)),
+    ("g2e", (-4.6, 0.7), (4.5, 0.7)),
+    ("g2w", (4.6, 0.5), (-4.5, 0.5)),
+]
+
+
+def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path):
+    """Two groups of three at 1.4 m/s steering with give_way through each other: no two bodies
+    meet, and every walker arrives. One walker took a neighbour going its way, pushed sideways
+    toward it, for a crosser and gave way into it (1.7 cm); and two going the same way that closed
+    in from beside each other read each other's side from that sideways motion (0.9 cm)."""
+    engine = _engine(
+        tmp_path,
+        [_walker(n, a, [b], speed=1.4, avoidance={"steer": "give_way"}) for n, a, b in _GROUP],
+    )
+    model, data = engine.ctx.model, engine.ctx.data
+    bodies = {n: _body(engine, n) for n, _, _ in _GROUP}
+    fromto = np.zeros(6)
+    every = max(1, round(0.04 / engine.ctx.dt))
+    least = (np.inf, None)
+    try:
+        for i in range(int(14.0 / engine.ctx.dt)):
+            engine.step()
+            if i % every:
+                continue
+            for (p, _, _), (q, _, _) in itertools.combinations(_GROUP, 2):
+                gap = min(
+                    mujoco.mj_geomDistance(model, data, x, y, 1.0, fromto)
+                    for x in bodies[p]
+                    for y in bodies[q]
+                )
+                if gap < least[0]:
+                    least = (gap, f"{p}-{q} at {engine.ctx.sim_time:.2f} s")
+        assert least[0] > 0.0, f"{least[1]}: {-least[0] * 100:.1f} cm into each other"
+        for n, _, goal in _GROUP:
+            assert np.linalg.norm(_xy(engine, n) - goal) < 0.3, f"{n} did not arrive"
     finally:
         engine.shutdown()
 

@@ -136,3 +136,31 @@ def test_two_standing_face_to_face_round_a_corner_give_way_to_opposite_sides():
     side_a = float(model.result(a)[1] - (-0.10))
     side_b = float(model.result(b)[1] - (-0.02))
     assert side_a * side_b < 0.0, "both gave way the same way in the world: they still meet"
+
+
+def test_two_going_the_same_way_closing_in_from_beside_each_other_part():
+    """Going the same way, each turning back toward its own line and so toward the other, they
+    move relative to each other across their way: each gives way away from the side the other is
+    on beside its heading, and the pair parts. Read from that sideways motion, the side was a
+    matter of a few degrees of heading, and one gave way toward the other."""
+    model = _model()
+    a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
+    b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
+    model.submit(a, (0.0, 0.0), (1.4, -0.10), (1.40, -0.10))
+    model.submit(b, (0.4, -0.55), (1.4, 0.20), (1.39, 0.20))
+    model.solve(0.02)
+    assert float(model.result(a)[1]) > -0.10, "it gave way toward the other, beside it to its right"
+    assert float(model.result(b)[1]) < 0.20, "it gave way toward the other, beside it to its left"
+
+
+def test_a_neighbour_giving_way_sideways_toward_it_is_not_a_crosser():
+    """Beside it and going its way, a neighbour is pushed sideways toward it by its own giving
+    way: it gives way away from it. Judged by that sideways motion it was a crosser, passed behind
+    on the side it came from, and it gave way into it."""
+    model = _model()
+    a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
+    b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
+    model.submit(a, (0.0, 0.0), (1.4, 0.0), (1.4, 0.0))
+    model.submit(b, (-0.3, -0.62), (0.93, 1.05), (1.4, 0.0))
+    model.solve(0.02)
+    assert float(model.result(a)[1]) > 0.0, "it gave way toward the neighbour beside it"
