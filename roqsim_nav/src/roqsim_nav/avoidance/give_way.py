@@ -23,8 +23,9 @@ omnidirectional base may strafe if it likes.
 Two properties are what make it work rather than merely move things about:
 
 **It picks a side by the encounter, and by a rule where the encounter does not say.** A mover
-crossing its way is passed behind, on the side it comes from -- crossing as its body faces, so a
-neighbour pushed sideways while facing our way is not one; one coming the other way, standing, or
+crossing its way is passed behind, on the side it comes from -- crossing as it goes: where its
+body faces, within 60 degrees of how it moves, else how it moves, so a neighbour pushed a little
+sideways while facing our way is not one, and a cart pushed across our way is; one coming the other way, standing, or
 going the same way is passed on the side it is on, judged against how the two face relative to
 each other, which both of a pair see alike. It reads only what can be seen of another: where it
 is, how it moves and where its body faces (:meth:`~roqsim_nav.avoidance.AvoidanceModel.face`),
@@ -67,21 +68,30 @@ _ACROSS = 0.3
 #: say which side one passes the other on: below it they face alike.
 _ALIKE = 0.2
 
+#: The cosine past which a moving agent's facing stands for the way it goes (60 degrees); further
+#: off, it goes the way it moves.
+_FACING_ALONG = 0.5
+
 #: The cosine past which another agent is coming the other way, head-on; between it and its negative
 #: it is crossing.
 _HEAD_ON = 0.7
 
 
 def _seen_way(agent: dict):
-    """The way an agent is seen to go, a unit vector, or ``None``: where its body faces, where it
-    has a facing; else, while it moves, the way it moves; else ``None``. Every mover alike, moving
-    or standing: whether it gives way is its controller's setting, which nobody can see."""
+    """The way an agent is seen to go, a unit vector, or ``None``. Moving, the way it moves, or
+    where its body faces where that is within 60 degrees of it (:data:`_FACING_ALONG`): a cart
+    pushed sideways, a base strafing or a body whose front is not its x-axis goes where it moves,
+    whatever it faces. Standing, where its body faces, where it has a facing; else ``None``. Every
+    mover alike: whether it gives way is its controller's setting, which nobody can see."""
     facing = agent["facing"]
-    if facing is not None:
-        return facing
     vel = agent["vel"]
     speed = float(np.linalg.norm(vel))
-    return vel / speed if speed > _STANDING else None
+    if speed > _STANDING:
+        way = vel / speed
+        if facing is not None and float(facing @ way) > _FACING_ALONG:
+            return facing
+        return way
+    return facing
 
 
 class GiveWayModel(AvoidanceModel):
@@ -216,8 +226,8 @@ class GiveWayModel(AvoidanceModel):
         right = np.array([heading[1], -heading[0]])
         rule = right if self.side == "right" else -right
         # Whether it crosses our way is read from what can be seen of it: that it moves, and the way
-        # its body faces as it does, not only the way it is pushed this moment -- a neighbour giving
-        # way sideways beside us, still facing our way, is not crossing it.
+        # its body faces where that is near the way it moves (_seen_way) -- a neighbour giving way
+        # a little sideways beside us, still facing our way, is not crossing it.
         their = _seen_way(they)
         moving = float(np.linalg.norm(they["vel"])) > _STANDING
         if moving and their is not None and abs(float(heading @ their)) < _HEAD_ON:

@@ -572,8 +572,9 @@ whatever ``radius`` it plans with), or else its ``radius``, or else its measured
 planner's inflation is not changed by it, and ``radius`` does not change a disc its embodiment
 declares. Of the entities without a navigator, only
 one whose body is its tree's root joins: one nested in another rides inside its carrier's disc. ``give_way`` passes a mover crossing its way behind it, on the side it comes
-from (crossing as its body faces, so a neighbour pushed sideways while facing its way is not
-crossing), and one coming the other way, standing or going its way on the side it is on, judged
+from (crossing as it goes: where its body faces, within 60 degrees of how it moves, else how it
+moves, so a neighbour pushed a little sideways while facing its way is not crossing, and a cart
+pushed across its way is), and one coming the other way, standing or going its way on the side it is on, judged
 against how the two face relative to each other, so both of a pair choose alike, or beside its
 heading where they face alike or close in across its way; for one on its line, it gives way to
 its ``side`` (right by default). ``ignore`` applies to steering as to stopping, in both models.

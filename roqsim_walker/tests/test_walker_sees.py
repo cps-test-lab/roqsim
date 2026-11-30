@@ -393,6 +393,12 @@ _PAIRS = [
 ]
 
 
+class _KnownTouch(AssertionError):
+    """The one touch the groups crossing beside three pairs are known for (below): a walker
+    stepping aside for one coming the other way, judged on its preferred velocity against the one
+    beside it going its way, walks into it -- ``g1e`` into ``g0e``, 4 to 7 cm."""
+
+
 @pytest.mark.parametrize(
     "walkers",
     [
@@ -402,6 +408,7 @@ _PAIRS = [
             id="groups-and-pairs",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=_KnownTouch,
                 reason="a walker stepping aside for one coming the other way, judged on its "
                 "preferred velocity against the one beside it going its way, walks into it",
             ),
@@ -434,10 +441,14 @@ def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path, 
                     for y in bodies[q]
                 )
                 if gap < least[0]:
-                    least = (gap, f"{p}-{q} at {engine.ctx.sim_time:.2f} s")
-        assert least[0] > 0.0, f"{least[1]}: {-least[0] * 100:.1f} cm into each other"
+                    least = (gap, f"{p}-{q}", engine.ctx.sim_time)
         for n, _, goal in walkers:
             assert np.linalg.norm(_xy(engine, n) - goal) < 0.3, f"{n} did not arrive"
+        if least[0] < 0.0:
+            said = f"{least[1]} at {least[2]:.2f} s: {-least[0] * 100:.1f} cm into each other"
+            if least[1] == "g0e-g1e" and 0.04 < -least[0] < 0.07:
+                raise _KnownTouch(said)
+            raise AssertionError(said)
     finally:
         engine.shutdown()
 

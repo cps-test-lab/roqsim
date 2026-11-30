@@ -41,6 +41,7 @@ def _world(
     model="give_way",
     robot_at=(0.0, 0.0),
     robot_route=None,
+    robot_yaw=0.0,
     avoidance=None,
     params=None,
 ):
@@ -51,7 +52,10 @@ def _world(
             "model": str(tmp_path / "robot.xml"),
             "prefix": "r_",
             "motion": "driven",
-            "pose": {"position": {"x": robot_at[0], "y": robot_at[1], "z": 0.0}},
+            "pose": {
+                "position": {"x": robot_at[0], "y": robot_at[1], "z": 0.0},
+                "orientation": {"yaw": robot_yaw},
+            },
         },
         "name": "robot",
     }
@@ -142,6 +146,38 @@ def test_a_robot_crossing_is_passed_behind(tmp_path):
     cart, _ = _run(_world(tmp_path, robot_at=(0.0, 1.5), robot_route=route), seconds=10.0)
     assert cart[:, 1].max() > 0.1, "it never moved to the side the robot came from"
     assert cart[:, 1].min() > -0.05, "it went the way the robot was going"
+
+
+@pytest.mark.parametrize("yaw", [-90.0, 0.0])
+def test_a_crosser_with_no_navigator_is_passed_behind_whichever_way_it_faces(tmp_path, yaw):
+    """A robot with no navigator, its pose written each tick, crosses from the cart's left to its
+    right at 0.3 m/s, facing the way it goes or across it (a pushed cart, a base strafing): it is
+    passed behind, on the side it came from. What it moves is the way it goes, not its x-axis."""
+    engine = Engine(_world(tmp_path, robot_at=(0.0, 1.5), robot_yaw=float(np.radians(yaw))))
+    engine.setup()
+    engine.reset()
+    model, data = engine.ctx.model, engine.ctx.data
+    ids = {}
+    for name in ("cart", "robot"):
+        body = engine.ctx.entities.get(name).body
+        ids[name] = int(
+            model.body_mocapid[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)]
+        )
+    cart, robot = [], []
+    try:
+        for _ in range(int(10.0 / engine.ctx.dt)):
+            y = 1.5 - 0.3 * float(engine.ctx.sim_time)
+            data.mocap_pos[ids["robot"]][:2] = (0.0, y)
+            engine.step()
+            cart.append(data.mocap_pos[ids["cart"]][:2].copy())
+            robot.append(data.mocap_pos[ids["robot"]][:2].copy())
+    finally:
+        engine.shutdown()
+    cart, robot = np.array(cart), np.array(robot)
+    least = float(np.linalg.norm(cart - robot, axis=1).min())
+    assert cart[:, 1].max() > 0.1, "it never moved to the side the robot came from"
+    assert cart[:, 1].min() > -0.05, "it went the way the robot was going"
+    assert least > 0.5, f"it came {least:.2f} m from the robot's centre"
 
 
 def test_give_ways_old_margin_is_refused_naming_its_replacement(tmp_path):
