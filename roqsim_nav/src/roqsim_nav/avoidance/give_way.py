@@ -67,6 +67,23 @@ _ACROSS = 0.3
 _HEAD_ON = 0.7
 
 
+#: How little two facings may differ (the length of their difference, of unit vectors) and still
+#: say which side one passes the other on: below it they face alike.
+_ALIKE = 0.2
+
+
+def _seen_way(agent: dict, standing: bool = False):
+    """The way an agent is seen to go, a unit vector, or ``None``: where its body faces, where it
+    has a facing, while it moves; else the way it moves. Standing, only its facing where
+    ``standing`` asks for it (one that gives way stands facing where it will go), else ``None``."""
+    vel = agent["vel"]
+    speed = float(np.linalg.norm(vel))
+    facing = agent["facing"]
+    if speed > _STANDING:
+        return facing if facing is not None else vel / speed
+    return facing if standing else None
+
+
 class GiveWayModel(AvoidanceModel):
     """Deterministic reciprocal give-way, in pure numpy."""
 
@@ -116,6 +133,7 @@ class GiveWayModel(AvoidanceModel):
             "vel": np.zeros(2),
             "pref": np.zeros(2),
             "present": True,
+            "facing": None,
         }
         return aid
 
@@ -174,7 +192,7 @@ class GiveWayModel(AvoidanceModel):
         if distance > self.neighbor_dist or distance < _STILL:
             return np.zeros(2)
         # Whether and when they conflict: our INTENDED velocity against their actual one, reacting
-        # to what they are doing. Which way to give way is read from intents below.
+        # to what they are doing. Which way to give way is read from what is seen of it below.
         rel_v = pref - they["vel"]
         closing = float(rel_p @ rel_v)
         if closing <= 0.0:  # already separating
@@ -197,53 +215,67 @@ class GiveWayModel(AvoidanceModel):
         heading = pref / float(np.linalg.norm(pref))
         right = np.array([heading[1], -heading[0]])
         rule = right if self.side == "right" else -right
-        # Whether it crosses our way is where it means to go, not where it is being pushed: a
-        # neighbour giving way sideways beside us is not crossing it.
-        their = they["pref"] if they["yields"] else they["vel"]
-        their_speed = float(np.linalg.norm(their))
-        if their_speed > _STANDING and abs(float(heading @ their)) / their_speed < _HEAD_ON:
+        # Whether it crosses our way is read from what can be seen of it: that it moves, and the way
+        # its body faces as it does, not only the way it is pushed this moment -- a neighbour giving
+        # way sideways beside us, still facing our way, is not crossing it.
+        their = _seen_way(they)
+        moving = float(np.linalg.norm(they["vel"])) > _STANDING
+        if moving and their is not None and abs(float(heading @ their)) < _HEAD_ON:
             # Crossing: pass behind it, on the side it comes from.
             lateral = -right if float(their @ right) > 0.0 else right
         else:
             # Head-on, standing, or going our way: pass it on the side it is on, by the rule on
             # its line.
-            lateral = self._side(they, rel_p, pref, right, rule)
+            lateral = self._side(me, they, rel_p, pref, right, rule)
         urgency = 1.0 - t_closest / self.horizon
         tightness = 1.0 - miss / clearance
         return lateral * (self.strength * urgency * tightness)
 
-    def _side(self, they, rel_p, pref, right, rule) -> np.ndarray:
+    def _side(self, me, they, rel_p, pref, right, rule) -> np.ndarray:
         """Which way to give way to one coming the other way, standing, or going our way: away
         from the side it passes on, and by the rule (``side``) where it passes on our line.
 
-        The side is that of where the two come nearest if each goes as it means to -- ours and its
-        preferred velocity, or its actual one for an agent this model does not move -- against how
-        they move relative to each other. Both of a pair see that alike, mirrored, so each passes
-        the other on the same shoulder and the pair parts; judged against each one's own heading
+        The side is read from what each can see of the other: where each faces (an agent's body
+        facing, :meth:`face`, where it has one; else the way it moves, or for us our heading) and
+        where the other is. Against how the two face relative to each other -- ours less its --
+        the other passes on one side; both of a pair see that alike, mirrored, so each passes the
+        other on the same shoulder and the pair parts. Judged against each one's own heading
         instead, two whose headings differ (round a corner) or one already beside the other's way,
         on the side the rule turns toward, can each read the other on a different side and give way
         into each other -- the closer, the more urgently.
 
-        Where they move relative to each other more across our way than along it -- two going the
-        same way that close in from beside each other -- that motion says nothing about which side
-        of our way the other is on, and the side is where it is beside our heading: each of such a
-        pair, its heading near the other's, reads the other on the opposite side, and they part.
+        Where the two face nearly alike, or their facings differ more across our way than along it
+        -- two going the same way that close in from beside each other -- that says nothing about
+        which side of our way the other is on, and the side is where it is beside our heading: each
+        of such a pair, its heading near the other's, reads the other on the opposite side.
         """
         heading = pref / float(np.linalg.norm(pref))
-        intent = they["pref"] if they["yields"] else they["vel"]
-        rel_v = pref - intent
-        speed_sq = float(rel_v @ rel_v)
-        along = rel_v / np.sqrt(speed_sq) if speed_sq >= _STILL else heading
-        if speed_sq < _STILL or abs(float(along @ heading)) < _ACROSS:
+        theirs = _seen_way(they, standing=they["yields"])
+        if theirs is None:
+            # Nothing seen of where it goes: it is passed on the side it is on beside our way.
+            mine, theirs = heading, np.zeros(2)
+        else:
+            mine = me["facing"] if me["facing"] is not None else heading
+        along = mine - theirs
+        size = float(np.linalg.norm(along))
+        if size < _ALIKE or abs(float(along @ heading)) / max(size, _STILL) < _ACROSS:
             miss, along = rel_p, heading
         else:
-            miss = rel_p - rel_v * max(0.0, float(rel_p @ rel_v) / speed_sq)
-        # Positive: it passes on the left of how we move relative to it.
+            along = along / size
+            miss = rel_p - along * float(rel_p @ along)
+        # Positive: it passes on the left of how we face relative to it.
         off = float(along[0] * miss[1] - along[1] * miss[0])
         if abs(off) < _ON_THE_LINE:
             return rule
         away = np.array([along[1], -along[0]]) if off > 0.0 else np.array([-along[1], along[0]])
         return right if float(away @ right) > 0.0 else -right
+
+    def face(self, aid, yaw) -> None:
+        if aid == NO_AGENT or aid not in self._agents:
+            return
+        self._agents[aid]["facing"] = (
+            None if yaw is None else np.array([np.cos(float(yaw)), np.sin(float(yaw))])
+        )
 
     def result(self, aid) -> np.ndarray:
         if aid == NO_AGENT:
@@ -262,3 +294,4 @@ class GiveWayModel(AvoidanceModel):
         for agent in self._agents.values():
             agent["vel"] = np.zeros(2)
             agent["pref"] = np.zeros(2)
+            agent["facing"] = None

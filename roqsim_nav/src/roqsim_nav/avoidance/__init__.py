@@ -96,7 +96,7 @@ class AvoidanceModel(ABC):
     implementation's business and none of it appears here. A model that thinks in accelerations
     integrates them itself. That is what keeps this from becoming ORCA's API under another name.
 
-    Eight things about the shape below are load-bearing, and each is something a narrower interface
+    Nine things about the shape below are load-bearing, and each is something a narrower interface
     would have got wrong:
 
     * :meth:`submit`, :meth:`solve` and :meth:`result` are **three phases, not one call**. ORCA's
@@ -120,6 +120,9 @@ class AvoidanceModel(ABC):
     * :meth:`perceive` limits what an agent gives way to, every tick its mover looks, because a
       mover that stands for a person meets only what it can see (:mod:`roqsim_nav.perception`);
       a model that cannot do it is refused for such a mover rather than seeing through walls.
+    * :meth:`face` tells the model where each mover's body faces, which another can see, so a
+      model that stands for what a person sees reads where another goes from it, never from that
+      mover's own plan.
     * :meth:`holds` says the last solve held an agent back for another agent, so its navigator
       does not count waiting for traffic as being stuck and give up on its goal.
 
@@ -183,6 +186,11 @@ class AvoidanceModel(ABC):
         not because a wall was. Its navigator does not count such a wait as being stuck. A model
         that cannot tell never holds an agent, and a slow agent's stuck clock runs as before."""
         return False
+
+    def face(self, aid, yaw) -> None:
+        """Where agent ``aid``'s body faces (rad, world frame), or ``None`` where it shows none, set
+        every tick its mover moves: what another can see of where it is going. A model that does
+        not read it ignores it (this default)."""
 
     def perceive(self, aid, others) -> None:
         """Let ``aid`` give way only to ``others`` (agent ids) until told again: what its mover
@@ -359,6 +367,9 @@ class AvoidanceService:
 
     def holds(self, aid) -> bool:
         return bool(self.model.holds(aid))
+
+    def face(self, aid, yaw) -> None:
+        self.model.face(aid, yaw)
 
 
 def service_for(ctx, spec, base_dir=None) -> AvoidanceService:

@@ -123,15 +123,17 @@ def test_a_head_on_pair_already_apart_keeps_the_side_each_is_on():
 
 
 def test_two_standing_face_to_face_round_a_corner_give_way_to_opposite_sides():
-    """Held where they met at a corner, each wanting to go on into the other, their headings 11
-    degrees apart: they give way to opposite sides in the world. Judged against each one's own
-    heading, one would read the other on its line and the other beside it, and both would give way
-    the same way."""
+    """Held where they met at a corner, each facing where it wants to go, into the other, their
+    facings 11 degrees off opposite: they give way to opposite sides in the world. Judged against
+    each one's own heading, one would read the other on its line and the other beside it, and both
+    would give way the same way."""
     model = _model()
     a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
     b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
     model.submit(a, (0.59, -2.92), (0.0, 0.0), (0.49, -0.10))
     model.submit(b, (1.19, -3.09), (0.0, 0.0), (-0.50, -0.02))
+    model.face(a, float(np.arctan2(-0.10, 0.49)))
+    model.face(b, float(np.arctan2(-0.02, -0.50)))
     model.solve(0.02)
     side_a = float(model.result(a)[1] - (-0.10))
     side_b = float(model.result(b)[1] - (-0.02))
@@ -155,12 +157,34 @@ def test_two_going_the_same_way_closing_in_from_beside_each_other_part():
 
 def test_a_neighbour_giving_way_sideways_toward_it_is_not_a_crosser():
     """Beside it and going its way, a neighbour is pushed sideways toward it by its own giving
-    way: it gives way away from it. Judged by that sideways motion it was a crosser, passed behind
-    on the side it came from, and it gave way into it."""
+    way, its body still facing their way: it gives way away from it. Judged by that sideways
+    motion alone it was a crosser, passed behind on the side it came from, and it gave way into
+    it."""
     model = _model()
     a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
     b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
     model.submit(a, (0.0, 0.0), (1.4, 0.0), (1.4, 0.0))
     model.submit(b, (-0.3, -0.62), (0.93, 1.05), (1.4, 0.0))
+    model.face(a, 0.0)
+    model.face(b, 0.0)
     model.solve(0.02)
     assert float(model.result(a)[1]) > 0.0, "it gave way toward the neighbour beside it"
+
+
+@pytest.mark.parametrize("plan", [(-0.50, -0.02), (0.0, 0.0), (0.0, 0.5), (0.5, 0.0)])
+def test_it_reads_what_can_be_seen_of_the_other_not_its_plan(plan):
+    """Which way it gives way follows where the other is, how it moves and where its body faces,
+    not what the other's planner wants: whatever the other's preferred velocity, the same."""
+
+    def solve(theirs):
+        model = _model()
+        a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
+        b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
+        model.submit(a, (0.59, -2.92), (0.0, 0.0), (0.49, -0.10))
+        model.submit(b, (1.19, -3.09), (0.0, 0.0), theirs)
+        model.face(a, float(np.arctan2(-0.10, 0.49)))
+        model.face(b, float(np.arctan2(-0.02, -0.50)))
+        model.solve(0.02)
+        return model.result(a)
+
+    assert np.array_equal(solve(plan), solve((-0.50, -0.02)))
