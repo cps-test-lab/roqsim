@@ -23,11 +23,12 @@ omnidirectional base may strafe if it likes.
 Two properties are what make it work rather than merely move things about:
 
 **It picks a side by the encounter, and by a rule where the encounter does not say.** A mover
-crossing its way is passed behind, on the side it comes from -- crossing by where it means to go,
-for an agent this model moves, so a neighbour pushed sideways by its own giving way is not one;
-one coming the other way, standing, or going the same way is passed on the side it is on, judged
-from where the two come nearest against how they move relative to each other, which both of a
-pair see alike. For one on its line, both give way to their own right, so a head-on pair resolves
+crossing its way is passed behind, on the side it comes from -- crossing as its body faces, so a
+neighbour pushed sideways while facing our way is not one; one coming the other way, standing, or
+going the same way is passed on the side it is on, judged against how the two face relative to
+each other, which both of a pair see alike. It reads only what can be seen of another: where it
+is, how it moves and where its body faces (:meth:`~roqsim_nav.avoidance.AvoidanceModel.face`),
+never what its planner wants. For one on its line, both give way to their own right, so a head-on pair resolves
 into a pass rather than into the mirror-image dance two greedy avoiders fall into. ``side: left``
 mirrors that rule for a left-hand-traffic world; every agent in a world must agree, which is why
 it is set once on the model rather than per agent.
@@ -58,8 +59,8 @@ _STANDING = 0.1
 #: side it is passed on; nearer, it is on the line, and the rule (``side``) does.
 _ON_THE_LINE = 0.05
 
-#: The cosine below which two move relative to each other across our way rather than along it, so
-#: that how they move says nothing about which side of it the other is on (about 73 degrees).
+#: The cosine below which two facings differ across our way rather than along it, so that they
+#: say nothing about which side of it the other is on (about 73 degrees).
 _ACROSS = 0.3
 
 #: The cosine past which another agent is coming the other way, head-on; between it and its negative

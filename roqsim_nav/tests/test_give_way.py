@@ -142,9 +142,9 @@ def test_two_standing_face_to_face_round_a_corner_give_way_to_opposite_sides():
 
 def test_two_going_the_same_way_closing_in_from_beside_each_other_part():
     """Going the same way, each turning back toward its own line and so toward the other, they
-    move relative to each other across their way: each gives way away from the side the other is
-    on beside its heading, and the pair parts. Read from that sideways motion, the side was a
-    matter of a few degrees of heading, and one gave way toward the other."""
+    face nearly alike: each gives way away from the side the other is on beside its heading, and
+    the pair parts. Read from how they differ, the side would be a matter of a few degrees of
+    heading, and one would give way toward the other."""
     model = _model()
     a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
     b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})

@@ -572,11 +572,10 @@ whatever ``radius`` it plans with), or else its ``radius``, or else its measured
 planner's inflation is not changed by it, and ``radius`` does not change a disc its embodiment
 declares. Of the entities without a navigator, only
 one whose body is its tree's root joins: one nested in another rides inside its carrier's disc. ``give_way`` passes a mover crossing its way behind it, on the side it comes
-from (crossing by where it means to go, for a mover the model steers, so a neighbour pushed
-sideways by its own giving way is not crossing), and one coming the other way, standing or going
-its way on the side it is on, judged from where the two come nearest against how they move
-relative to each other, so both of a pair choose alike, or beside its heading where they close in
-across its way; for one on its line, it gives way to its ``side`` (right by default). ``ignore``
+from (crossing as its body faces, so a neighbour pushed sideways while facing its way is not
+crossing), and one coming the other way, standing or going its way on the side it is on, judged
+against how the two face relative to each other, so both of a pair choose alike, or beside its
+heading where they face alike or close in across its way; for one on its line, it gives way to its ``side`` (right by default). ``ignore``
 applies to steering as to stopping, in both models.
 
 Two settings are worth knowing before a scene misbehaves. ``lookahead`` is clear corridor measured
@@ -717,7 +716,10 @@ world's keys win over what the embodiment declares, each value taken is logged, 
 false`` keeps a mover seeing everything. The ``walker`` output declares ``{eye_height: 1.64, fov:
 75, memory: 4.0, reaction: 0.4}`` (m, degrees to each side, s, s). A model that cannot limit an
 agent to what its mover perceives (``AvoidanceModel.perceive``) is refused, when the world loads,
-for a mover that perceives and steers by it; ``give_way`` and ``orca`` can.
+for a mover that perceives and steers by it; ``give_way`` and ``orca`` can. Each mover's navigator
+also tells the model where its body faces (``AvoidanceModel.face``), which another can see;
+``give_way`` reads which way to give way from that, and from where the other is and how it moves,
+never from its preferred velocity, and ``orca`` ignores it.
 
 .. code-block:: yaml
 
