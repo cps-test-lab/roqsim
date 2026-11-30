@@ -716,8 +716,9 @@ world's keys win over what the embodiment declares, each value taken is logged, 
 false`` keeps a mover seeing everything. The ``walker`` output declares ``{eye_height: 1.64, fov:
 75, memory: 4.0, reaction: 0.4}`` (m, degrees to each side, s, s). A model that cannot limit an
 agent to what its mover perceives (``AvoidanceModel.perceive``) is refused, when the world loads,
-for a mover that perceives and steers by it; ``give_way`` and ``orca`` can. Each mover's navigator
-also tells the model where its body faces (``AvoidanceModel.face``), which another can see;
+for a mover that perceives and steers by it; ``give_way`` and ``orca`` can. Each mover's navigator,
+and the world for a thing that moves with none, also tells the model where its body faces
+(``AvoidanceModel.face``), which another can see, standing or moving, whatever moves it;
 ``give_way`` reads which way to give way from that, and from where the other is and how it moves,
 never from its preferred velocity, and ``orca`` ignores it.
 

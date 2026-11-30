@@ -369,8 +369,8 @@ def test_two_steering_walkers_at_a_corner_pass_and_arrive(tmp_path, speed):
         engine.shutdown()
 
 
-#: Two groups of three crossing through each other on interleaved lanes 0.2 m apart (walker-natural's
-#: tight group of six): (name, start, goal).
+#: Two groups of three at 1.4 m/s crossing through each other on interleaved lanes 0.2 m apart, each
+#: walker 0.6 m from the next of its group and 0.3 m behind it: (name, start, goal).
 _GROUP = [
     ("g0e", (-4.0, -0.5), (4.5, -0.5)),
     ("g0w", (4.0, -0.7), (-4.5, -0.7)),
@@ -381,17 +381,42 @@ _GROUP = [
 ]
 
 
-def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path):
-    """Two groups of three at 1.4 m/s steering with give_way through each other: no two bodies
-    meet, and every walker arrives. A neighbour going its way, pushed sideways toward it, is not
-    taken for a crosser, and two going the same way that close in from beside each other do not
-    read each other's side from that sideways motion: either would give way into the other."""
+#: Three pairs beside the groups, at 1.4 m/s: head-on on one line, head-on 0.2 m apart, and crossing
+#: at a right angle.
+_PAIRS = [
+    ("p0a", (-4.0, 4.0), (4.0, 4.0)),
+    ("p0b", (4.0, 4.0), (-4.0, 4.0)),
+    ("p1a", (-4.0, 2.7), (4.0, 2.7)),
+    ("p1b", (4.0, 2.5), (-4.0, 2.5)),
+    ("p2a", (-4.0, -3.0), (0.5, -3.0)),
+    ("p2b", (-2.0, -1.0), (-2.0, -4.6)),
+]
+
+
+@pytest.mark.parametrize(
+    "walkers",
+    [
+        pytest.param(_GROUP, id="groups"),
+        pytest.param(
+            _GROUP + _PAIRS,
+            id="groups-and-pairs",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="a walker stepping aside for one coming the other way, judged on its "
+                "preferred velocity against the one beside it going its way, walks into it",
+            ),
+        ),
+    ],
+)
+def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path, walkers):
+    """Two groups of three at 1.4 m/s steering with give_way through each other, alone and with
+    three pairs beside them: no two bodies meet, and every walker arrives."""
     engine = _engine(
         tmp_path,
-        [_walker(n, a, [b], speed=1.4, avoidance={"steer": "give_way"}) for n, a, b in _GROUP],
+        [_walker(n, a, [b], speed=1.4, avoidance={"steer": "give_way"}) for n, a, b in walkers],
     )
     model, data = engine.ctx.model, engine.ctx.data
-    bodies = {n: _body(engine, n) for n, _, _ in _GROUP}
+    bodies = {n: _body(engine, n) for n, _, _ in walkers}
     fromto = np.zeros(6)
     every = max(1, round(0.04 / engine.ctx.dt))
     least = (np.inf, None)
@@ -400,7 +425,9 @@ def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path):
             engine.step()
             if i % every:
                 continue
-            for (p, _, _), (q, _, _) in itertools.combinations(_GROUP, 2):
+            for (p, _, _), (q, _, _) in itertools.combinations(walkers, 2):
+                if np.linalg.norm(_xy(engine, p) - _xy(engine, q)) > 1.5:
+                    continue
                 gap = min(
                     mujoco.mj_geomDistance(model, data, x, y, 1.0, fromto)
                     for x in bodies[p]
@@ -409,7 +436,7 @@ def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path):
                 if gap < least[0]:
                     least = (gap, f"{p}-{q} at {engine.ctx.sim_time:.2f} s")
         assert least[0] > 0.0, f"{least[1]}: {-least[0] * 100:.1f} cm into each other"
-        for n, _, goal in _GROUP:
+        for n, _, goal in walkers:
             assert np.linalg.norm(_xy(engine, n) - goal) < 0.3, f"{n} did not arrive"
     finally:
         engine.shutdown()

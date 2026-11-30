@@ -63,26 +63,25 @@ _ON_THE_LINE = 0.05
 #: say nothing about which side of it the other is on (about 73 degrees).
 _ACROSS = 0.3
 
+#: How little two facings may differ (the length of their difference, of unit vectors) and still
+#: say which side one passes the other on: below it they face alike.
+_ALIKE = 0.2
+
 #: The cosine past which another agent is coming the other way, head-on; between it and its negative
 #: it is crossing.
 _HEAD_ON = 0.7
 
 
-#: How little two facings may differ (the length of their difference, of unit vectors) and still
-#: say which side one passes the other on: below it they face alike.
-_ALIKE = 0.2
-
-
-def _seen_way(agent: dict, standing: bool = False):
+def _seen_way(agent: dict):
     """The way an agent is seen to go, a unit vector, or ``None``: where its body faces, where it
-    has a facing, while it moves; else the way it moves. Standing, only its facing where
-    ``standing`` asks for it (one that gives way stands facing where it will go), else ``None``."""
+    has a facing; else, while it moves, the way it moves; else ``None``. Every mover alike, moving
+    or standing: whether it gives way is its controller's setting, which nobody can see."""
+    facing = agent["facing"]
+    if facing is not None:
+        return facing
     vel = agent["vel"]
     speed = float(np.linalg.norm(vel))
-    facing = agent["facing"]
-    if speed > _STANDING:
-        return facing if facing is not None else vel / speed
-    return facing if standing else None
+    return vel / speed if speed > _STANDING else None
 
 
 class GiveWayModel(AvoidanceModel):
@@ -251,7 +250,15 @@ class GiveWayModel(AvoidanceModel):
         of such a pair, its heading near the other's, reads the other on the opposite side.
         """
         heading = pref / float(np.linalg.norm(pref))
-        theirs = _seen_way(they, standing=they["yields"])
+        theirs = _seen_way(they)
+        if (
+            theirs is not None
+            and float(np.linalg.norm(they["vel"])) <= _STANDING
+            and float(heading @ theirs) > -_HEAD_ON
+        ):
+            # Standing, it shows where it will go only by facing us: one facing across or along our
+            # way is passed where it stands, robot or walker alike.
+            theirs = None
         if theirs is None:
             # Nothing seen of where it goes: it is passed on the side it is on beside our way.
             mine, theirs = heading, np.zeros(2)

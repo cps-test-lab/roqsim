@@ -313,6 +313,9 @@ class AvoidanceService:
             present = bool(entity.present) if entity is not None else True
             lifted = _lowest(model, data, geoms) > FLOOR_BAND
             self.model.submit(aid, pos, vel, np.zeros(2), present=present and not lifted)
+            # Where its body faces, which the others can see, as a navigator tells it for its own.
+            rot = data.xmat[bid]
+            self.model.face(aid, float(np.arctan2(rot[3], rot[0])))
 
     def exclude(self, aid, key: str) -> None:
         """Let agent ``aid`` never give way to the entity ``key``: its navigator's ``ignore``.

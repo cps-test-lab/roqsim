@@ -188,3 +188,22 @@ def test_it_reads_what_can_be_seen_of_the_other_not_its_plan(plan):
         return model.result(a)
 
     assert np.array_equal(solve(plan), solve((-0.50, -0.02)))
+
+
+def test_a_standing_robot_and_a_standing_walker_alike_get_the_same_side():
+    """Standing in the same place, facing the same way, one that gives way and one that does not
+    are given way to alike: whether another mover gives way is its controller's setting, which
+    nobody walking toward it can see."""
+
+    def solve(yields):
+        model = _model()
+        a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
+        b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=yields, params={})
+        model.submit(a, (0.59, -2.92), (0.0, 0.0), (0.49, -0.10))
+        model.submit(b, (1.19, -3.09), (0.0, 0.0), (0.0, 0.0))
+        model.face(a, float(np.arctan2(-0.10, 0.49)))
+        model.face(b, float(np.arctan2(-0.02, -0.50)))
+        model.solve(0.02)
+        return model.result(a)
+
+    assert np.array_equal(solve(True), solve(False))
