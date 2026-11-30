@@ -575,8 +575,8 @@ one whose body is its tree's root joins: one nested in another rides inside its 
 from (crossing as its body faces, so a neighbour pushed sideways while facing its way is not
 crossing), and one coming the other way, standing or going its way on the side it is on, judged
 against how the two face relative to each other, so both of a pair choose alike, or beside its
-heading where they face alike or close in across its way; for one on its line, it gives way to its ``side`` (right by default). ``ignore``
-applies to steering as to stopping, in both models.
+heading where they face alike or close in across its way; for one on its line, it gives way to
+its ``side`` (right by default). ``ignore`` applies to steering as to stopping, in both models.
 
 Two settings are worth knowing before a scene misbehaves. ``lookahead`` is clear corridor measured
 from the mover's **front**, so it is how far short of something it halts -- the 1.2 m default is

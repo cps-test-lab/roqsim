@@ -383,9 +383,9 @@ _GROUP = [
 
 def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path):
     """Two groups of three at 1.4 m/s steering with give_way through each other: no two bodies
-    meet, and every walker arrives. One walker took a neighbour going its way, pushed sideways
-    toward it, for a crosser and gave way into it (1.7 cm); and two going the same way that closed
-    in from beside each other read each other's side from that sideways motion (0.9 cm)."""
+    meet, and every walker arrives. A neighbour going its way, pushed sideways toward it, is not
+    taken for a crosser, and two going the same way that close in from beside each other do not
+    read each other's side from that sideways motion: either would give way into the other."""
     engine = _engine(
         tmp_path,
         [_walker(n, a, [b], speed=1.4, avoidance={"steer": "give_way"}) for n, a, b in _GROUP],
