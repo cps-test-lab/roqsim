@@ -28,12 +28,14 @@ body faces, within 60 degrees of how it moves, else how it moves, so a neighbour
 sideways while facing our way does not cross it, and a cart pushed across our way does. One
 coming the other way, standing, or going the same way is passed on the side it is on, judged
 against how the two face relative to each other, which both of a pair see alike, each reading
-itself as the other sees it. It reads only what can be seen of another: where it is, how it moves
-and where its body faces (:meth:`~roqsim_nav.avoidance.AvoidanceModel.face`), never what its
-planner wants. For one on its line, both give way to their own right, so a
-head-on pair resolves into a pass rather than into the mirror-image dance two greedy avoiders fall
-into. ``side: left`` mirrors that rule for a left-hand-traffic world; every agent in a world must
-agree, which is why it is set once on the model rather than per agent.
+itself as the other sees it; one standing that does not face us, or where the two face alike or
+close in across our way, is judged beside our heading. It reads only what can be seen of another:
+where it is, how it moves and where its body faces
+(:meth:`~roqsim_nav.avoidance.AvoidanceModel.face`), never what its planner wants. For one on its
+line, both give way to their own right, so a head-on pair resolves into a pass rather than into the
+mirror-image dance two greedy avoiders fall into. ``side: left`` mirrors that rule for a
+left-hand-traffic world; every agent in a world must agree, which is why it is set once on the model
+rather than per agent.
 
 **It is deterministic.** No sampling, no state carried between solves, no iteration order
 dependence -- the same encounter replays identically, which is the point of an opponent.
