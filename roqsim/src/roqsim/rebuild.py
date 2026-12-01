@@ -315,11 +315,21 @@ class Streams:
         stop: float | None = None,
         rate: float | None = None,
     ) -> list[tuple[int, list[str]]]:
-        """``[(sample index, [sensor path, ...])]`` in order: which sensors capture at which sample."""
+        """``[(sample index, [sensor path, ...])]`` in order: which sensors capture at which sample.
+
+        A range without ``rate`` on a recording that kept the extra state samples is served at each
+        sensor's own ticks (:meth:`tick_schedule`); the indices then name tick samples, and
+        :attr:`uses_ticks` says so."""
         sensors = list(dict.fromkeys(s.sensor for s in chosen))
         if not sensors:
             raise RebuildError("no stream selected, so there is nothing to rebuild")
         rec = self.recording
+        self.uses_ticks = False
+        if at is None and rate is None and len(rec.tick_samples):
+            plan = self.tick_schedule(sensors, start, stop)
+            if plan is not None:
+                self.uses_ticks = True
+                return plan
         if at is not None:
             if start is not None or stop is not None or rate is not None:
                 raise RebuildError("--at names moments; it takes no --from/--to/--rate")
@@ -335,6 +345,32 @@ class Streams:
         plan = []
         for index in range(lo, hi + 1):
             due = [s for s in sensors if (index - lo) % steps[s] == 0]
+            if due:
+                plan.append((index, due))
+        return plan
+
+    def tick_schedule(self, sensors: list[str], start, stop) -> list[tuple[int, list[str]]] | None:
+        """``[(tick sample index, [sensor, ...])]``: every tick each sensor had in the run, from the
+        extra state samples, or ``None`` when one of *sensors* has no ticks recorded (its plugin
+        does not say which steps are its ticks)."""
+        from types import SimpleNamespace
+
+        rec = self.recording
+        recorded = {
+            s.get("plugin", "").replace(".", "/") for s in rec.meta.get("tick_sensors") or []
+        }
+        if not set(sensors) <= recorded:
+            return None
+        dt = float(rec.meta["timestep"])
+        plan = []
+        for index, t in enumerate(rec.tick_samples["t"]):
+            stamp = float(t) + dt
+            if (start is not None and stamp < start - 1e-9) or (
+                stop is not None and stamp > stop + 1e-9
+            ):
+                continue
+            moment = SimpleNamespace(sim_time=stamp, dt=dt)
+            due = [s for s in sensors if self._plugins[s].capture_due(moment)]
             if due:
                 plan.append((index, due))
         return plan
@@ -366,8 +402,9 @@ class Streams:
             for ep in self._ctx.interface.all()
             if ep.direction == "out" and ep.producer
         }
+        ticks = getattr(self, "uses_ticks", False)
         for index, sensors in plan:
-            sample = self.recording.sample(index)
+            sample = self.recording.tick_sample(index) if ticks else self.recording.sample(index)
             for sensor in sensors:
                 try:
                     self._plugins[sensor].capture(self._ctx)
@@ -400,15 +437,24 @@ class Streams:
         source recording, and per stream its topic, type, frame, rate, frame count and time span."""
         at = None if at is None else list(at)
         plan = self.schedule(chosen, at=at, start=start, stop=stop, rate=rate)
-        times = self.recording.times
+        if self.uses_ticks:
+            dt = float(self.recording.meta["timestep"])
+            times = self.recording.tick_samples["t"] + dt
+        else:
+            times = self.recording.times
         out_streams = []
         for s in chosen:
             idx = [i for i, sensors in plan if s.sensor in sensors]
             entry = s.describe()
             entry["frames"] = len(idx)
             entry["span"] = [float(times[idx[0]]), float(times[idx[-1]])] if idx else None
+            entry["moments"] = "ticks" if self.uses_ticks else "samples"
             if at is None and len(idx) > 1:
-                entry["rebuilt_rate_hz"] = float(self.fps) / (idx[1] - idx[0])
+                entry["rebuilt_rate_hz"] = (
+                    1.0 / round(float(times[idx[1]] - times[idx[0]]), 9)
+                    if self.uses_ticks
+                    else float(self.fps) / (idx[1] - idx[0])
+                )
             out_streams.append(entry)
         rec = self.recording
         return {

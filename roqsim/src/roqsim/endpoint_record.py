@@ -203,6 +203,9 @@ class EndpointTaps:
     _writer: object = None
     _wall_origin: float = 0.0
     _failed: set = field(default_factory=set)
+    #: The plugins whose outputs are rebuilt and that say which steps are their ticks
+    #: (:meth:`~roqsim.plugin.Plugin.capture_due`): whose moments a recording keeps the state at.
+    tick_plugins: list = field(default_factory=list)
 
     @classmethod
     def of(cls, ctx) -> EndpointTaps:
@@ -211,7 +214,11 @@ class EndpointTaps:
         for ep in ctx.interface.all():
             if ep.direction != "out":
                 continue
-            side = decide(ctx, ep, plugins.get(ep.producer))
+            plugin = plugins.get(ep.producer)
+            side = decide(ctx, ep, plugin)
+            if side.side == REBUILT and plugin is not None and plugin not in taps.tick_plugins:
+                if plugin.capture_due(ctx) is not None:
+                    taps.tick_plugins.append(plugin)
             if side.side != STORED:
                 continue
             taps.taps.append(_Tap(ep, path_of(ep), side.every_steps or 1, side.static))

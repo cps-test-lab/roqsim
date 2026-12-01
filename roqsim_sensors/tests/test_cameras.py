@@ -391,17 +391,16 @@ class _FakeCtx:
 
 def test_due_gates_on_rate_and_has_subscribers():
     plugin = RealsenseD435Plugin({"rate_hz": 10.0})  # period = 0.1s
-    plugin._last_capture = 0.0
     image_ep = _FakeEndpoint(has_subscribers=None)
     plugin._rendered = [image_ep]
-    assert plugin._due(_FakeCtx(0.05)) is False  # too soon
-    assert plugin._due(_FakeCtx(0.2)) is True  # due, subscriber count unknown -> assume yes
+    assert plugin._due(_FakeCtx(0.05)) is False  # not a tick
+    assert plugin._due(_FakeCtx(0.202)) is True  # due, subscriber count unknown -> assume yes
 
     image_ep.has_subscribers = lambda: False
-    assert plugin._due(_FakeCtx(0.2)) is False  # due but nobody's listening -> skip
+    assert plugin._due(_FakeCtx(0.202)) is False  # due but nobody's listening -> skip
 
     image_ep.has_subscribers = lambda: True
-    assert plugin._due(_FakeCtx(0.2)) is True
+    assert plugin._due(_FakeCtx(0.202)) is True
 
 
 def test_due_gates_on_every_endpoint_the_render_feeds_not_just_colour():
@@ -412,22 +411,29 @@ def test_due_gates_on_every_endpoint_the_render_feeds_not_just_colour():
     but an empty world, published forever at the configured rate.
     """
     plugin = RealsenseD435Plugin({"rate_hz": 10.0})
-    plugin._last_capture = 0.0
     image_ep = _FakeEndpoint(has_subscribers=lambda: False)
     plugin._rendered = [image_ep]
-    assert plugin._due(_FakeCtx(0.2)) is False  # colour only, unsubscribed -> nothing to render for
+    assert plugin._due(_FakeCtx(0.202)) is False  # colour only, unsubscribed -> nothing to render for
 
     depth_ep = _FakeEndpoint(has_subscribers=lambda: False)
     points_ep = _FakeEndpoint(has_subscribers=lambda: True)
     plugin._rendered = [image_ep, depth_ep, points_ep]
-    assert plugin._due(_FakeCtx(0.2)) is True  # cloud subscriber alone justifies the render
+    assert plugin._due(_FakeCtx(0.202)) is True  # cloud subscriber alone justifies the render
 
     points_ep.has_subscribers = lambda: False
     depth_ep.has_subscribers = lambda: True
-    assert plugin._due(_FakeCtx(0.2)) is True  # so does a depth subscriber alone
+    assert plugin._due(_FakeCtx(0.202)) is True  # so does a depth subscriber alone
 
     depth_ep.has_subscribers = lambda: False
-    assert plugin._due(_FakeCtx(0.2)) is False  # nobody on any render-fed endpoint -> skip
+    assert plugin._due(_FakeCtx(0.202)) is False  # nobody on any render-fed endpoint -> skip
+
+
+def test_a_cameras_ticks_are_counted_from_the_reset_whoever_consumes():
+    """10 Hz on a 2 ms step: the first step, then every fiftieth -- the steps a bridge publishes
+    on -- whether or not a frame is wanted, so a recording can name every moment the camera had."""
+    plugin = RealsenseD435Plugin({"rate_hz": 10.0})
+    ticks = [k for k in range(1, 202) if plugin.capture_due(_FakeCtx(k * 0.002))]
+    assert ticks == [1, 51, 101, 151, 201]
 
 
 def test_camera_info_is_not_a_render_gate():
@@ -539,13 +545,12 @@ def test_a_compressed_subscriber_alone_justifies_the_render():
     """The tb4-shaped consumer: it subscribes to compressed and never to raw. Gating on `image`
     alone would hand it an endless stream of nothing -- the same failure as the point-cloud case."""
     plugin = RealsenseD435Plugin({"rate_hz": 10.0})
-    plugin._last_capture = 0.0
     compressed_ep = _FakeEndpoint(has_subscribers=lambda: True)
     plugin._rendered = [_FakeEndpoint(has_subscribers=lambda: False), compressed_ep]
-    assert plugin._due(_FakeCtx(0.2)) is True
+    assert plugin._due(_FakeCtx(0.202)) is True
 
     compressed_ep.has_subscribers = lambda: False
-    assert plugin._due(_FakeCtx(0.2)) is False
+    assert plugin._due(_FakeCtx(0.202)) is False
 
 
 def test_expensive_endpoints_are_lazy_and_cheap_ones_are_not():
@@ -770,14 +775,13 @@ def test_an_in_process_claim_keeps_the_render_on():
     endpoint keeps it open, and releasing the claim closes it again.
     """
     plugin = RealsenseD435Plugin({"rate_hz": 10.0})
-    plugin._last_capture = 0.0
     image_ep = _FakeEndpoint(has_subscribers=lambda: False)
     plugin._rendered = [image_ep]
-    assert plugin._due(_FakeCtx(0.2)) is False
+    assert plugin._due(_FakeCtx(0.202)) is False
     image_ep.claim()
-    assert plugin._due(_FakeCtx(0.2)) is True
+    assert plugin._due(_FakeCtx(0.202)) is True
     image_ep.release()
-    assert plugin._due(_FakeCtx(0.2)) is False
+    assert plugin._due(_FakeCtx(0.202)) is False
     with pytest.raises(RuntimeError):
         image_ep.release()
 
@@ -854,14 +858,13 @@ def test_noise_without_a_blur_needs_no_opencv(monkeypatch):
 def test_on_demand_renders_only_for_a_consumer_that_asks():
     """No transport and no claim: nothing renders; a claim (or a subscriber) brings frames."""
     plugin = RealsenseD435Plugin({"rate_hz": 10.0, "on_demand": True})
-    plugin._last_capture = 0.0
     image_ep = _FakeEndpoint(has_subscribers=None)
     plugin._rendered = [image_ep]
-    assert plugin._due(_FakeCtx(0.2)) is False
+    assert plugin._due(_FakeCtx(0.202)) is False
     image_ep.claim()
-    assert plugin._due(_FakeCtx(0.2)) is True
+    assert plugin._due(_FakeCtx(0.202)) is True
     image_ep.release()
     image_ep.has_subscribers = lambda: True
-    assert plugin._due(_FakeCtx(0.2)) is True
+    assert plugin._due(_FakeCtx(0.202)) is True
     image_ep.has_subscribers = lambda: False
-    assert plugin._due(_FakeCtx(0.2)) is False
+    assert plugin._due(_FakeCtx(0.202)) is False

@@ -71,6 +71,7 @@ import numpy as np
 from roqsim import raycast
 from roqsim.context import Endpoint, SimContext
 from roqsim.plugin import Plugin
+from roqsim.rates import on_tick
 
 from ..live_config import FaultableSensorMixin
 
@@ -387,10 +388,9 @@ class RayCastSensorPlugin(FaultableSensorMixin, Plugin):
         }
 
     def post_step(self, ctx: SimContext) -> None:
-        # Cast at the sensor's own rate, not every physics step; the endpoint reads the latest value.
-        # A thousandth of a step short still counts: float drift in the summed clock would otherwise
-        # push a period the timestep divides to the step after it.
-        if ctx.sim_time - self._last_cast < 1.0 / self.rate_hz - 1e-3 * ctx.dt:
+        # Cast at the sensor's own rate on the physics grid, counted from the reset as a bridge
+        # counts (roqsim.rates.on_tick), so a cast lands on the step the bridge publishes it on.
+        if not self.capture_due(ctx):
             return
         if self.lazy and self._endpoint is not None and not self._endpoint.wanted():
             # Nobody listening and the sensor opted out: the cast is the whole cost, so skip it too.
@@ -398,6 +398,10 @@ class RayCastSensorPlugin(FaultableSensorMixin, Plugin):
             # transport's subscribers, and a missing count (no transport) as yes, as for the cameras.
             return
         self.capture(ctx)
+
+    def capture_due(self, ctx: SimContext) -> bool:
+        """Whether this step is one of the sensor's ticks (:func:`roqsim.rates.on_tick`)."""
+        return on_tick(ctx.sim_time, ctx.dt, self.rate_hz)
 
     def output_cost(self, endpoint) -> str | None:
         """``raycast`` for the payload endpoint; nothing for the fault endpoints."""

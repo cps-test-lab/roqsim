@@ -67,7 +67,7 @@ def _world(tmp_path, *, moving=True, **camera):
     return path
 
 
-def _record(world, path, *, steps=300, seed=7, live=None):
+def _record(world, path, *, steps=300, seed=7, live=None, ticks=True):
     """Run *world* with a recorder; with *live*, store each sample's camera and lidar capture.
 
     The live capture follows an ``mj_forward``: inside ``post_step`` MuJoCo's body poses are still
@@ -78,7 +78,7 @@ def _record(world, path, *, steps=300, seed=7, live=None):
     engine.setup()
     engine.reset()
     rec = StateRecorder(
-        engine.ctx, path, snap_fps(25, 0.002), world=str(world), config=engine.config
+        engine.ctx, path, snap_fps(25, 0.002), world=str(world), config=engine.config, ticks=ticks
     )
     plugins = {p.address: p for p in engine.plugins}
     eps = {(e.producer, e.name): e for e in engine.ctx.interface.all()}
@@ -215,12 +215,61 @@ def test_a_recording_without_a_seed_is_refused(tmp_path):
         rebuild.Streams(rec)
 
 
-def test_the_default_rate_is_the_sensors_own_on_the_recordings_grid(tmp_path):
+def test_the_default_rate_is_the_sensors_own_at_its_ticks(tmp_path):
     path = _record(_world(tmp_path, rate_hz=10), tmp_path / "run.mcap", steps=200)
     with open_streams(path) as streams:
         manifest = streams.manifest(streams.select(["oakd/image"]))
     (entry,) = manifest["streams"]
+    assert entry["rate_hz"] == 10 and entry["rebuilt_rate_hz"] == pytest.approx(10)
+    assert entry["moments"] == "ticks" and entry["frames"] == 4  # steps 1, 51, 101, 151
+
+
+def test_without_the_ticks_the_rate_is_the_highest_the_grid_holds(tmp_path):
+    path = _record(_world(tmp_path, rate_hz=10), tmp_path / "run.mcap", steps=200, ticks=False)
+    with open_streams(path) as streams:
+        manifest = streams.manifest(streams.select(["oakd/image"]))
+    (entry,) = manifest["streams"]
+    assert entry["moments"] == "samples"
     assert entry["rate_hz"] == 10 and entry["rebuilt_rate_hz"] == pytest.approx(25 / 3)
+
+
+def test_on_a_moving_scene_every_frame_is_the_one_the_camera_drew_byte_for_byte(tmp_path):
+    """The camera draws from the poses before the step's integration, at the step's stamp; the
+    tick samples keep exactly that state in float64, so the rebuild is the run's frame, colour and
+    depth, every one of them."""
+    world = _world(tmp_path, rate_hz=10)
+    engine = Engine(load_config(str(world)))
+    engine.ctx.seed = 5
+    engine.setup()
+    engine.reset()
+    rec = StateRecorder(
+        engine.ctx, tmp_path / "r.mcap", snap_fps(25, 0.002), world=str(world), config=engine.config
+    )
+    eps = {e.name: e for e in engine.ctx.interface.all() if e.producer == "oakd"}
+    for ep in (eps["image"], eps["depth"]):
+        ep.claim()  # a consumer from the start, as a bag recording every topic is
+    box = mujoco.mj_name2id(engine.ctx.model, mujoco.mjtObj.mjOBJ_BODY, "box")
+    published = {}
+    for k in range(400):
+        engine.ctx.data.xfrc_applied[box, 0] = 40.0  # push the box through the view
+        engine.step()
+        rec.sample(engine.ctx)
+        frame = eps["image"].read()
+        if frame is not None and round(frame.stamp, 9) not in published:
+            published[round(frame.stamp, 9)] = (
+                frame.data.copy(),
+                eps["depth"].read().data.copy(),
+            )
+    rec.close()
+    engine.shutdown()
+    with open_streams(tmp_path / "r.mcap") as streams:
+        frames = list(streams.frames(streams.select(["oakd/image", "oakd/depth"])))
+    stamps = sorted({round(f.sim_time, 9) for f in frames})
+    assert stamps == sorted(published) and len(stamps) == 8
+    for f in frames:
+        colour, depth = published[round(f.sim_time, 9)]
+        live = colour if f.stream.name == "image" else depth
+        assert f.payload.data.tobytes() == live.tobytes(), f"{f.stream.path} at {f.sim_time}"
 
 
 def test_the_mcap_sink_is_indexed_and_carries_its_manifest(recorded, tmp_path):

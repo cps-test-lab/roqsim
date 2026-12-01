@@ -403,6 +403,9 @@ as a transport's message, so a ROS bag of the run can be written from it afterwa
 * ``inputs/<path>``: each input where it applied: a stream's value (a velocity command) at the
   step it acted in, a command with its outcome or error, a world change asked from outside
   (``sim/entities/set_state``, ``sim/entities/set_presence``) whichever route asked for it.
+* ``state_ticks``: at every tick of a rebuilt sensor, the state that step started from, in float64;
+  the ``state`` channel stays evenly spaced (``Recording.tick_samples``, merged by time in
+  ``Recording.all_samples``).
 * metadata ``roqsim.endpoints``: every endpoint and how the recording keeps it, with the reason.
 
 Each message is CBOR (``roqsim.payload``): a dataclass is a map of its fields, an array a typed array
@@ -1114,9 +1117,10 @@ element of a vector field — an odometry endpoint gives ``odom.position.0`` to 
 wrench ``wrench.force.0`` to ``wrench.torque.2``. Text fields (joint names) have no column, and a
 vector field wider than 32 values is refused; ``--joint`` reads joints from the state instead.
 A re-run sensor is deterministic and gets the noise that moment would have had
-(the recording carries the run's seed and its name), but it is not bit-identical to what the live run published at
-that timestamp — live, the sensor fires between recorded samples, so the value published then was
-computed a moment earlier.
+(the recording carries the run's seed and its name); one that can be rebuilt and does not render (a
+lidar) is captured at every sample. It is the sensor at that sample, not what the live run published:
+live, the sensor fires on its own ticks, between recorded samples. What it published is in the
+recording itself where the output is stored (``Recording.output``, :ref:`recording-what-crossed`).
 A selected sensor whose plugin raises while re-running on a sample is refused, naming it and the
 error, rather than written with the value it held from the sample before; another plugin that raises
 is logged as a warning and does not stop the rest.
@@ -1139,10 +1143,21 @@ them on:
 The primary interface is the Python iterator (``python -m pydoc roqsim.rebuild``): it opens the
 recording once, renders only the frames asked for, restores each moment directly from its sample, and
 keeps nothing. ``--output`` is one sink over it, an mcap file (``ros2`` profile, zstd chunks, the
-manifest as ``roqsim.rebuild`` metadata). A moment is served by the nearest recorded sample, never an
-interpolated one, and a ``--rate`` is the recording's rate divided by a whole number -- one above it,
-or one that does not divide it, is refused with the rates it holds. Record at a multiple of the
-sensors' rates (``--capture-fps 30`` for a 10 Hz camera) to rebuild them at their own.
+manifest as ``roqsim.rebuild`` metadata).
+
+**Each sensor at its own ticks.** A recording keeps, at every tick of a rebuilt sensor, the state that
+step started from, in float64 (the ``state_ticks`` channel; ``roqsim sim --no-record-ticks`` or
+``ROQSIM_RECORD_TICKS=0`` leaves it out). A range without ``--rate`` is rebuilt from those: every frame
+the camera had, at its own rate and its own stamps, the run's picture byte for byte on the same
+renderer. Both halves matter: a live frame is drawn from the body poses before the step's
+integration, which the state after the step does not give back, and a float32 state moves them. A
+camera's and a lidar's ticks are counted from the reset on the physics grid, the steps a bridge
+publishes on, whether or not anyone consumed a frame there.
+
+Without the tick samples, or with ``--at`` or ``--rate``, a moment is served by the nearest
+``state`` sample, never an interpolated one, and a ``--rate`` is the recording's rate divided by a
+whole number -- one above it, or one that does not divide it, is refused with the rates it holds; the
+manifest's ``moments`` says which (``ticks`` or ``samples``).
 
 Which world endpoints a rebuild can produce is in ``roqsim check --json``'s ``endpoints``, before any
 run: ``rebuildable``, ``cost`` (``render``, ``raycast`` or ``null``) and ``lazy``.

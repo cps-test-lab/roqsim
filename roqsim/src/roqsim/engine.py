@@ -609,6 +609,10 @@ class Engine:
         # 2) controllers write actuators.
         for plugin in self.plugins:
             self._timed(plugin, "pre_step", plugin.pre_step, self.ctx)
+        # Between the controllers and the physics: the state this step starts from, as mj_step
+        # receives it, for whoever asked to see it (a recorder's extra state samples).
+        for observe in self.ctx.before_physics:
+            observe(self.ctx)
         # 3) physics. In two halves when a drive holds a mechanism on a moving base, so its weight
         # reaches the ground through that base (roqsim.actuators.GravityReaction).
         m, d = self.ctx.model, self.ctx.data

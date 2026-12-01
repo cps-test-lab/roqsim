@@ -40,6 +40,7 @@ from .capture import (
     RecordingError,
     RecordingNotFoundError,
     record_dtype,
+    tick_dtype,
 )
 from .document import check_version
 from .endpoint_record import INPUTS, OUTPUTS
@@ -49,6 +50,7 @@ from .mcap_format import (
     CHANNEL_JOINTS,
     CHANNEL_POSES,
     CHANNEL_STATE,
+    CHANNEL_STATE_TICKS,
     FORMAT_VERSION,
     MAGIC,
     META_ENDPOINTS,
@@ -101,6 +103,7 @@ class Recording:
         finished: bool = True,
         topics: dict | None = None,
         metadata: dict | None = None,
+        ticks: np.ndarray | None = None,
     ) -> None:
         self.path = path
         self.meta = meta
@@ -129,6 +132,11 @@ class Recording:
         #: Each channel by topic (encoding, schema, metadata), and the file's JSON metadata records.
         self._topics = topics or {}
         self._metadata = metadata or {}
+        self._ticks = (
+            ticks
+            if ticks is not None
+            else np.zeros(0, tick_dtype(int(meta.get("state_size", 1) or 1)))
+        )
         self.finished = finished
         self._model: mujoco.MjModel | None = None
         self._ctx = None
@@ -359,6 +367,50 @@ class Recording:
     def event_messages(self) -> list:
         """The ``events`` channel's messages as stored, for a copy that keeps them as they are."""
         return list(self._channels.get(CHANNEL_EVENTS) or [])
+
+    # -- the extra state samples (state_ticks) ---------------------------------------------------
+
+    @property
+    def tick_samples(self) -> np.ndarray:
+        """The ``state_ticks`` channel as one structured array (``t``, ``w``, ``s``, float64): the
+        state each tick of a rebuilt sensor started from, at its own time ``t`` -- one physics step
+        before the frame drawn from it. Empty where the run kept none."""
+        return self._ticks
+
+    @property
+    def all_samples(self) -> np.ndarray:
+        """``state`` and ``state_ticks`` merged by time: ``t``, ``w``, the state in float64, and
+        ``kind`` (0 for an evenly spaced sample, 1 for a tick)."""
+        dtype = np.dtype(
+            [("t", "<f8"), ("w", "<f8"), ("s", "<f8", self._samples["s"].shape[1:]), ("kind", "u1")]
+        )
+        out = np.zeros(len(self._samples) + len(self._ticks), dtype)
+        n = len(self._samples)
+        for name in ("t", "w", "s"):
+            out[name][:n] = self._samples[name]
+            out[name][n:] = self._ticks[name]
+        out["kind"][n:] = 1
+        return out[np.argsort(out["t"], kind="stable")]
+
+    def tick_sample(self, index: int) -> Sample:
+        """Restore tick sample ``index`` as the frame drawn from it saw it: the float64 state the
+        step started from, its derived quantities computed, and the time advanced by the step, so a
+        sensor captured now draws the run's frame at the run's stamp (and the run's noise)."""
+        if not 0 <= index < len(self._ticks):
+            raise RecordingError(
+                f"{self.path} has no tick sample {index}: it holds {len(self._ticks)}."
+            )
+        model, ctx = self.build()
+        row = self._ticks[index]
+        t = float(row["t"])
+        prior = int(np.searchsorted(self.times, t, side="right")) - 1
+        self._apply_presence(max(prior, 0), ctx, t)
+        mujoco.mj_setState(model, self._data, np.asarray(row["s"], dtype=np.float64), STATE_SPEC)
+        mujoco.mj_forward(model, self._data)
+        # As mj_step advances it, so the stamp is the run's to the last bit.
+        self._data.time = t
+        self._data.time += model.opt.timestep
+        return Sample(float(self._data.time), int(index), self._data, None, float(row["w"]))
 
     # -- what crossed the boundary (roqsim.endpoint_record) ------------------------------------------
 
@@ -619,7 +671,8 @@ class Recording:
         self._run_sensors = True
 
     def _drive_sensors(self, ctx) -> None:
-        """``post_step`` every plugin that has one, against the state just restored.
+        """``post_step`` every plugin that has one, against the state just restored; ``capture``
+        a sensor that can be rebuilt and does not render.
 
         This is the whole sensor-replay mechanism: a sensor registers its ports in ``configure`` and fills
         them in ``post_step``, both of which work against a compiled model with no engine loop -- so
@@ -635,7 +688,13 @@ class Recording:
         # ctx.data is the engine's own buffer, and _restore posed exactly that object.
         for plugin in engine.plugins:
             try:
-                plugin.post_step(ctx)
+                # A sensor that can be rebuilt is captured at every restored sample: its own rate
+                # gate counts the run's steps (roqsim.rates.on_tick), which a recording's samples
+                # need not fall on. One that renders keeps its post_step, which draws only for a
+                # consumer, so a replay asking for numbers draws nothing.
+                cost = getattr(plugin, "rebuild_cost", None)
+                hook = "capture" if cost is not None and cost != "render" else "post_step"
+                getattr(plugin, hook)(ctx)
             except Exception as err:  # noqa: BLE001 - one broken sensor must not stop the rest
                 # Not fatal here: most plugins are not what the caller asked for. A caller reading
                 # a selected endpoint asks `failed_endpoints`.
@@ -643,10 +702,11 @@ class Recording:
                 if id(plugin) not in self._warned:
                     self._warned.add(id(plugin))
                     log.warning(
-                        "replay: %s (%s).post_step raised at t=%.3f s: %s -- its endpoints keep "
+                        "replay: %s (%s).%s raised at t=%.3f s: %s -- its endpoints keep "
                         "the previous sample's values",
                         getattr(plugin, "address", type(plugin).__name__),
                         type(plugin).__name__,
+                        hook,
                         float(self._data.time) if self._data is not None else float("nan"),
                         err,
                     )
@@ -801,6 +861,19 @@ def open_recording(path: str | Path) -> Recording:
         if topic.startswith((OUTPUTS, INPUTS)):
             channels[topic] = contents.messages.get(topic) or []
     channels[CHANNEL_STATE] = states
+    tdtype = tick_dtype(int(meta["state_size"]))
+    tick_msgs = contents.messages.get(CHANNEL_STATE_TICKS) or []
+    bad = [i for i, m in enumerate(tick_msgs) if len(m.data) != tdtype.itemsize]
+    if bad:
+        raise RecordingError(
+            f"{path}: state_ticks message {bad[0]} is {len(tick_msgs[bad[0]].data)} bytes, but its "
+            f"provenance describes {tdtype.itemsize}-byte records. The file and its layout disagree."
+        )
+    ticks = (
+        np.frombuffer(b"".join(m.data for m in tick_msgs), dtype=tdtype).copy()
+        if tick_msgs
+        else np.zeros(0, tdtype)
+    )
     metadata = {name: contents.json_metadata(name) for name in (META_ENDPOINTS, META_TRANSPORTS)}
     return Recording(
         path,
@@ -811,6 +884,7 @@ def open_recording(path: str | Path) -> Recording:
         finished=contents.finished,
         topics=dict(contents.topics),
         metadata=metadata,
+        ticks=ticks,
     )
 
 

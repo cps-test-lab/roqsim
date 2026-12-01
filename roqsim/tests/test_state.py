@@ -401,14 +401,14 @@ def test_a_replayed_sensor_carries_the_recorded_seed(recording):
 
 
 def test_a_selected_sensor_whose_replay_fails_is_refused_not_written_stale(recording, monkeypatch):
-    """A sensor whose ``post_step`` raises still holds the previous sample's value, so it is
+    """A sensor whose replay (``capture``, for a ray-cast sensor) raises still holds the previous sample's value, so it is
     refused, naming the sensor and the error."""
     from roqsim.registry import resolve_plugin
 
     sensor = next(iter(st.run_state(recording, check=True)["sensors"]))
     lidar = resolve_plugin("lidar")
     calls = {"n": 0}
-    real = lidar.post_step
+    real = lidar.capture
 
     def flaky(self, ctx):
         calls["n"] += 1
@@ -416,7 +416,7 @@ def test_a_selected_sensor_whose_replay_fails_is_refused_not_written_stale(recor
             raise RuntimeError("replay broke")
         real(self, ctx)
 
-    monkeypatch.setattr(lidar, "post_step", flaky)
+    monkeypatch.setattr(lidar, "capture", flaky)
     with pytest.raises(st.StateError) as err:
         st.run_state(recording, sensors=[sensor], at=1.0)
     assert sensor in str(err.value) and "replay broke" in str(err.value)
@@ -430,11 +430,11 @@ def test_a_failing_plugin_nobody_selected_is_warned_about_not_fatal(recording, m
     def broken(self, ctx):
         raise RuntimeError("x")
 
-    monkeypatch.setattr(resolve_plugin("lidar"), "post_step", broken)
+    monkeypatch.setattr(resolve_plugin("lidar"), "capture", broken)
     with caplog.at_level(logging.WARNING, logger="roqsim.recording"):
         record = st.run_state(recording, joints=["j"], at=1.0)
     assert record["values"], "the joint the caller asked for is still reported"
-    assert any("post_step raised" in r.getMessage() for r in caplog.records)
+    assert any("capture raised" in r.getMessage() for r in caplog.records)
 
 
 def test_a_closed_world_leaves_no_replay_failure_behind(recording, monkeypatch, caplog):
@@ -447,7 +447,7 @@ def test_a_closed_world_leaves_no_replay_failure_behind(recording, monkeypatch, 
     def broken(self, ctx):
         raise RuntimeError("replay broke")
 
-    monkeypatch.setattr(resolve_plugin("lidar"), "post_step", broken)
+    monkeypatch.setattr(resolve_plugin("lidar"), "capture", broken)
     rec = open_recording(recording)
     rec.enable_sensors()
     with caplog.at_level(logging.WARNING, logger="roqsim.recording"):
@@ -457,7 +457,7 @@ def test_a_closed_world_leaves_no_replay_failure_behind(recording, monkeypatch, 
         assert rec.replay_failures == [] and not rec._warned
         rec.at(1.0)
         rec.close()
-    warned = [r for r in caplog.records if "post_step raised" in r.getMessage()]
+    warned = [r for r in caplog.records if "capture raised" in r.getMessage()]
     assert len(warned) == 2, "the rebuilt world's failing plugin is warned about too"
 
 
@@ -472,6 +472,6 @@ def test_a_sensor_whose_producer_is_unknown_is_refused_while_a_plugin_fails(reco
     def broken(self, ctx):
         raise RuntimeError("replay broke")
 
-    monkeypatch.setattr(resolve_plugin("lidar"), "post_step", broken)
+    monkeypatch.setattr(resolve_plugin("lidar"), "capture", broken)
     with pytest.raises(st.StateError, match="producer is not known.*replay broke"):
         st.run_state(recording, sensors=[sensor], at=1.0)

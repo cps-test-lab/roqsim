@@ -237,3 +237,69 @@ def test_each_bound_transport_says_what_it_made_of_the_endpoints(tmp_path):
     assert record["bindings"]["producer/fast"]["every_steps"] == 1
     assert record["bindings"]["producer/slow"]["every_steps"] == 10
     assert record["bindings"]["producer/cmd_vel"]["direction"] == "in"
+
+
+class Camera(Plugin):
+    """Rebuilt (it costs a render), with ticks at its own rate."""
+
+    rebuild_cost = "render"
+
+    def __init__(self, config=None, **k):
+        super().__init__(config, **k)
+        self.rate_hz = float((config or {}).get("rate_hz", 25.0))
+
+    def capture(self, ctx) -> None:
+        pass
+
+    def capture_due(self, ctx) -> bool:
+        from roqsim.rates import on_tick
+
+        return on_tick(ctx.sim_time, ctx.dt, self.rate_hz)
+
+    @endpoint.out(rate="rate_hz", lazy=True)
+    def image(self) -> T.Image:
+        """Rendered."""
+        return T.Image(np.zeros((2, 2, 3), np.uint8))
+
+
+def _tick_run(tmp_path, ticks=True):
+    import mujoco
+
+    from roqsim.capture import STATE_SPEC
+
+    cams = [Camera({"rate_hz": 25.0}, name="a"), Camera({"rate_hz": 50.0}, name="b")]
+    with _engine(*cams) as engine:
+        engine.reset()
+        ctx = engine.ctx
+        rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, 0.01), world="w", ticks=ticks)
+        before = {}
+        size = mujoco.mj_stateSize(ctx.model, STATE_SPEC)
+        for _ in range(20):
+            ctx.data.qvel[0] = 0.123456789  # a value float32 cannot hold
+            buf = np.empty(size)
+            mujoco.mj_getState(ctx.model, ctx.data, buf, STATE_SPEC)
+            before[round(ctx.sim_time + 0.01, 9)] = buf
+            engine.step()
+            rec.sample(ctx)
+        rec.close()
+    return open_recording(tmp_path / "run.mcap"), before
+
+
+def test_the_state_at_each_tick_is_the_one_the_step_received_in_float64(tmp_path):
+    rec, before = _tick_run(tmp_path)
+    ticks = rec.tick_samples
+    # 50 Hz ticks every other step from the first; the 25 Hz ones fall on them: one sample each.
+    assert len(ticks) == 10
+    for row in ticks:
+        stamp = round(float(row["t"]) + 0.01, 9)
+        assert row["s"].tobytes() == before[stamp].tobytes()
+    assert rec.meta["record_ticks"] is True
+    assert [s["plugin"] for s in rec.meta["tick_sensors"]] == ["a", "b"]
+    merged = rec.all_samples
+    assert len(merged) == len(rec.samples) + 10 and (np.diff(merged["t"]) >= 0).all()
+
+
+def test_no_record_ticks_keeps_none_and_says_so(tmp_path):
+    rec, _ = _tick_run(tmp_path, ticks=False)
+    assert len(rec.tick_samples) == 0
+    assert rec.meta["record_ticks"] is False and rec.meta["ticks_asked"] is False

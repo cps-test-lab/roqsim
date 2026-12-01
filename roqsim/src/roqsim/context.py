@@ -615,6 +615,10 @@ class SimContext:
 
         self.inputs = InputLog(lambda: self.sim_time)
 
+        #: Called between the last ``pre_step`` and ``mj_step``, with this context: where a recorder
+        #: copies the state the step is about to take (:mod:`roqsim.capture`).
+        self.before_physics: list[Callable[[SimContext], None]] = []
+
         # Run-control (play/pause/step/reset); consulted by the standalone driver.
         from .control import RunControl
 

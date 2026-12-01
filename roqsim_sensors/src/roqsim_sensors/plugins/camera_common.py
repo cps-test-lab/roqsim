@@ -46,6 +46,7 @@ import numpy as np
 from roqsim import endpoint
 from roqsim.context import Endpoint, SimContext
 from roqsim.plugin import Plugin, PluginError
+from roqsim.rates import on_tick
 from roqsim.render_api import Frame, RenderError
 from roqsim.rendering import RenderService, RenderView, camera_intrinsics
 from roqsim.scene_content import SensorCamera
@@ -602,10 +603,15 @@ class CameraPlugin(Plugin):
         """
         return self._rendered
 
+    def capture_due(self, ctx: SimContext) -> bool:
+        """Whether this step is one of the camera's ticks: the first step after the reset, then
+        every ``k`` steps at its rate on the physics grid (:func:`roqsim.rates.on_tick`), whether or
+        not anyone wants a frame there. A frame is only ever drawn on a tick, so a recording that
+        keeps the state at each tick rebuilds every frame the run drew."""
+        return on_tick(ctx.sim_time, ctx.dt, self.rate_hz)
+
     def _due(self, ctx: SimContext) -> bool:
-        # A thousandth of a step short still counts: float drift in the summed clock would otherwise
-        # push a period the timestep divides to the step after it.
-        if ctx.sim_time - self._last_capture < 1.0 / self.rate_hz - 1e-3 * ctx.dt:
+        if not self.capture_due(ctx):
             return False
         return any(self._asked_for(ep) for ep in self._gate_endpoints())
 

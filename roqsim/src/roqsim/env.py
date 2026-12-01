@@ -56,6 +56,7 @@ VARIABLES: dict[str, str] = {
     "ROQSIM_RECORD": "record the run to this .mcap file",
     "ROQSIM_RECORD_EXCLUDE": "bodies and joints left out of the recording's decoded channels",
     "ROQSIM_RECORD_TRACKS": "bodies and joints the recording's decoded channels carry",
+    "ROQSIM_RECORD_TICKS": "0 leaves the extra state samples at each rebuilt sensor's tick out",
     "ROQSIM_ROS": "the scenario adapter publishes the world over ROS 2",
     "ROQSIM_SCENE_EXPORT_DIR": "the scenario adapter exports the built world here, as scene.glb",
     "ROQSIM_RUN": "names the first run of the scenario adapter or roqsim sim (roqsim.runs)",

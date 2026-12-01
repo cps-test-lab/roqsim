@@ -48,6 +48,7 @@ from .mcap_format import (
     CHANNEL_JOINTS,
     CHANNEL_POSES,
     CHANNEL_STATE,
+    CHANNEL_STATE_TICKS,
     CHUNK_SECONDS,
     FORMAT_VERSION,
     JSON_CHANNELS,
@@ -56,6 +57,7 @@ from .mcap_format import (
     META_RECORDING,
     META_TRANSPORTS,
     PROFILE,
+    STATE64_ENCODING,
     ChunkedWriter,
     RecordingError,
     json_bytes,
@@ -259,6 +261,22 @@ _SCALAR_JOINTS = (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SL
 #: The environment variables that narrow what the ``poses`` and ``joints`` channels carry.
 RECORD_TRACKS_VAR = "ROQSIM_RECORD_TRACKS"
 RECORD_EXCLUDE_VAR = "ROQSIM_RECORD_EXCLUDE"
+#: ``0`` leaves the extra state samples at each rebuilt sensor's tick out of a recording.
+RECORD_TICKS_VAR = "ROQSIM_RECORD_TICKS"
+
+
+def record_ticks_from(value: str | None) -> bool:
+    """:data:`RECORD_TICKS_VAR`'s value as a switch: unset or ``1``/``true`` on, ``0``/``false`` off;
+    anything else is refused naming the variable."""
+    if value is None or value == "":
+        return True
+    text = value.strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{RECORD_TICKS_VAR}={value!r}: it is 0 or 1")
+
 
 _PROVENANCE_PACKAGES = ("roqsim", "mujoco", "numpy")
 
@@ -625,6 +643,7 @@ class StateRecorder:
         tracks: str | Sequence[str] | None = None,
         exclude: str | Sequence[str] | None = None,
         logger: logging.Logger | None = None,
+        ticks: bool = True,
     ) -> None:
         self.path = recording_path(path)
         self.rate = rate
@@ -666,6 +685,20 @@ class StateRecorder:
         # endpoints, their producers and the bound transports declare, so the file says it from its
         # first sample.
         self._taps = EndpointTaps.of(ctx) if getattr(ctx, "interface", None) is not None else None
+        # The extra state samples: at every tick of a rebuilt sensor, the state that step received,
+        # in float64 (see :meth:`_take_tick_state`). A frame is drawn from the poses before the
+        # step's integration and a float32 state changes them, so only this state rebuilds the
+        # frame the run drew, byte for byte.
+        self._tick_plugins = list(self._taps.tick_plugins) if self._taps is not None else []
+        self._record_ticks = bool(ticks) and bool(self._tick_plugins)
+        self._tick_record = np.zeros(1, dtype=tick_dtype(self._size))
+        self._tick_s = self._tick_record["s"]
+        self._tick_w = self._tick_record["w"]
+        self._tick_t = self._tick_record["t"]
+        self._tick_buf = np.empty(self._size)
+        self._tick_count = 0
+        if self._record_ticks:
+            ctx.before_physics.append(self._take_tick_state)
         self._count = 0
         # Span endpoints, kept because the closing log line reports them and nothing else remembers.
         self._first_t = self._last_t = 0.0
@@ -721,6 +754,14 @@ class StateRecorder:
             "dtype": "float32",
             "capture_fps": [rate.fps.numerator, rate.fps.denominator],
             "capture_every_steps": rate.every,
+            # Whether the state_ticks channel holds the state at every tick of the rebuilt sensors,
+            # and whose ticks those are; off by --no-record-ticks / ROQSIM_RECORD_TICKS=0.
+            "record_ticks": self._record_ticks,
+            "tick_sensors": [
+                {"plugin": p.address, "rate_hz": float(getattr(p, "rate_hz", 0.0) or 0.0)}
+                for p in self._tick_plugins
+            ],
+            "ticks_asked": bool(ticks),
             "timestep": float(ctx.model.opt.timestep),
             # Both spellings of the same fact: ``camera`` states the ``state`` message's layout
             # beside ``state_size``/``state_fields``; ``camera_track`` is the name a reader asks by.
@@ -773,6 +814,17 @@ class StateRecorder:
             writer.start(PROFILE, library=_library())
             writer.add_json_metadata(META_RECORDING, self._provenance)
             self._channels = register_channels(writer)
+            if self._record_ticks:
+                self._channels[CHANNEL_STATE_TICKS] = writer.register_channel(
+                    CHANNEL_STATE_TICKS,
+                    STATE64_ENCODING,
+                    0,
+                    metadata={
+                        "dtype": "float64",
+                        "spec": str(STATE_SPEC),
+                        "state_size": str(self._size),
+                    },
+                )
             if self._taps is not None:
                 self._taps.open(writer)
                 writer.add_json_metadata(META_ENDPOINTS, {"endpoints": self._taps.rows})
@@ -801,6 +853,25 @@ class StateRecorder:
                 flex,
             )
         self._write_entities()
+
+    def _take_tick_state(self, ctx) -> None:
+        """Copy the state the coming step starts from (engine hook, before ``mj_step``)."""
+        mujoco.mj_getState(ctx.model, ctx.data, self._tick_buf, STATE_SPEC)
+        self._tick_w[0] = time.perf_counter() - self._origin
+
+    def _write_tick(self) -> None:
+        """The state the step just taken started from, as a ``state_ticks`` message at its own
+        time: one physics step before the frame a sensor drew from it is stamped."""
+        self._tick_s[0] = self._tick_buf
+        t = float(self._tick_buf[0])  # the spec's first field is the time
+        self._tick_t[0] = t
+        self._writer.add_message(
+            self._channels[CHANNEL_STATE_TICKS],
+            ns(t),
+            self._tick_record.tobytes(),
+            ns(self._wall_start_epoch + float(self._tick_w[0])),
+        )
+        self._tick_count += 1
 
     def _write_transports(self, writer) -> None:
         """What each bound transport made of the endpoints (``roqsim.transports``): written at the
@@ -837,6 +908,8 @@ class StateRecorder:
         took = self._sample_state(ctx, cam)
         if self._writer is not None and self._taps is not None:
             try:
+                if self._record_ticks and any(p.capture_due(ctx) for p in self._tick_plugins):
+                    self._write_tick()
                 self._taps.step(ctx, self._wall_start_epoch + (time.perf_counter() - self._origin))
             except OSError as err:
                 raise RecordingError(
@@ -1079,6 +1152,8 @@ class StateRecorder:
         if self._closed:
             return None
         self._closed = True
+        if self._record_ticks and self._take_tick_state in self._ctx.before_physics:
+            self._ctx.before_physics.remove(self._take_tick_state)
         if self._writer is None:
             # Nothing sampled: say so rather than leaving an empty file that passes an existence check.
             self.log.warning(
@@ -1095,6 +1170,7 @@ class StateRecorder:
         wall_span = self._last_w - self._first_w
         self._provenance["endpoint_rates"] = _endpoint_rate_record(self._ctx)
         self._provenance["samples"] = self._count
+        self._provenance["tick_samples"] = self._tick_count
         self._provenance["span"] = [self._first_t, self._last_t]
         try:
             # Events after the last sample are still the run's, and so are inputs.
@@ -1149,6 +1225,11 @@ def _model_name(model) -> str:
         return mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, 0) or ""
     except Exception:  # pragma: no cover - defensive; a name is provenance, not correctness
         return ""
+
+
+def tick_dtype(state_size: int) -> np.dtype:
+    """One ``state_ticks`` message: ``t``, ``w`` and the state, all float64, little-endian."""
+    return np.dtype([("t", "<f8"), ("w", "<f8"), ("s", "<f8", (max(state_size, 1),))])
 
 
 def record_dtype(state_size: int, camera: bool) -> np.dtype:

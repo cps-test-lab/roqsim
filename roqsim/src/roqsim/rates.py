@@ -13,6 +13,7 @@ it) reach the same grid as the recording half without importing it.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -133,3 +134,20 @@ def snap_rate(rate: str | int | float | Fraction, dt: float) -> GridRate:
     physics = physics_rate(dt)
     every = max(1, round(float(physics / requested)))
     return GridRate(physics / every, every, requested, physics)
+
+
+@functools.lru_cache(maxsize=256)
+def _every(rate_hz: float, dt: float) -> int:
+    return snap_rate(rate_hz, dt).every
+
+
+def on_tick(sim_time: float, dt: float, rate_hz: float) -> bool:
+    """Whether the step that ended at *sim_time* is a tick of a *rate_hz* gate counted from the
+    reset: the first step, then every ``k`` steps, ``k`` the rate snapped onto the grid
+    (:func:`snap_rate`) -- the steps a bridge's gate fires on. A function of the time alone, so
+    a sensor's ticks are the same whether or not anyone consumed a frame, and a recording can say
+    which moments a sensor had."""
+    if rate_hz <= 0:
+        return True
+    step = round(sim_time / dt)
+    return step >= 1 and (step - 1) % _every(float(rate_hz), float(dt)) == 0

@@ -57,6 +57,11 @@ CHANNEL_STATE = "state"
 CHANNEL_POSES = "poses"
 CHANNEL_JOINTS = "joints"
 CHANNEL_CLOCK = "clock"
+#: The extra state samples: at every tick of a rebuilt sensor, the state the step received (after
+#: every ``pre_step``, before ``mj_step``), in float64. The ``state`` channel stays evenly spaced.
+CHANNEL_STATE_TICKS = "state_ticks"
+#: Its message encoding: little-endian ``f64 t, f64 w, f64[state_size]``.
+STATE64_ENCODING = "roqsim.state64"
 #: What plugins reported as it happened (:mod:`roqsim.events`), one message per event, its log time
 #: the event's simulated time.
 CHANNEL_EVENTS = "events"
