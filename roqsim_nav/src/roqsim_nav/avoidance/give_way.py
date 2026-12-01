@@ -28,12 +28,14 @@ body faces, within 60 degrees of how it moves, else how it moves, so a neighbour
 sideways while facing our way does not cross it, and a cart pushed across our way does. One
 coming the other way, standing, or going the same way is passed on the side it is on, judged
 against how the two face relative to each other, which both of a pair see alike, each reading
-itself as the other sees it. It reads only what can be seen of another: where it is, how it moves
-and where its body faces (:meth:`~roqsim_nav.avoidance.AvoidanceModel.face`), never what its
-planner wants. For one on its line, both give way to their own right, so a
-head-on pair resolves into a pass rather than into the mirror-image dance two greedy avoiders fall
-into. ``side: left`` mirrors that rule for a left-hand-traffic world; every agent in a world must
-agree, which is why it is set once on the model rather than per agent.
+itself as the other sees it; one standing that does not face us, or where the two face alike or
+close in across our way, is judged beside our heading. It reads only what can be seen of another:
+where it is, how it moves and where its body faces
+(:meth:`~roqsim_nav.avoidance.AvoidanceModel.face`), never what its planner wants. For one on its
+line, both give way to their own right, so a head-on pair resolves into a pass rather than into the
+mirror-image dance two greedy avoiders fall into. ``side: left`` mirrors that rule for a
+left-hand-traffic world; every agent in a world must agree, which is why it is set once on the model
+rather than per agent.
 
 **It is deterministic.** No sampling, no state carried between solves, no iteration order
 dependence -- the same encounter replays identically, which is the point of an opponent.
@@ -246,10 +248,13 @@ class GiveWayModel(AvoidanceModel):
         """Which way to give way to one coming the other way, standing, or going our way: away
         from the side it passes on, and by the rule (``side``) where it passes on our line.
 
-        The side is read from what each can see of the other: where each faces (an agent's body
-        facing, :meth:`face`, where it has one; else the way it moves, or for us our heading) and
-        where the other is. Against how the two face relative to each other -- ours less its --
-        the other passes on one side; both of a pair see that alike, mirrored, so each passes the
+        The side is read from what each can see of the other: where the other is, and where each
+        is seen to go (:func:`_seen_way`) -- moving, its body facing (:meth:`face`) where that is
+        within 60 degrees of how it moves, else how it moves; standing, its facing. We read
+        ourselves as the others see us, and by our heading only where nothing is seen of us. One
+        standing that does not face us, or of which nothing is seen, is passed on the side it is
+        on beside our heading. Against how the two face relative to each other -- ours less its
+        -- the other passes on one side; both of a pair see that alike, mirrored, so each passes the
         other on the same shoulder and the pair parts. Judged against each one's own heading
         instead, two whose headings differ (round a corner) or one already beside the other's way,
         on the side the rule turns toward, can each read the other on a different side and give way

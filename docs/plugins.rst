@@ -578,9 +578,9 @@ as it goes: where its body faces, within 60 degrees of how it moves, else how it
 neighbour pushed a little sideways while facing its way does not cross it, and a cart pushed
 across its way does; a mover reads itself the same way. One coming the other way, standing or
 going its way is passed on the side it is on, judged against how the two face relative to each
-other, so both of a pair choose alike, or beside its heading where they face alike or close in
-across its way. For one on its line, it gives way to its ``side`` (right by default). ``ignore``
-applies to steering as to stopping, in both models.
+other, so both of a pair choose alike, or beside its heading where the other stands not facing it,
+or the two face alike or close in across its way. For one on its line, it gives way to its ``side``
+(right by default). ``ignore`` applies to steering as to stopping, in both models.
 
 Two settings are worth knowing before a scene misbehaves. ``lookahead`` is clear corridor measured
 from the mover's **front**, so it is how far short of something it halts -- the 1.2 m default is
