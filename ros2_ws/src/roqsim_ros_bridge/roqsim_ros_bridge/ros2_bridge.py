@@ -340,6 +340,8 @@ class Ros2Bridge(BridgeBase):
         self._bindings: dict[int, typemap.Binding] = {}
         # id(endpoint) -> the handle of each `static: true` transform endpoint, read until sent.
         self._static_outputs: dict[int, _Pub] = {}
+        # Every mount transform a `static_tf` hint sent, as plain numbers, for the run's record.
+        self._static_links: list[dict] = []
 
     def validate_config(self, config: dict) -> list[str]:
         errors = super().validate_config(config)
@@ -396,6 +398,44 @@ class Ros2Bridge(BridgeBase):
             key: self._node.resolve_topic_name(value) if key in _NAMED else value
             for key, value in named.items()
         }
+
+    def record(self) -> dict:
+        """What a recording needs to say what this bridge published without ROS installed: the
+        base record, plus per output its message type, the hints its converter read (frame ids,
+        ``frame_prefix``, an image's format), whether it emits TF, and the streams of the bridge's
+        own -- ``/clock``, the TF topics, the mount transforms sent, the merged ``joint_states``.
+        """
+        from roqsim.endpoint import path_of
+
+        out = super().record()
+        for o in self._outputs:
+            row = out["bindings"].get(path_of(o.endpoint))
+            if row is None:
+                continue
+            handle = o.handle
+            row["hints"] = {k: v for k, v in handle.hints.items() if k not in ("qos",)}
+            row["emit_tf"] = bool(handle.emit_tf)
+            row["static"] = bool(handle.static)
+        clock_every = None
+        if self._clock_enabled:
+            clock_every = self._clock_gate.every or 1 if self._clock_gate.rate_hz > 0 else 1
+        out["ros2"] = {
+            "node_namespace": self._node.get_namespace() if self._node is not None else "/",
+            "clock": {"topic": "/clock", "every_steps": clock_every},
+            "tf_topic": self._tf_topic(static=False),
+            "tf_static_topic": self._tf_topic(static=True),
+            "publish_static_tf": self._publish_static_tf,
+            "static_tf": list(self._static_links),
+            "merged_joint_states": [
+                {
+                    "topic": handle.publisher.topic_name,
+                    "every_steps": gate.every or 1,
+                    "members": [path_of(ep) for ep in members],
+                }
+                for handle, gate, members in self._merged_joint_states
+            ],
+        }
+        return out
 
     def _snap_clock_gate(self, ctx) -> None:
         """Put ``/clock``'s own rate on the physics grid, like every other publication's.
@@ -673,6 +713,14 @@ class Ros2Bridge(BridgeBase):
                 self._static_tf = self._make_tf_broadcaster(static=True)
             links = st if isinstance(st, list) else [{**st, "child": hints["frame_id"]}]
             for link in links:
+                self._static_links.append(
+                    {
+                        "parent": reg.namespaced(frame_prefix, link["parent"]),
+                        "child": reg.namespaced(frame_prefix, link["child"]),
+                        "translation": [float(v) for v in link["translation"]],
+                        "rotation": [float(v) for v in link["rotation"]],
+                    }
+                )
                 self._static_tf.sendTransform(
                     reg.make_static_tf(
                         reg.to_time_msg(0.0),

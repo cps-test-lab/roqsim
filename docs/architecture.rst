@@ -1274,6 +1274,15 @@ of an endpoint (``bound_name``: a ROS topic after namespaces and renames), so an
 say what the endpoint is called there. A write into a stream is tagged with the bridge's backend, and
 two transports driving one stream within a second of each other are logged once, naming both.
 
+``record()`` is what a run's recording keeps of a bridge (metadata ``roqsim.transports``, written at
+the first sample and at close): its backend, its address, its config as given, and per endpoint path
+what it bound it as and how many steps apart it publishes it (``published_every``). A backend adds
+what decides its names, frames and derived streams; the ROS 2 bridge adds each output's message type,
+the hints its converter read (frame ids, ``frame_prefix``, an image's format), whether it emits TF,
+the node namespace, ``/clock``'s grid, the TF topics, the mount transforms it sent and the merged
+``joint_states`` groups. An export from the recording reads these rather than the defaults, so it
+gives the run's topics.
+
 The rate gate is tested once per physics step, so the publish rates a world can hold are exactly
 ``physics_rate / k`` for integer ``k`` — a request between two of them is served at one of them, as a
 different constant for the whole run rather than as jitter that averages out. The requested rate is

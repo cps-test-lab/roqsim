@@ -54,6 +54,7 @@ from .mcap_format import (
     META_ENDPOINTS,
     META_ENTITIES,
     META_RECORDING,
+    META_TRANSPORTS,
     PROFILE,
     ChunkedWriter,
     RecordingError,
@@ -775,6 +776,7 @@ class StateRecorder:
             if self._taps is not None:
                 self._taps.open(writer)
                 writer.add_json_metadata(META_ENDPOINTS, {"endpoints": self._taps.rows})
+            self._write_transports(writer)
             # On disk before the first chunk closes: a reader can already see what the file is.
             writer.flush()
         except BaseException:
@@ -799,6 +801,26 @@ class StateRecorder:
                 flex,
             )
         self._write_entities()
+
+    def _write_transports(self, writer) -> None:
+        """What each bound transport made of the endpoints (``roqsim.transports``): written at the
+        first sample and again at close, as the provenance is, since a bridge may bind late."""
+        interface = getattr(self._ctx, "interface", None)
+        bridges = list(getattr(interface, "bridges", None) or [])
+        if not bridges:
+            return
+        records = []
+        for bridge in bridges:
+            try:
+                records.append(json_safe(bridge.record()))
+            except Exception as exc:  # noqa: BLE001 - a transport that cannot say is named, not fatal
+                records.append(
+                    {
+                        "plugin": getattr(bridge, "address", "?"),
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+        writer.add_json_metadata(META_TRANSPORTS, {"transports": records})
 
     def sample(self, ctx, cam=None) -> bool:
         """Take a sample if one is due. Cheap enough to call every step; returns whether it did.
@@ -1083,6 +1105,7 @@ class StateRecorder:
                 )
                 self._taps.release()
                 self._writer.add_json_metadata(META_ENDPOINTS, {"endpoints": self._taps.rows})
+            self._write_transports(self._writer)
             self._writer.add_json_metadata(META_RECORDING, self._provenance)
             self._writer.finish()
         except OSError as err:
@@ -1102,6 +1125,22 @@ class StateRecorder:
             self.path,
         )
         return self.path
+
+
+def json_safe(value):
+    """*value* as JSON can hold it: numpy arrays and scalars as lists and numbers, tuples as lists,
+    anything else unknown as its ``str``."""
+    if isinstance(value, dict):
+        return {str(k): json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
 
 
 def _model_name(model) -> str:

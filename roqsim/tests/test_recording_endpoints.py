@@ -227,4 +227,13 @@ def test_the_control_socket_publishing_on_request_sets_no_recording_grid():
     with _engine() as engine:
         ep = _ep(engine, "on_request")
         assert IpcBridge({}, name="ipc").published_every(ep) is None
-
+def test_each_bound_transport_says_what_it_made_of_the_endpoints(tmp_path):
+    bridge = Bridge({"rates": {"fast": 100.0}, "namespace": "sim1"}, name="bridge")
+    with _engine(bridge) as engine:
+        rec, _ = _run(tmp_path, engine, steps=5)
+    (record,) = rec.transports
+    assert record["backend"] == "test" and record["plugin"] == "bridge"
+    assert record["config"]["namespace"] == "sim1"
+    assert record["bindings"]["producer/fast"]["every_steps"] == 1
+    assert record["bindings"]["producer/slow"]["every_steps"] == 10
+    assert record["bindings"]["producer/cmd_vel"]["direction"] == "in"

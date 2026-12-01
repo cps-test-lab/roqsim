@@ -155,6 +155,33 @@ class BridgeBase(Plugin):
                     "bridge: endpoint %r has bad direction %r", ep.name, ep.direction
                 )
 
+    def record(self) -> dict:
+        """What this bridge made of the world's endpoints, for a run's recording (``roqsim.transports``):
+        its backend, its address, its config as given, and per endpoint path what it bound it as
+        (:meth:`bound_name`) and, for an output, how many steps apart it publishes it.
+
+        A backend adds what decides its names, frames and derived streams (:meth:`Ros2Bridge.record`),
+        so a reader can say what this run published without the backend installed.
+        """
+        from .endpoint import path_of
+
+        bindings = {}
+        for ep in getattr(self._ctx, "interface", None).all() if self._ctx is not None else []:
+            named = self.bound_name(ep)
+            if named is None:
+                continue
+            row = {"direction": ep.direction, **named}
+            every = self.published_every(ep)
+            if every is not None:
+                row["every_steps"] = every
+            bindings[path_of(ep)] = row
+        return {
+            "backend": self.BACKEND,
+            "plugin": self.address,
+            "config": dict(self.config),
+            "bindings": bindings,
+        }
+
     def published_every(self, ep: Endpoint) -> int | None:
         """How many physics steps apart this bridge publishes *ep*: ``1`` for every step, ``None``
         when it does not publish it. What a recording reads an output on (:mod:`roqsim.endpoint_record`)."""
