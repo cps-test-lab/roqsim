@@ -426,7 +426,7 @@ def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path, 
     bodies = {n: _body(engine, n) for n, _, _ in walkers}
     fromto = np.zeros(6)
     every = max(1, round(0.04 / engine.ctx.dt))
-    least = (np.inf, None)
+    touches: dict[str, float] = {}  # pair -> deepest it went into each other (m)
     try:
         for i in range(int(14.0 / engine.ctx.dt)):
             engine.step()
@@ -440,15 +440,14 @@ def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path, 
                     for x in bodies[p]
                     for y in bodies[q]
                 )
-                if gap < least[0]:
-                    least = (gap, f"{p}-{q}", engine.ctx.sim_time)
+                if gap < 0.0:
+                    touches[f"{p}-{q}"] = max(touches.get(f"{p}-{q}", 0.0), -gap)
         for n, _, goal in walkers:
             assert np.linalg.norm(_xy(engine, n) - goal) < 0.3, f"{n} did not arrive"
-        if least[0] < 0.0:
-            said = f"{least[1]} at {least[2]:.2f} s: {-least[0] * 100:.1f} cm into each other"
-            if least[1] == "g0e-g1e" and 0.04 < -least[0] < 0.07:
-                raise _KnownTouch(said)
-            raise AssertionError(said)
+        said = ", ".join(f"{pair} {depth * 100:.1f} cm" for pair, depth in sorted(touches.items()))
+        if touches and set(touches) == {"g0e-g1e"} and 0.04 < touches["g0e-g1e"] < 0.07:
+            raise _KnownTouch(said)
+        assert not touches, f"into each other: {said}"
     finally:
         engine.shutdown()
 

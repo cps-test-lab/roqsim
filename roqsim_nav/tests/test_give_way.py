@@ -207,3 +207,21 @@ def test_a_standing_robot_and_a_standing_walker_alike_get_the_same_side():
         return model.result(a)
 
     assert np.array_equal(solve(True), solve(False))
+
+
+@pytest.mark.parametrize("offset", [0.10, -0.15])
+def test_a_mover_strafing_reads_itself_as_the_other_sees_it(offset):
+    """A drives along x facing across its way (a base holding its heading while it strafes); B
+    comes the other way, facing it, ``offset`` to A's left. B reads A by its motion, its facing
+    being far off it, and A reads itself the same way: they give way to opposite sides. Read by
+    its facing, A saw another geometry than B, and both gave way the same way in the world."""
+    model = _model()
+    a = model.add_agent("a", radius=0.23, max_speed=2.0, yields=True, params={})
+    b = model.add_agent("b", radius=0.23, max_speed=2.0, yields=True, params={})
+    model.submit(a, (0.0, 0.0), (0.5, 0.0), (0.5, 0.0))
+    model.submit(b, (2.0, offset), (-0.5, 0.0), (-0.5, 0.0))
+    model.face(a, float(np.pi / 2))
+    model.face(b, float(np.pi))
+    model.solve(0.02)
+    lat_a, lat_b = float(model.result(a)[1]), float(model.result(b)[1])
+    assert lat_a * lat_b < 0.0, f"both gave way the same way in the world ({lat_a}, {lat_b})"
