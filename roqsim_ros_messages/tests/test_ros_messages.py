@@ -1,4 +1,4 @@
-"""roqsim.ros_messages: the ROS 2 sensor messages, encoded without ROS.
+"""roqsim_ros_messages.ros_messages: the ROS 2 sensor messages, encoded without ROS.
 
 Byte-level agreement with ``rclpy`` is checked where ROS is sourced
 (``roqsim_ros_bridge/test/test_ros_messages_match_rclpy.py``); these pin the layout itself.
@@ -11,7 +11,7 @@ import struct
 import numpy as np
 import pytest
 
-from roqsim import ros_messages as rm
+from roqsim_ros_messages import ros_messages as rm
 from roqsim import types as T
 
 

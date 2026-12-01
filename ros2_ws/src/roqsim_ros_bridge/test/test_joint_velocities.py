@@ -20,7 +20,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint  # noqa: E
 from roqsim.config import load_config_from_dict  # noqa: E402
 from roqsim.engine import Engine  # noqa: E402
 from roqsim_ros_bridge.registry import resolve_type  # noqa: E402
-from roqsim_ros_bridge.typemap import resolve  # noqa: E402
+from roqsim_ros_messages.typemap import resolve  # noqa: E402
 
 
 def test_a_joint_velocity_trajectory_reaches_the_arm_with_its_positions_as_velocities():

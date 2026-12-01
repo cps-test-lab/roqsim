@@ -26,7 +26,7 @@ from roqsim.plugin import Plugin
 from roqsim_ros_bridge.params import payload_for
 from roqsim_ros_bridge.registry import get_decoder
 from roqsim_ros_bridge.services import set_bool, trigger
-from roqsim_ros_bridge.typemap import resolve
+from roqsim_ros_messages.typemap import resolve
 
 UNTYPED = Endpoint(name="legacy", direction="in")
 

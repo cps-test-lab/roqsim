@@ -1308,8 +1308,9 @@ its ``realised_hz`` and the ``every_steps`` behind it. So a rate quoted from the
 checked against the one the run actually published at without measuring arrival times.
 
 **3. A concrete backend (transport-aware, in its own package).** ``roqsim_ros_bridge`` provides
-``Ros2Bridge(BridgeBase)`` and **one table from the neutral types to ROS messages**
-(``roqsim_ros_bridge/typemap.py``, free of ROS imports): each type of :mod:`roqsim.types` and each
+``Ros2Bridge(BridgeBase)``. It shares **one table from the neutral types to ROS messages** with
+an export that needs no ROS (``roqsim_ros_messages/typemap.py``, in the pip package
+``roqsim_ros_messages``, free of ROS imports): each type of :mod:`roqsim.types` and each
 scalar maps to its message (``Twist`` to ``geometry_msgs/Twist``, ``Odometry`` to
 ``nav_msgs/Odometry``, ...) with a converter each way, a ``stamped`` hint choosing between a
 message and its stamped form. ``typemap.resolve`` gives an endpoint's effective hints -- the
@@ -1329,7 +1330,12 @@ converter. One converter per
 *wire format*, not per producer: the same rendered frame is published as ``sensor_msgs/Image`` or as
 ``sensor_msgs/CompressedImage`` purely by which type string an endpoint names, so a camera plugin
 offers a compressed stream without importing a codec (the encoder itself is
-``roqsim/image_codec.py``, and the fields of every sensor message are ``roqsim/ros_messages.py``, both ROS-free so ``roqsim rebuild`` writes the same messages without ROS). Actions follow
+``roqsim_ros_messages/image_codec.py``, the fields of every sensor message are
+``roqsim_ros_messages/ros_messages.py``, and the converters the table and the registry share are
+``roqsim_ros_messages/fills.py``). Each converter fills a message by its attributes and builds a
+nested one with ``roqsim_ros_messages.msg.new`` of the kind it was handed: an ``rclpy`` message in the
+bridge, a ROS-free one, made from the type's ROS 2 Jazzy definition and serialised to CDR by
+``roqsim_ros_messages.msg``, in an export, so an exported message is the one the bridge published. Actions follow
 the same pattern one level up: an ``in`` endpoint whose ros2 hint block carries ``action`` (an action
 type string, e.g. ``control_msgs.action.FollowJointTrajectory``) is served as an ``ActionServer``
 whose goal-execution policy comes from a handler registry (``roqsim_ros_bridge/actions.py``) — so even

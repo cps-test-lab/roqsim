@@ -2189,7 +2189,7 @@ of its fields, nested ones included. On ROS it travels one of three ways:
    refuses a field that does not fit, naming it and the message's fields; nothing is dropped
    silently. An ``in`` endpoint with plain parameters maps its parameters the same way.
 2. **By a converter its package registers once**: an entry in the ``roqsim.ros2_types`` entry-point
-   group loading a ``roqsim_ros_bridge.typemap.RosType`` (or several) -- the type, the messages it
+   group loading a ``roqsim_ros_messages.typemap.RosType`` (or several) -- the type, the messages it
    travels as, and a ``fill``/``decode`` pair for each. Every endpoint of that type is then on ROS
    with no hint. ``roqsim_sensors.ros2_types`` is one: a GNSS fix, 3D object
    detections and 2D boxes as ``NavSatFix``, ``Detection3DArray`` and ``Detection2DArray``.
@@ -2231,7 +2231,7 @@ and its ROS interface -- topic, type, service, action, frames, rate, QoS -- stay
    only the latest. Any ``ctx.post`` in the write goes: the framework queues it. A loop becomes a
    family (``each=``).
 6. **Prove it.** Record every endpoint (owner, namespace, name, direction, rate, lazy) and what the
-   bridge resolves for it (``roqsim_ros_bridge.typemap.resolve``: type, topic, QoS, frames) across the
+   bridge resolves for it (``roqsim_ros_messages.typemap.resolve``: type, topic, QoS, frames) across the
    worlds that use the plugin, before and after, together with the messages its outputs fill; both
    must be equal. A test that called ``write(payload)`` passes the mapping of parameters.
 

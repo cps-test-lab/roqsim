@@ -160,31 +160,17 @@ def test_a_moment_is_restored_directly_and_matches_the_range(recorded):
         np.testing.assert_array_equal(one.payload.data, live[round(one.sim_time, 9)]["image"])
 
 
-def test_the_default_streams_and_their_names_are_the_bridges(recorded):
+def test_every_stream_of_a_rebuildable_sensor_is_listed_with_its_payload(recorded):
     path, _ = recorded
     with open_streams(path) as streams:
         listed = {s.path: s for s in streams.streams}
         default = [s.path for s in streams.select()]
-    assert listed["oakd/image"].topic == "/rgbd_camera/image_raw"
-    assert listed["oakd/image"].frame_id == "oakd_rgb_camera_optical_frame"
-    assert listed["oakd/depth"].type == "sensor_msgs/msg/Image"
-    assert listed["front/scan"].type == "sensor_msgs/msg/LaserScan"
+    assert listed["oakd/image"].payload == "roqsim.types.Image"
+    assert listed["oakd/camera_info"].payload == "roqsim.types.CameraInfo"
+    assert listed["front/scan"].payload == "roqsim.types.LaserScan"
     assert listed["oakd/camera_info"].cost is None and listed["oakd/image"].cost == "render"
-    # JPEG colour is lossy, so the raw stream is the default and its compressed twin is not.
-    assert "oakd/image" in default and "oakd/image_compressed" not in default
-    assert {"oakd/camera_info", "oakd/depth", "oakd/depth_camera_info", "front/scan"} <= set(
-        default
-    )
-
-
-def test_a_lossless_compressed_depth_replaces_its_raw_twin(tmp_path):
-    world = _world(tmp_path, depth_encoding="16UC1", clip_far=10.0)
-    path = _record(world, tmp_path / "run.mcap", steps=60)
-    with open_streams(path) as streams:
-        default = {s.path: s for s in streams.select()}
-        assert "oakd/depth_compressed" in default and "oakd/depth" not in default
-        frame = next(iter(streams.frames([default["oakd/depth_compressed"]], at=[0.05])))
-        assert b"16UC1; compressedDepth png" in frame.message
+    # A frame is the sensor's payload: the compressed and the raw image are one array, both kept.
+    assert {"oakd/image", "oakd/image_compressed", "oakd/depth", "front/scan"} <= set(default)
 
 
 def test_refusals(recorded, tmp_path):
@@ -272,35 +258,35 @@ def test_on_a_moving_scene_every_frame_is_the_one_the_camera_drew_byte_for_byte(
         assert f.payload.data.tobytes() == live.tobytes(), f"{f.stream.path} at {f.sim_time}"
 
 
-def test_the_mcap_sink_is_indexed_and_carries_its_manifest(recorded, tmp_path):
+def test_the_mcap_sink_holds_the_payloads_as_a_recording_stores_an_output(recorded, tmp_path):
     from mcap.reader import make_reader
+
+    from roqsim import payload as P
 
     path, live = recorded
     out = tmp_path / "sensors.mcap"
     with open_streams(path) as streams:
-        chosen = streams.select()
+        chosen = streams.select(["oakd/image", "front/scan"])
         manifest = streams.manifest(chosen, rate=25)
         counts = write_mcap(streams.frames(chosen, rate=25), out, manifest)
-    assert manifest["frames"] == sum(counts.values()) == 5 * len(live)
+    assert manifest["frames"] == sum(counts.values()) == 2 * len(live)
     assert manifest["source"]["seed"] == 7 and len(manifest["source"]["sha256"]) == 64
+    assert manifest["message_encoding"] == "cbor"
     with open(out, "rb") as fh:
         reader = make_reader(fh)
         summary = reader.get_summary()
         assert summary.statistics.message_count == manifest["frames"]
         assert summary.chunk_indexes and all(c.compression == "zstd" for c in summary.chunk_indexes)
         topics = {c.topic: summary.schemas[c.schema_id].name for c in summary.channels.values()}
-        assert topics["/rgbd_camera/image_raw"] == "sensor_msgs/msg/Image"
-        assert topics["/scan"] == "sensor_msgs/msg/LaserScan"
+        assert topics["outputs/oakd/image"] == "roqsim.types.Image"
+        assert topics["outputs/front/scan"] == "roqsim.types.LaserScan"
         (meta,) = [m for m in reader.iter_metadata() if m.name == META_REBUILD]
         assert json.loads(meta.metadata["json"])["frames"] == manifest["frames"]
-        t0 = min(live)
-        messages = list(
-            reader.iter_messages(topics=["/rgbd_camera/image_raw"], start_time=int(t0 * 1e9))
-        )
+        messages = list(reader.iter_messages(topics=["outputs/oakd/image"]))
     assert len(messages) == len(live)
-    # The image's pixels, after the CDR header, are the sensor's.
-    first = messages[0][2].data
-    assert first.endswith(live[min(live)]["image"].tobytes())
+    t = messages[0][2].log_time / 1e9
+    image = P.decode_as(messages[0][2].data, Image)
+    assert image.data.tobytes() == live[round(t, 9)]["image"].tobytes()
 
 
 def test_the_command_lists_and_writes(recorded, tmp_path, capsys):
@@ -308,7 +294,6 @@ def test_the_command_lists_and_writes(recorded, tmp_path, capsys):
     assert main(["--state", str(path), "--list"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert "oakd/image_compressed" in {s["path"] for s in listed["streams"]}
-    assert "oakd/image_compressed" not in listed["default"]
     out = tmp_path / "o.mcap"
     assert main(["--state", str(path), "--sensor", "front", "--output", str(out)]) == 0
     record = json.loads(capsys.readouterr().out)
@@ -325,14 +310,6 @@ def test_check_says_which_endpoints_a_rebuild_produces(tmp_path):
     assert (image["lazy"], image["cost"], image["rebuildable"]) == (True, "render", True)
     assert (info["lazy"], info["cost"], info["rebuildable"]) == (False, None, True)
     assert (scan["cost"], scan["rebuildable"]) == ("raycast", True)
-
-
-def test_a_rebuilt_image_message_holds_the_payload(recorded):
-    path, live = recorded
-    with open_streams(path) as streams:
-        (frame,) = streams.frames(streams.select(["oakd/image"]), at=[min(live)])
-        assert isinstance(frame.payload, Image)
-        assert frame.message.endswith(frame.payload.data.tobytes())
 
 
 def test_check_says_how_a_recording_keeps_each_output(tmp_path):

@@ -11,8 +11,8 @@ import struct
 import numpy as np
 import pytest
 
-from roqsim import rvl
-from roqsim.image_codec import (
+from roqsim_ros_messages import rvl
+from roqsim_ros_messages.image_codec import (
     DEFAULT_DEPTH_MAX_M,
     DEFAULT_JPEG_QUALITY,
     encode,

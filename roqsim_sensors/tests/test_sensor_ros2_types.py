@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("rclpy")
-typemap = pytest.importorskip("roqsim_ros_bridge.typemap")
+typemap = pytest.importorskip("roqsim_ros_messages.typemap")
 
 from builtin_interfaces.msg import Time  # noqa: E402
 from roqsim_sensors.plugins.gnss import GnssFix  # noqa: E402

@@ -3,7 +3,7 @@
 This is the ROS 2 backend of :class:`roqsim.bridge.BridgeBase`. It owns no per-robot knowledge:
 the set of topics, their message types, frames, and rates all come from the :class:`~roqsim.
 context.Endpoint`s that the robots' plugins register. A decorated endpoint's message type comes from
-its payload type (:mod:`roqsim_ros_bridge.typemap`), a hand-built one's from the type *string* in its
+its payload type (:mod:`roqsim_ros_messages.typemap`), a hand-built one's from the type *string* in its
 hints (:mod:`roqsim_ros_bridge.registry`), so there are no hardcoded message imports here and a new
 topic needs zero bridge edits -- just an endpoint on the producer.
 
@@ -26,7 +26,7 @@ reports beside the endpoint.
 
 Concurrency (see roqsim docs/architecture.rst §7): an ``rclpy`` MultiThreadedExecutor spins on a
 worker thread; inbound subscriptions decode a message to what the endpoint's write takes (its named
-parameters, see :mod:`roqsim_ros_bridge.typemap`) and hand it over, and the write queues onto the
+parameters, see :mod:`roqsim_ros_messages.typemap`) and hand it over, and the write queues onto the
 physics thread. Publishing happens in ``post_step`` on the physics thread (rclpy
 publish is thread-safe), so the physics thread stays the sole writer of ``data``.
 
@@ -102,10 +102,10 @@ from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 from roqsim.bridge import BridgeBase, _RateGate
 from roqsim_ros_bridge import registry as reg
-from roqsim_ros_bridge import typemap
 from roqsim_ros_bridge.actions import check_action_endpoint, get_action_handler, goal_rejection
 from roqsim_ros_bridge.extensions import load_extensions
 from roqsim_ros_bridge.services import get_service_handler
+from roqsim_ros_messages import typemap
 
 #: ``clock_rate_hz`` value meaning "one tick per physics step" -- the default. Spelled rather than
 #: numeric because 0 already means "no /clock at all" here, unlike _RateGate's rate<=0.
@@ -356,7 +356,7 @@ class Ros2Bridge(BridgeBase):
         return errors
 
     def _binding(self, ep) -> typemap.Binding | None:
-        """How *ep* travels on ROS (:func:`roqsim_ros_bridge.typemap.resolve`), resolved once."""
+        """How *ep* travels on ROS (:func:`roqsim_ros_messages.typemap.resolve`), resolved once."""
         key = id(ep)
         if key not in self._bindings:
             self._bindings[key] = typemap.resolve(ep)

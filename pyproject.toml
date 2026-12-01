@@ -48,6 +48,7 @@ known-first-party = [
     "roqsim_raycast_mjwarp",
     "roqsim_render_splat",
     "roqsim_ros_bridge",
+    "roqsim_ros_messages",
     "roqsim_walker",
     "scenario_execution_roqsim",
 ]

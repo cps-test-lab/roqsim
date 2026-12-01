@@ -24,7 +24,7 @@
   <exec_depend>nav_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <!-- CompressedImage encoding: Pillow for colour, numpy for the RVL depth codec
-       (roqsim.image_codec / roqsim.rvl, in roqsim core). -->
+       (roqsim_ros_messages.image_codec / .rvl, a pip package beside roqsim). -->
   <exec_depend>python3-pil</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>rosgraph_msgs</exec_depend>

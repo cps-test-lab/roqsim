@@ -58,7 +58,7 @@ producer's own hints -- and the converters. For a decorated endpoint:
   ``default``.
 
 A hand-built endpoint without a schema keeps its hint block as it is, with the per-message-type
-converters and decoders of :mod:`roqsim_ros_bridge.registry`.
+converters and decoders of :mod:`roqsim_ros_messages.fills`.
 """
 
 from __future__ import annotations
@@ -75,7 +75,9 @@ import numpy as np
 from roqsim import types as T
 from roqsim.endpoint import ValueType, hints_for, is_service, qos_profile, topic_of
 
+from . import fills
 from .frames import namespaced
+from .msg import new
 
 #: Entry-point group through which a package maps its own types (:class:`RosType`).
 ENTRY_POINT_GROUP = "roqsim.ros2_types"
@@ -229,9 +231,7 @@ def _decode_joint_state(msg) -> T.JointState:
 def _fill_joint_trajectory(msg, v: T.JointPositions, stamp, hints) -> None:
     msg.header.stamp = stamp
     msg.joint_names = list(v.names)
-    from trajectory_msgs.msg import JointTrajectoryPoint
-
-    point = JointTrajectoryPoint()
+    point = new("trajectory_msgs.msg.JointTrajectoryPoint", msg)
     point.positions = as_f64(v.positions)
     msg.points = [point]
 
@@ -295,9 +295,7 @@ def _decode_imu(msg) -> T.Imu:
 
 
 def _fill_scan(msg, v: T.LaserScan, stamp, hints) -> None:
-    from .registry import fill_scan
-
-    fill_scan(msg, v, stamp, hints)
+    fills.fill_scan(msg, v, stamp, hints)
 
 
 def _decode_scan(msg) -> T.LaserScan:
@@ -322,9 +320,7 @@ _ENCODINGS = {
 
 
 def _fill_image(msg, v: T.Image, stamp, hints) -> None:
-    from .registry import fill_image
-
-    fill_image(msg, v.data, stamp, {**hints, "encoding": v.encoding})
+    fills.fill_image(msg, v.data, stamp, {**hints, "encoding": v.encoding})
 
 
 def _decode_image(msg) -> T.Image:
@@ -340,9 +336,7 @@ def _decode_image(msg) -> T.Image:
 
 
 def _fill_compressed_image(msg, v: T.Image, stamp, hints) -> None:
-    from .registry import fill_compressed_image
-
-    fill_compressed_image(msg, v.data, stamp, {**hints, "encoding": v.encoding})
+    fills.fill_compressed_image(msg, v.data, stamp, {**hints, "encoding": v.encoding})
 
 
 def _decode_compressed_image(msg) -> T.Image:
@@ -350,9 +344,7 @@ def _decode_compressed_image(msg) -> T.Image:
 
 
 def _fill_camera_info(msg, v: T.CameraInfo, stamp, hints) -> None:
-    from .registry import fill_camera_info
-
-    fill_camera_info(msg, v, stamp, hints)
+    fills.fill_camera_info(msg, v, stamp, hints)
 
 
 def _decode_camera_info(msg) -> T.CameraInfo:
@@ -363,9 +355,7 @@ def _decode_camera_info(msg) -> T.CameraInfo:
 
 
 def _fill_pointcloud(msg, v: T.PointCloud, stamp, hints) -> None:
-    from .registry import fill_pointcloud
-
-    fill_pointcloud(msg, v, stamp, hints)
+    fills.fill_pointcloud(msg, v, stamp, hints)
 
 
 def _decode_pointcloud(msg) -> T.PointCloud:
@@ -382,9 +372,7 @@ def _transform_parent(v: T.Transform, hints) -> str:
 
 
 def _transform_stamped(v: T.Transform, stamp, hints):
-    from geometry_msgs.msg import TransformStamped
-
-    tf = TransformStamped()
+    tf = new("geometry_msgs.msg.TransformStamped", stamp)
     _header(tf, stamp, _transform_parent(v, hints))
     tf.child_frame_id = v.child
     _set_xyz(tf.transform.translation, v.translation)
@@ -434,13 +422,11 @@ def _published_only(what: str) -> Decode:
 
 
 def _fill_with(converter: str) -> Fill:
-    """A fill that hands the payload to one of :mod:`roqsim_ros_bridge.registry`'s converters, which
+    """A fill that hands the payload to one of :mod:`roqsim_ros_messages.fills`' converters, which
     read a report by its attribute names."""
 
     def fill(msg, v, stamp, hints):
-        from . import registry
-
-        getattr(registry, converter)(msg, v, stamp, hints)
+        getattr(fills, converter)(msg, v, stamp, hints)
 
     return fill
 
@@ -923,14 +909,16 @@ def _legacy(ep, hints: dict) -> Binding:
     hints["qos"] = _qos(ep, hints)
     msg = hints.get("type")
 
+    # The hand-built endpoints' converters are the ROS 2 bridge's (``roqsim_ros_bridge.registry``),
+    # which some build rclpy messages of their own; only the bridge publishes such an endpoint.
     def fill(m, payload, stamp, h):
-        from .registry import get_converter
+        from roqsim_ros_bridge.registry import get_converter
 
         get_converter(msg)(m, payload, stamp, h)
 
     def decode(m):
-        from .params import payload_for
-        from .registry import get_decoder
+        from roqsim_ros_bridge.params import payload_for
+        from roqsim_ros_bridge.registry import get_decoder
 
         return payload_for(ep, get_decoder(msg)(m))
 
@@ -965,8 +953,4 @@ def to_joint_tuple(payload) -> tuple:
     return tuple(payload)
 
 
-def odometry_pose(payload) -> tuple[np.ndarray, np.ndarray] | None:
-    """``(position, (w, x, y, z))`` of an :class:`~roqsim.types.Odometry`, else ``None``."""
-    if isinstance(payload, T.Odometry):
-        return np.asarray(payload.position), np.asarray(payload.orientation)
-    return None
+odometry_pose = fills.odometry_pose

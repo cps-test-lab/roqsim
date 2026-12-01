@@ -1131,8 +1131,9 @@ Rebuilding a run's sensor streams
 A camera's frames, its depth and a lidar's scans are a function of the recorded state, so a run need
 not produce or keep them: ``roqsim rebuild`` produces them afterwards from ``roqsim sim --record``,
 through each sensor's own code -- its intrinsics, resolution, frame ids, depth encoding and its noise,
-drawn from the run's seed -- as the ROS 2 messages the bridge publishes, on the topics it publishes
-them on:
+drawn from the run's seed -- as the sensor's own payloads (``roqsim.types``). A ROS 2 bag of a whole
+recording, these streams converted to the messages the run's bridge published, is ``roqsim rosbag``
+(below):
 
 .. code-block:: bash
 
@@ -1142,8 +1143,9 @@ them on:
 
 The primary interface is the Python iterator (``python -m pydoc roqsim.rebuild``): it opens the
 recording once, renders only the frames asked for, restores each moment directly from its sample, and
-keeps nothing. ``--output`` is one sink over it, an mcap file (``ros2`` profile, zstd chunks, the
-manifest as ``roqsim.rebuild`` metadata).
+keeps nothing. ``--output`` is one sink over it, an mcap file holding each stream on an
+``outputs/<path>`` channel as a recording stores an output (CBOR, zstd chunks, the manifest as
+``roqsim.rebuild`` metadata).
 
 **Each sensor at its own ticks.** A recording keeps, at every tick of a rebuilt sensor, the state that
 step started from, in float64 (the ``state_ticks`` channel; ``roqsim sim --no-record-ticks`` or
