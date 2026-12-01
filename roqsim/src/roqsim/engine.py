@@ -191,6 +191,8 @@ class Engine:
             config = self._without_transport(config, skip_unloadable)
         self.config = config
         self.ctx = SimContext(config.raw, logger=self.logger)
+        #: The engine, for a reader holding only the context (a recorder asking for the plugins).
+        self.ctx.engine = self
         self.ctx.preview = preview
         if preview:
             # Assigned HERE and not in `setup`, because a driver may read or override it in

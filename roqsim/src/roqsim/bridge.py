@@ -155,6 +155,14 @@ class BridgeBase(Plugin):
                     "bridge: endpoint %r has bad direction %r", ep.name, ep.direction
                 )
 
+    def published_every(self, ep: Endpoint) -> int | None:
+        """How many physics steps apart this bridge publishes *ep*: ``1`` for every step, ``None``
+        when it does not publish it. What a recording reads an output on (:mod:`roqsim.endpoint_record`)."""
+        for out in self._outputs:
+            if out.endpoint is ep:
+                return out.gate.every or 1
+        return None
+
     def _hints_for(self, ep: Endpoint) -> dict | None:
         """The hint block this backend binds *ep* with, or ``None`` to leave it unbound.
 

@@ -392,20 +392,25 @@ class RayCastSensorPlugin(FaultableSensorMixin, Plugin):
         # push a period the timestep divides to the step after it.
         if ctx.sim_time - self._last_cast < 1.0 / self.rate_hz - 1e-3 * ctx.dt:
             return
-        if (
-            self.lazy
-            and self._endpoint is not None
-            and self._endpoint.has_subscribers is not None
-            and not self._endpoint.has_subscribers()
-        ):
+        if self.lazy and self._endpoint is not None and not self._endpoint.wanted():
             # Nobody listening and the sensor opted out: the cast is the whole cost, so skip it too.
-            # `has_subscribers is None` (no transport) is "assume yes", as for the cameras.
+            # `wanted()` counts an in-process claim (a recording storing the scan) beside a
+            # transport's subscribers, and a missing count (no transport) as yes, as for the cameras.
             return
         self.capture(ctx)
 
     def output_cost(self, endpoint) -> str | None:
         """``raycast`` for the payload endpoint; nothing for the fault endpoints."""
         return self.rebuild_cost if endpoint is self._endpoint else None
+
+    def output_bytes(self, endpoint) -> int | None:
+        """One payload's size: a ``float32`` range per ray for a scan, three per return for a
+        cloud (every ray returning, its largest)."""
+        if endpoint is not self._endpoint or getattr(self, "_local_dirs", None) is None:
+            return None
+        rays = int(self._local_dirs.shape[0])
+        cls = endpoint.payload_type.cls if endpoint.payload_type is not None else None
+        return rays * (12 if cls is not None and cls.__name__ == "PointCloud" else 4)
 
     def capture(self, ctx: SimContext) -> None:
         """Cast every ray for the state ``ctx.data`` holds, now, and build the payload."""

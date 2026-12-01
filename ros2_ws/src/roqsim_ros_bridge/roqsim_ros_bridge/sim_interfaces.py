@@ -26,6 +26,7 @@ import math
 import re
 import threading
 
+import numpy as np
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -51,6 +52,7 @@ from simulation_interfaces.srv import (
 )
 
 from roqsim import control as ctl
+from roqsim.entity_control import SET_PRESENCE, SET_STATE, record_request
 from roqsim.kinematics import body_twist
 from roqsim.placement import PLACEABLE_MODES_HINT, carries_velocity, place_body
 from roqsim.plugin import Plugin
@@ -815,6 +817,19 @@ class SimInterfacesPlugin(Plugin):
                     return
             set_present(ctx, entity, present)
             outcome["done"] = True
+            # The same input a scenario's spawn or delete records (roqsim.entity_control).
+            record_request(
+                ctx,
+                SET_PRESENCE,
+                {
+                    "entity": name,
+                    "present": bool(present),
+                    "position": None if target is None else np.asarray(target[0], dtype=float),
+                    "orientation": None if target is None else np.asarray(target[1], dtype=float),
+                },
+                f"{'present' if present else 'absent'}",
+                source="ros2",
+            )
 
         if not run_on_physics(self._ctx, _apply):
             resp.result = Result(
@@ -970,6 +985,21 @@ class SimInterfacesPlugin(Plugin):
                     outcome["welded_at"] = state.get("pos")
                     return
             outcome["done"] = True
+            # The same input a scenario's set_entity_state records (roqsim.entity_control).
+            record_request(
+                ctx,
+                SET_STATE,
+                {
+                    "entity": req.entity,
+                    "position": np.asarray(target[0], dtype=float),
+                    "orientation": np.asarray(target[1], dtype=float),
+                    "velocity": np.asarray(
+                        velocity if velocity is not None else (0.0,) * 6, dtype=float
+                    ),
+                },
+                "placed",
+                source="ros2",
+            )
 
         if not run_on_physics(self._ctx, _apply):
             resp.result = Result(

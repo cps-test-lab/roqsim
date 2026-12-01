@@ -389,6 +389,41 @@ law and gains every joint ran under and whether each value came from the model o
 the recording notes each change (``presence`` in its provenance) and a replay applies it, and an
 entity a trial brought in or took away appears and disappears in the render as it did in the run.
 
+.. _recording-what-crossed:
+
+What crossed the simulator's boundary
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A recording (format 5) also holds what the simulator gave and took, in roqsim's own types and never
+as a transport's message, so a ROS bag of the run can be written from it afterwards:
+
+* ``outputs/<path>``: each **stored** output, every value at the simulated time the step produced
+  it and at its own rate: a 50 Hz odometry, a 10 Hz scan and a 25 Hz state side by side. ``<path>``
+  is the endpoint's path as ``roqsim endpoints`` shows it (``robot/odom``).
+* ``inputs/<path>``: each input where it applied: a stream's value (a velocity command) at the
+  step it acted in, a command with its outcome or error, a world change asked from outside
+  (``sim/entities/set_state``, ``sim/entities/set_presence``) whichever route asked for it.
+* metadata ``roqsim.endpoints``: every endpoint and how the recording keeps it, with the reason.
+
+Each message is CBOR (``roqsim.payload``): a dataclass is a map of its fields, an array a typed array
+of its own dtype, so a ``float32`` range, ``inf`` and ``NaN`` come back exactly. An output is
+**stored** when its producer declares no cost for it (odometry, joint states, an IMU, a
+``camera_info``); **rebuilt** when it costs a render (images, depth); and, when it costs a ray cast,
+stored while its bytes times its rate stay within 64 KiB per simulated second (a 2D scan, a range
+sensor) and rebuilt above (a 3D lidar's cloud). ``roqsim check --json`` reports each endpoint's
+``record`` before a run. A lazy output is stored whether or not anyone subscribed.
+
+.. code-block:: python
+
+   from roqsim.recording import open_recording
+
+   rec = open_recording("run.mcap")
+   rec.outputs()                       # {"robot/odom": {...channel metadata...}, ...}
+   rec.output("robot/odom")            # [(sim seconds, Odometry), ...]
+   rec.input("robot/cmd_vel")          # [{"t", "value": Twist, "source"}, ...]
+
+roqsim reads format 5 only: a recording of an earlier format is refused by its version, by name.
+
 Without ``--at`` you get the **last** sample, and the command says so on stderr along with the sample's
 time — that is a choice you did not make, so it is not made silently. A video render reports progress the
 same way: one line rewritten in place at a terminal, and a handful of lines when the output is a log.

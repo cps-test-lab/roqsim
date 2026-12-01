@@ -525,7 +525,7 @@ def test_a_rate_the_timestep_divides_casts_on_every_period():
         plugin._last_cast = ctx.sim_time
         return False
 
-    plugin._endpoint = SimpleNamespace(has_subscribers=gate_passed)
+    plugin._endpoint = SimpleNamespace(wanted=gate_passed)
     for _ in range(5000):  # 10 s
         ctx.sim_time += ctx.dt
         plugin.post_step(ctx)

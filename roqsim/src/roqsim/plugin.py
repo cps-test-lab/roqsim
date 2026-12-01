@@ -589,5 +589,12 @@ class Plugin:
         outputs, unless the plugin knows one is cheap (a camera's ``camera_info``)."""
         return self.rebuild_cost if endpoint.direction == "out" else None
 
+    def output_bytes(self, endpoint) -> int | None:
+        """The size of one of *endpoint*'s payloads in bytes, once configured; ``None`` when not
+        known. A recording stores an output that costs a ray cast while its bytes times its rate stay
+        within a budget, and rebuilds it above (:mod:`roqsim.endpoint_record`); an output that does
+        not say is rebuilt."""
+        return None
+
     def __repr__(self) -> str:  # pragma: no cover - trivial
         return f"<{type(self).__name__} name={self.name!r}>"

@@ -302,6 +302,11 @@ class Endpoint:
     #: ``when`` and ``family`` (the key named), each ``"computed"`` for a callable and absent where
     #: not given. Empty on a hand-built endpoint.
     options: dict[str, Any] = field(default_factory=dict)
+    #: How a recording keeps this output where the rule would not (:mod:`roqsim.endpoint_record`):
+    #: ``"stored"``, ``"rebuilt"``, ``False`` (not recorded, :attr:`record_reason` says why), or
+    #: ``None`` for the rule's answer.
+    record: str | bool | None = None
+    record_reason: str = ""
 
 
 def endpoint_kind(ep: Endpoint) -> str:
@@ -603,6 +608,12 @@ class SimContext:
         self.events = EventLog(
             lambda: self.sim_time, run=lambda: self.run, generation=lambda: self.reset_count
         )
+
+        #: What the simulator took in (:mod:`roqsim.inputs`): every input applied on the physics
+        #: thread, kept while a recording listens.
+        from .inputs import InputLog
+
+        self.inputs = InputLog(lambda: self.sim_time)
 
         # Run-control (play/pause/step/reset); consulted by the standalone driver.
         from .control import RunControl

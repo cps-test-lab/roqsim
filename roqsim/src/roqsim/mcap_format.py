@@ -45,7 +45,7 @@ PROFILE = "roqsim"
 
 #: The recording's own format version, carried in the ``roqsim.recording`` metadata. It is the only
 #: one with a reader: any other version is refused by name.
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 
 #: The suffix a recording carries. What ``is_recording`` tests and what a bare ``--record out``
 #: is completed with.
@@ -70,6 +70,11 @@ STATE_ENCODING = "roqsim.state"
 #: takes the **last** record of a name.
 META_RECORDING = "roqsim.recording"
 META_ENTITIES = "roqsim.entities"
+#: Every endpoint of the world and how the recording keeps it (:mod:`roqsim.endpoint_record`).
+META_ENDPOINTS = "roqsim.endpoints"
+#: What each bound transport made of the endpoints: its settings and each endpoint's binding
+#: (:meth:`roqsim.bridge.BridgeBase.record`).
+META_TRANSPORTS = "roqsim.transports"
 
 #: The one key of every metadata record: its value is a JSON document.
 META_KEY = "json"
@@ -296,6 +301,7 @@ class Channel:
     schema_id: int
     topic: str
     message_encoding: str
+    metadata: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 @dataclass(frozen=True)
@@ -378,8 +384,9 @@ def parse_schema(body: memoryview) -> Schema:
 def parse_channel(body: memoryview) -> Channel:
     cid, schema_id = struct.unpack_from("<HH", body, 0)
     topic, pos = _string(body, 4)
-    encoding, _ = _string(body, pos)
-    return Channel(cid, schema_id, topic, encoding)
+    encoding, pos = _string(body, pos)
+    metadata = _string_map(body, pos)[0] if pos + 4 <= len(body) else {}
+    return Channel(cid, schema_id, topic, encoding, metadata)
 
 
 def parse_message(body: memoryview) -> Message:
@@ -464,6 +471,8 @@ class Contents:
     schemas: dict[int, Schema] = field(default_factory=dict)
     channels: dict[int, Channel] = field(default_factory=dict)
     messages: dict[str, list[Message]] = field(default_factory=dict)
+    #: Each channel by topic: its encoding, schema and metadata.
+    topics: dict[str, Channel] = field(default_factory=dict)
     finished: bool = False
     unknown_channel: int = 0
 
@@ -492,6 +501,7 @@ def read_contents(buf) -> Contents:
         elif opcode == Opcode.CHANNEL:
             channel = parse_channel(body)
             out.channels[channel.id] = channel
+            out.topics[channel.topic] = channel
         elif opcode == Opcode.SCHEMA:
             schema = parse_schema(body)
             out.schemas[schema.id] = schema

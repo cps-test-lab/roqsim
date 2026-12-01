@@ -16,6 +16,21 @@ import numpy as np
 
 from .placement import PLACEABLE_MODES_HINT, base_joint_of, carries_velocity, place_body
 
+#: The input paths a world change is recorded under (:mod:`roqsim.inputs`), whichever route asked:
+#: the control socket's commands, a scenario, or a transport serving the same requests.
+SET_STATE = "sim/entities/set_state"
+SET_PRESENCE = "sim/entities/set_presence"
+
+
+def record_request(ctx, path: str, value: dict, outcome, *, source: str | None = None) -> None:
+    """Keep a world change that applied as an input of the run (:mod:`roqsim.inputs`).
+
+    Called by every route that applies one, once it has applied, so a recording holds what changed
+    the world from outside whichever way it came."""
+    inputs = getattr(ctx, "inputs", None)
+    if inputs is not None and inputs.enabled:
+        inputs.add(path, "request", value, source=source, outcome=outcome)
+
 
 class UnknownEntity(LookupError):
     """The world carries no entity by that name."""
@@ -84,7 +99,14 @@ def set_state(ctx, name: str, position, orientation, linear_velocity=None, angul
         raise EntityRefused(unplaceable(name, base_joint_of(entity)))
     mujoco.mj_forward(ctx.model, ctx.data)
     moving = "" if not vel.any() else f", moving at {vel.tolist()}"
-    return f"placed at {pos.tolist()}{moving}"
+    done = f"placed at {pos.tolist()}{moving}"
+    record_request(
+        ctx,
+        SET_STATE,
+        {"entity": name, "position": pos, "orientation": quat, "velocity": vel},
+        done,
+    )
+    return done
 
 
 def set_presence(ctx, name: str, present: bool, position=None, orientation=None) -> str:
@@ -115,4 +137,16 @@ def set_presence(ctx, name: str, present: bool, position=None, orientation=None)
         raise EntityRefused(f"entity {name!r} did not change presence")
     mujoco.mj_forward(ctx.model, ctx.data)
     where = "" if pos is None else f" at {pos.tolist()}"
-    return f"{'present' if present else 'absent'}{where}"
+    done = f"{'present' if present else 'absent'}{where}"
+    record_request(
+        ctx,
+        SET_PRESENCE,
+        {
+            "entity": name,
+            "present": bool(present),
+            "position": pos,
+            "orientation": None if pos is None else quat,
+        },
+        done,
+    )
+    return done

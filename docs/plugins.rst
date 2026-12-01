@@ -2105,6 +2105,10 @@ must resolve at run time: import a type used in one at module level, not under `
   is nested under (``endpoint_owner``, ``endpoint_namespace``).
 * ``lazy=True`` -- an ``out`` whose read is skipped while nobody subscribes; ``lazy="lazy"`` reads
   it per instance from that attribute (else config key), and describe names the key.
+* ``record="stored" | "rebuilt" | False`` -- how a recording keeps an ``out`` where the rule would
+  not (:ref:`recording-what-crossed`); ``False`` takes ``record_reason=`` saying why it is not
+  recorded, and the recording lists it with that reason. A ray-cast sensor states its payload's size
+  with ``output_bytes(endpoint)``, which the rule weighs against its rate.
 * ``confirm="report"`` -- a ``command`` whose effect is only known after a step (a fault that landed
   or did not) names an ``out`` endpoint of the same plugin whose value, recorded in the
   ``post_step`` of the step that applied the command, confirms it: a caller over the control socket

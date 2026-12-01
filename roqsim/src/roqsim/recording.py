@@ -37,12 +37,12 @@ import numpy as np
 
 from .capture import (
     STATE_SPEC,
-    STATE_SPEC_WITHOUT_PLASTIC,
     RecordingError,
     RecordingNotFoundError,
     record_dtype,
 )
 from .document import check_version
+from .endpoint_record import INPUTS, OUTPUTS
 from .mcap_format import (
     CHANNEL_CLOCK,
     CHANNEL_EVENTS,
@@ -51,8 +51,10 @@ from .mcap_format import (
     CHANNEL_STATE,
     FORMAT_VERSION,
     MAGIC,
+    META_ENDPOINTS,
     META_ENTITIES,
     META_RECORDING,
+    META_TRANSPORTS,
     PROFILE,
     Message,
     read_contents,
@@ -97,6 +99,8 @@ class Recording:
         entities: list[dict] | None = None,
         channels: dict[str, list[Message]] | None = None,
         finished: bool = True,
+        topics: dict | None = None,
+        metadata: dict | None = None,
     ) -> None:
         self.path = path
         self.meta = meta
@@ -122,6 +126,9 @@ class Recording:
         self._samples = samples
         self._entities = entities
         self._channels = channels or {}
+        #: Each channel by topic (encoding, schema, metadata), and the file's JSON metadata records.
+        self._topics = topics or {}
+        self._metadata = metadata or {}
         self.finished = finished
         self._model: mujoco.MjModel | None = None
         self._ctx = None
@@ -353,6 +360,70 @@ class Recording:
         """The ``events`` channel's messages as stored, for a copy that keeps them as they are."""
         return list(self._channels.get(CHANNEL_EVENTS) or [])
 
+    # -- what crossed the boundary (roqsim.endpoint_record) ------------------------------------------
+
+    @property
+    def endpoints(self) -> list[dict]:
+        """Every endpoint of the world and how this recording keeps it (``roqsim.endpoints``)."""
+        doc = self._metadata.get(META_ENDPOINTS) or {}
+        return list(doc.get("endpoints") or [])
+
+    @property
+    def transports(self) -> list[dict]:
+        """What each bound transport made of the endpoints (``roqsim.transports``), or ``[]``."""
+        doc = self._metadata.get(META_TRANSPORTS) or {}
+        return list(doc.get("transports") or [])
+
+    def outputs(self) -> dict[str, dict]:
+        """The stored outputs: ``{endpoint path: channel metadata}``."""
+        return {
+            topic[len(OUTPUTS) :]: dict(ch.metadata)
+            for topic, ch in self._topics.items()
+            if topic.startswith(OUTPUTS)
+        }
+
+    def inputs(self) -> dict[str, dict]:
+        """The inputs that applied: ``{endpoint path: channel metadata}``."""
+        return {
+            topic[len(INPUTS) :]: dict(ch.metadata)
+            for topic, ch in self._topics.items()
+            if topic.startswith(INPUTS)
+        }
+
+    def output(self, path: str, *, raw: bool = False) -> list[tuple[float, object]]:
+        """Every value the output at *path* gave, ``(sim seconds, value)`` in order, as its payload
+        type (``raw``: the CBOR bytes as stored)."""
+        return self._payloads(OUTPUTS, path, raw)
+
+    def input(self, path: str) -> list[dict]:
+        """Every input applied at *path*: ``{"t", "value", "source"}`` and a command's ``"outcome"``
+        or ``"error"``, the value as its payload type."""
+        return [body for _, body in self._payloads(INPUTS, path, False)]
+
+    def _payloads(self, prefix: str, path: str, raw: bool) -> list[tuple[float, object]]:
+        from . import payload as P
+
+        topic = prefix + path
+        if topic not in self._topics:
+            have = sorted(t[len(prefix) :] for t in self._topics if t.startswith(prefix))
+            raise RecordingError(
+                f"{self.path} holds no {prefix.rstrip('/')[:-1]} {path!r}; it has "
+                f"{', '.join(have) or 'none'}"
+            )
+        cls = _payload_class(self._topics[topic].metadata.get("payload"))
+        out = []
+        for m in self._channels.get(topic) or []:
+            t = m.log_time / 1e9
+            if raw:
+                out.append((t, m.data))
+            elif prefix == OUTPUTS:
+                out.append((t, P.decode_as(m.data, cls)))
+            else:
+                body = P.decode(m.data)
+                body["value"] = P.decode_as(body.get("value"), cls)
+                out.append((t, body))
+        return out
+
     def describe(self) -> dict:
         """A JSON-safe summary -- what ``--check`` reports, and what an MCP caller can read cheaply."""
         t0, t1 = self.span
@@ -444,14 +515,7 @@ class Recording:
         told the world does not match when the world is fine and the format is not.
         """
         spec = int(self.meta.get("state_spec", 0))
-        plastic = mujoco.mj_stateSize(model, int(mujoco.mjtState.mjSTATE_PLASTIC))
-        if spec == STATE_SPEC_WITHOUT_PLASTIC and plastic:
-            raise RecordingError(
-                f"{self.path} was recorded without the plastic state, and {ref} carries {plastic} "
-                "values of it (an elastic rope's reference frames, or an elasto-plastic spring's or "
-                "flex's yield), so it cannot be replayed faithfully. Re-record it."
-            )
-        if spec not in (STATE_SPEC, STATE_SPEC_WITHOUT_PLASTIC):
+        if spec != STATE_SPEC:
             extra = ""
             if spec == int(mujoco.mjtState.mjSTATE_FULLPHYSICS):
                 extra = (
@@ -733,7 +797,41 @@ def open_recording(path: str | Path) -> Recording:
         topic: contents.messages.get(topic) or []
         for topic in (CHANNEL_POSES, CHANNEL_JOINTS, CHANNEL_CLOCK, CHANNEL_EVENTS)
     }
+    for topic in contents.topics:
+        if topic.startswith((OUTPUTS, INPUTS)):
+            channels[topic] = contents.messages.get(topic) or []
     channels[CHANNEL_STATE] = states
+    metadata = {name: contents.json_metadata(name) for name in (META_ENDPOINTS, META_TRANSPORTS)}
     return Recording(
-        path, meta, samples, entities=entities, channels=channels, finished=contents.finished
+        path,
+        meta,
+        samples,
+        entities=entities,
+        channels=channels,
+        finished=contents.finished,
+        topics=dict(contents.topics),
+        metadata=metadata,
     )
+
+
+def _payload_class(name: str | None):
+    """The class a channel's ``payload`` metadata names, imported; ``None`` when it names none that
+    imports (the value is then read as plain data)."""
+    if not name or "." not in name:
+        return None
+    import importlib
+
+    module, _, qual = name.rpartition(".")
+    while module:
+        try:
+            obj = importlib.import_module(module)
+        except ImportError:
+            module, _, head = module.rpartition(".")
+            qual = f"{head}.{qual}"
+            continue
+        for part in qual.split("."):
+            obj = getattr(obj, part, None)
+            if obj is None:
+                return None
+        return obj if isinstance(obj, type) else None
+    return None

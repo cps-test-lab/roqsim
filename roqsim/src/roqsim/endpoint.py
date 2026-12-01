@@ -99,6 +99,9 @@ to read.
 ``owner``, ``namespace``
     The entity an endpoint belongs to and its transport scope, where they are not the plugin's
     (:attr:`~roqsim.plugin.Plugin.endpoint_owner`, :meth:`~roqsim.plugin.Plugin.endpoint_namespace`).
+``record``
+    For an ``out``: how a recording keeps it, where the rule would not (:mod:`roqsim.endpoint_record`):
+    ``"stored"``, ``"rebuilt"``, or ``False`` with ``record_reason=`` saying why it is not recorded.
 ``ros2=`` (any other keyword)
     A backend's hints, for what the type's default mapping does not cover: a frame id, a stamped
     variant, a QoS, a TF to emit. A dict, a callable of the plugin returning one, or ``None`` to keep
@@ -823,6 +826,8 @@ class EndpointSpec:
     namespace: str | Callable[..., str] | None = None
     backend: dict[str, Any] = field(default_factory=dict)
     confirm: str = ""
+    record: str | bool | None = None
+    record_reason: str = ""
 
     @property
     def direction(self) -> str:
@@ -987,10 +992,16 @@ def out(
     each: _Option = None,
     owner: _Owner = None,
     namespace: _Owner = None,
+    record: str | bool | None = None,
+    record_reason: str = "",
     **backend,
 ) -> Callable:
     """Declare the decorated method as an ``out`` endpoint; see the module docstring."""
     method, _ = _split(fn, "out")
+    if record not in (None, "stored", "rebuilt", False):
+        raise TypeError(f"endpoint.out: record={record!r}; it is 'stored', 'rebuilt' or False")
+    if record is False and not record_reason:
+        raise TypeError("endpoint.out: record=False needs record_reason= saying why")
     return _decorator(
         "out",
         method,
@@ -1001,6 +1012,8 @@ def out(
         each=each,
         owner=owner,
         namespace=namespace,
+        record=record,
+        record_reason=record_reason,
         backend=backend,
     )
 
@@ -1161,7 +1174,11 @@ def build(plugin: Plugin, ctx: SimContext) -> list[Endpoint]:
                 confirm=spec.confirm,
                 doc=doc_prose(method),
                 options=options,
+                record=spec.record,
+                record_reason=spec.record_reason,
             )
+            path = endpoint_path(plugin.address, name)
+            payload_cls = sig.payload.cls if sig.payload is not None else None
             where = f"{owner}/{name}"
             if spec.kind == "out":
                 ep.read = call
@@ -1169,11 +1186,12 @@ def build(plugin: Plugin, ctx: SimContext) -> list[Endpoint]:
                 ep.lazy = bool(option(plugin, spec.lazy, *args))
             elif spec.kind == "command":
                 ep.params = sig.params
-                ep.write = _submitter(ctx, call, sig.params, where)
+                ep.write = _submitter(ctx, call, sig.params, where, path, payload_cls)
                 ep.marshalled = True
             else:
                 ep.params = sig.params
-                slot = ctx.stream_slot(where, lambda kwargs, _call=call: _call(**kwargs))
+                slot = ctx.stream_slot(where, None)
+                slot.apply = _applier(ctx, call, slot, path, payload_cls)
                 ep.write = _streamer(slot, sig.params, where)
                 ep.slot = slot
                 ep.marshalled = True
@@ -1318,7 +1336,52 @@ def apply_world_qos(plugin: Plugin, endpoints: Sequence[Endpoint]) -> None:
             ep.qos = dict(profile)
 
 
-def _submitter(ctx: SimContext, method: Callable, params: tuple[Param, ...], where: str):
+def endpoint_path(producer: str, name: str) -> str:
+    """An endpoint's path, as ``roqsim endpoints`` shows it and a recording names its channel: the
+    producer's address with dots as slashes, then the endpoint's name (``robot/rplidar/scan``)."""
+    return f"{producer.replace('.', '/')}/{name}" if producer else name
+
+
+def path_of(ep: Endpoint) -> str:
+    """:func:`endpoint_path` of a built endpoint."""
+    return endpoint_path(ep.producer, ep.name)
+
+
+def _applier(ctx: SimContext, call: Callable, slot, path: str, payload_cls):
+    """What a stream's slot runs on the physics thread: keep the input (:mod:`roqsim.inputs`),
+    then apply it."""
+    from .inputs import as_payload
+
+    def apply(kwargs) -> None:
+        if ctx.inputs.enabled:
+            ctx.inputs.add(path, "stream", as_payload(kwargs, payload_cls), source=slot._source)
+        call(**kwargs)
+
+    return apply
+
+
+def _submitter(
+    ctx: SimContext,
+    method: Callable,
+    params: tuple[Param, ...],
+    where: str,
+    path: str = "",
+    payload_cls=None,
+):
+    from .inputs import as_payload
+
+    def run(kwargs):
+        if not ctx.inputs.enabled:
+            return method(**kwargs)
+        value = as_payload(kwargs, payload_cls)
+        try:
+            outcome = method(**kwargs)
+        except Exception as exc:
+            ctx.inputs.add(path, "command", value, error=f"{type(exc).__name__}: {exc}")
+            raise
+        ctx.inputs.add(path, "command", value, outcome=outcome)
+        return outcome
+
     def write(payload=None) -> CommandFuture:
         try:
             kwargs = _bind(params, payload, where)
@@ -1329,7 +1392,7 @@ def _submitter(ctx: SimContext, method: Callable, params: tuple[Param, ...], whe
             refused = CommandFuture()
             refused._resolve(error=exc)
             return refused
-        return ctx.submit(lambda _ctx: method(**kwargs))
+        return ctx.submit(lambda _ctx: run(kwargs))
 
     return write
 

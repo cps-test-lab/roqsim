@@ -40,6 +40,7 @@ import mujoco
 import numpy as np
 
 from . import flex_skin, keys
+from .endpoint_record import STORE_BUDGET_BYTES_PER_S, EndpointTaps
 from .kinematics import body_twist
 from .mcap_format import (
     CHANNEL_CLOCK,
@@ -50,6 +51,7 @@ from .mcap_format import (
     CHUNK_SECONDS,
     FORMAT_VERSION,
     JSON_CHANNELS,
+    META_ENDPOINTS,
     META_ENTITIES,
     META_RECORDING,
     PROFILE,
@@ -216,11 +218,6 @@ STATE_SPEC = int(
     | mujoco.mjtState.mjSTATE_EQ_ACTIVE
     | mujoco.mjtState.mjSTATE_PLASTIC
 )
-
-#: :data:`STATE_SPEC` without ``plastic``, the spec of an older recording. Its layout is
-#: :data:`STATE_SPEC`'s in a model whose ``plastic`` state is empty, so it is read there and refused
-#: elsewhere (the reader's spec check).
-STATE_SPEC_WITHOUT_PLASTIC = STATE_SPEC & ~int(mujoco.mjtState.mjSTATE_PLASTIC)
 
 #: The spec's fields in the order ``mj_getState`` packs them, recorded in the provenance so a reader
 #: never has to guess a layout, and so a MuJoCo release that reorders or extends the packing is
@@ -664,6 +661,10 @@ class StateRecorder:
         self._events_written = events.start_of_now() if events is not None else 0
         self._writer: ChunkedWriter | None = None
         self._channels: dict[str, int] = {}
+        # The stored outputs and the inputs (roqsim.endpoint_record): decided here, from what the
+        # endpoints, their producers and the bound transports declare, so the file says it from its
+        # first sample.
+        self._taps = EndpointTaps.of(ctx) if getattr(ctx, "interface", None) is not None else None
         self._count = 0
         # Span endpoints, kept because the closing log line reports them and nothing else remembers.
         self._first_t = self._last_t = 0.0
@@ -709,6 +710,9 @@ class StateRecorder:
             # one; this is where that shows without reading a log. Written again at close, since a
             # bridge may bind after the first sample.
             "endpoint_rates": _endpoint_rate_record(ctx),
+            # The bytes per simulated second up to which an output costing a ray cast is stored
+            # rather than rebuilt (roqsim.endpoint_record).
+            "store_budget_bytes_per_s": STORE_BUDGET_BYTES_PER_S,
             "packages": package_versions(),
             "state_spec": STATE_SPEC,
             "state_fields": list(STATE_FIELDS),
@@ -768,6 +772,9 @@ class StateRecorder:
             writer.start(PROFILE, library=_library())
             writer.add_json_metadata(META_RECORDING, self._provenance)
             self._channels = register_channels(writer)
+            if self._taps is not None:
+                self._taps.open(writer)
+                writer.add_json_metadata(META_ENDPOINTS, {"endpoints": self._taps.rows})
             # On disk before the first chunk closes: a reader can already see what the file is.
             writer.flush()
         except BaseException:
@@ -801,8 +808,25 @@ class StateRecorder:
         gated on, which is what makes the pacing itself a measurable property of the run instead of a
         thing the sample schedule hides.
 
-        Due means within half a step of the due time (see ``_half_step``).
+        Due means within half a step of the due time (see ``_half_step``). Every call also reads the
+        stored outputs that are due and writes the inputs applied since (:mod:`roqsim.endpoint_record`),
+        which is why a driver calls it after every step.
         """
+        took = self._sample_state(ctx, cam)
+        if self._writer is not None and self._taps is not None:
+            try:
+                self._taps.step(ctx, self._wall_start_epoch + (time.perf_counter() - self._origin))
+            except OSError as err:
+                raise RecordingError(
+                    f"{self.path}: the recording could not be written ({err})"
+                ) from err
+            now = time.perf_counter()
+            if now - self._last_chunk >= CHUNK_SECONDS:
+                self._writer.close_chunk()
+                self._last_chunk = now
+        return took
+
+    def _sample_state(self, ctx, cam=None) -> bool:
         now = ctx.sim_time
         if now + self._half_step < self._next_due:
             return False
@@ -989,6 +1013,8 @@ class StateRecorder:
         that took 4 s of rebuilding is exactly the kind of thing this column exists to show.
         """
         self._next_due = 0.0
+        if self._taps is not None:
+            self._taps.reset()
 
     def replay(self, ctx):
         """Yield ``(sim_time, data)`` for every sample taken, posed on ``ctx``'s **live** model.
@@ -1040,6 +1066,8 @@ class StateRecorder:
                 float(self.rate.fps),
                 self.rate.period,
             )
+            if self._taps is not None:
+                self._taps.release()
             return None
         sim_span = self._last_t - self._first_t
         wall_span = self._last_w - self._first_w
@@ -1047,8 +1075,14 @@ class StateRecorder:
         self._provenance["samples"] = self._count
         self._provenance["span"] = [self._first_t, self._last_t]
         try:
-            # Events after the last sample are still the run's.
+            # Events after the last sample are still the run's, and so are inputs.
             self._write_events(self._ctx)
+            if self._taps is not None:
+                self._taps.write_inputs(
+                    self._wall_start_epoch + (time.perf_counter() - self._origin)
+                )
+                self._taps.release()
+                self._writer.add_json_metadata(META_ENDPOINTS, {"endpoints": self._taps.rows})
             self._writer.add_json_metadata(META_RECORDING, self._provenance)
             self._writer.finish()
         except OSError as err:

@@ -284,3 +284,19 @@ def test_a_rebuilt_image_message_holds_the_payload(recorded):
         (frame,) = streams.frames(streams.select(["oakd/image"]), at=[min(live)])
         assert isinstance(frame.payload, Image)
         assert frame.message.endswith(frame.payload.data.tobytes())
+
+
+def test_check_says_how_a_recording_keeps_each_output(tmp_path):
+    """The rule (roqsim.endpoint_record): a render is rebuilt, a cheap output stored, a ray cast
+    stored within the budget and rebuilt above it."""
+    world = _world(tmp_path)
+    doc = yaml.safe_load(world.read_text())
+    doc["components"].append({"livox_mid360": {"site": "scan"}, "name": "mid"})
+    world.write_text(yaml.safe_dump(doc))
+    rows = {e["path"]: e for e in check_world(str(world))["world"]["endpoints"]}
+    assert rows["oakd/image"]["record"] == "rebuilt"
+    assert rows["oakd/depth"]["record"] == "rebuilt"
+    assert rows["oakd/camera_info"]["record"] == "stored"
+    assert rows["front/scan"]["record"] == "stored"  # 64 rays at 10 Hz: 2.5 KiB/s
+    assert rows["mid/cloud"]["record"] == "rebuilt"  # tens of thousands of points
+    assert "KiB/s" in rows["mid/cloud"]["record_reason"]
