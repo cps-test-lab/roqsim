@@ -246,10 +246,13 @@ class GiveWayModel(AvoidanceModel):
         """Which way to give way to one coming the other way, standing, or going our way: away
         from the side it passes on, and by the rule (``side``) where it passes on our line.
 
-        The side is read from what each can see of the other: where each faces (an agent's body
-        facing, :meth:`face`, where it has one; else the way it moves, or for us our heading) and
-        where the other is. Against how the two face relative to each other -- ours less its --
-        the other passes on one side; both of a pair see that alike, mirrored, so each passes the
+        The side is read from what each can see of the other: where the other is, and where each
+        is seen to go (:func:`_seen_way`) -- moving, its body facing (:meth:`face`) where that is
+        within 60 degrees of how it moves, else how it moves; standing, its facing. We read
+        ourselves as the others see us, and by our heading only where nothing is seen of us. One
+        standing that does not face us, or of which nothing is seen, is passed on the side it is
+        on beside our heading. Against how the two face relative to each other -- ours less its
+        -- the other passes on one side; both of a pair see that alike, mirrored, so each passes the
         other on the same shoulder and the pair parts. Judged against each one's own heading
         instead, two whose headings differ (round a corner) or one already beside the other's way,
         on the side the rule turns toward, can each read the other on a different side and give way
