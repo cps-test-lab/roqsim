@@ -544,8 +544,9 @@ Which you want follows from what the mover is *for*:
      - It holds and resumes on the leg it was on. Nothing it meets can alter where it goes.
    * - traffic sharing a corridor, which should get past
      - ``{stop: true, steer: give_way}``
-     - Both sides of a head-on encounter alter course to their own right, so the pair parts instead
-       of stopping nose to nose.
+     - Both sides of a head-on encounter pass each other on the side each is on, or alter course to
+       their own right where they are on one line, so the pair parts instead of stopping nose to
+       nose.
    * - a mover that must reach its goal whatever is parked in the way
      - ``{stop: true, steer: give_way, reroute: true}``
      - It remembers what stopped it and plans around. The only setting that lets an encounter change
@@ -570,10 +571,16 @@ a drawer), as a disc of its extent in the plane. A pass keeps ``clearance`` betw
 whatever ``radius`` it plans with), or else its ``radius``, or else its measured footprint; the
 planner's inflation is not changed by it, and ``radius`` does not change a disc its embodiment
 declares. Of the entities without a navigator, only
-one whose body is its tree's root joins: one nested in another rides inside its carrier's disc. ``give_way`` passes a mover crossing its way behind it, on the side it comes
-from, and one standing or going its way on the side away from it; head-on, and for one on its line,
-it gives way to its ``side`` (right by default). ``ignore`` applies to steering as to stopping,
-in both models.
+one whose body is its tree's root joins: one nested in another rides inside its carrier's disc.
+
+``give_way`` passes a mover crossing its way behind it, on the side it comes from. A mover crosses
+as it goes: where its body faces, within 60 degrees of how it moves, else how it moves, so a
+neighbour pushed a little sideways while facing its way does not cross it, and a cart pushed
+across its way does; a mover reads itself the same way. One coming the other way, standing or
+going its way is passed on the side it is on, judged against how the two face relative to each
+other, so both of a pair choose alike, or beside its heading where they face alike or close in
+across its way. For one on its line, it gives way to its ``side`` (right by default). ``ignore``
+applies to steering as to stopping, in both models.
 
 Two settings are worth knowing before a scene misbehaves. ``lookahead`` is clear corridor measured
 from the mover's **front**, so it is how far short of something it halts -- the 1.2 m default is
@@ -713,7 +720,11 @@ world's keys win over what the embodiment declares, each value taken is logged, 
 false`` keeps a mover seeing everything. The ``walker`` output declares ``{eye_height: 1.64, fov:
 75, memory: 4.0, reaction: 0.4}`` (m, degrees to each side, s, s). A model that cannot limit an
 agent to what its mover perceives (``AvoidanceModel.perceive``) is refused, when the world loads,
-for a mover that perceives and steers by it; ``give_way`` and ``orca`` can.
+for a mover that perceives and steers by it; ``give_way`` and ``orca`` can. Each mover's navigator,
+and the world for a thing that moves with none, also tells the model where its body faces
+(``AvoidanceModel.face``), which another can see, standing or moving, whatever moves it;
+``give_way`` reads which way to give way from that, and from where the other is and how it moves,
+never from its preferred velocity, and ``orca`` ignores it.
 
 .. code-block:: yaml
 

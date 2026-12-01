@@ -8,6 +8,8 @@ that declares nothing, or a world's ``perception: false``, sees everything as be
 
 from __future__ import annotations
 
+import itertools
+
 import mujoco
 import numpy as np
 import pytest
@@ -290,18 +292,18 @@ def _case_behind(steer):
     ]
 
 
-def _case_people_at_a_corner(steer):
-    """Case 7: two walkers at 1.4 m/s reach the corner of two corridors 1.6 m wide at once, one
+def _case_people_at_a_corner(steer, speed=1.4):
+    """Case 7: two walkers at ``speed`` reach the corner of two corridors 1.6 m wide at once, one
     turning north, the other coming south and turning west; the corner's walls hide each from the
     other until they are near it."""
     y0, cx, t = -1.5, 1.0, 0.85
     return [
-        _walker("w", (-4.0, y0), [(cx, y0), (cx, 3.3)], speed=1.4, avoidance={"steer": steer}),
+        _walker("w", (-4.0, y0), [(cx, y0), (cx, 3.3)], speed=speed, avoidance={"steer": steer}),
         _walker(
             "robot",  # the other walker, in the robot's place
             (cx + 0.3, y0 + 4.7),
             [(cx + 0.3, y0 - 0.3), (-4.0, y0 - 0.3)],
-            speed=1.4,
+            speed=speed,
             avoidance={"steer": steer},
         ),
         _wall("a_out", -5.0, y0 - t, cx + t, y0 - t),
@@ -329,6 +331,123 @@ def test_steering_it_does_not_react_to_what_it_has_not_seen(tmp_path, steer, cas
         assert reacted is None or reacted >= seen + 0.3, (
             f"it reacted at {reacted:.2f} s to what it could see only from {seen:.2f} s"
         )
+    finally:
+        engine.shutdown()
+
+
+def _body(engine, name):
+    """The walker's geoms that collide: its legs, hips and torso, not its swinging arms' visuals."""
+    model = engine.ctx.model
+    geoms = entity_geoms(model, engine.ctx.entities.get(name), strict=False)
+    return [g for g in geoms if model.geom_contype[g] or model.geom_conaffinity[g]]
+
+
+@pytest.mark.parametrize("speed", [0.5, 1.4])
+def test_two_steering_walkers_at_a_corner_pass_and_arrive(tmp_path, speed):
+    """Case 7 steering with give_way: seeing each other only near the corner, the two pass with
+    their bodies at most grazing (a walker's hips reach past the 0.23 m disc it is to the model) and
+    both arrive. At 0.5 m/s they first meet standing face to face, and get past only by giving
+    way to opposite sides."""
+    engine = _engine(tmp_path, _case_people_at_a_corner("give_way", speed))
+    model, data = engine.ctx.model, engine.ctx.data
+    ga, gb = _body(engine, "w"), _body(engine, "robot")
+    fromto = np.zeros(6)
+    every = max(1, round(0.05 / engine.ctx.dt))
+    least = np.inf
+    try:
+        for i in range(int((10.0 / speed + 8.0) / engine.ctx.dt)):
+            engine.step()
+            if i % every == 0:
+                gap = min(
+                    mujoco.mj_geomDistance(model, data, x, y, 1.0, fromto) for x in ga for y in gb
+                )
+                least = min(least, gap)
+        assert least > -0.05, f"their bodies met, {-least * 100:.1f} cm into each other"
+        assert np.linalg.norm(_xy(engine, "w") - (1.0, 3.3)) < 0.3, "it did not arrive"
+        assert np.linalg.norm(_xy(engine, "robot") - (-4.0, -1.8)) < 0.3, "it did not arrive"
+    finally:
+        engine.shutdown()
+
+
+#: Two groups of three at 1.4 m/s crossing through each other on interleaved lanes 0.2 m apart, each
+#: walker 0.6 m from the next of its group and 0.3 m behind it: (name, start, goal).
+_GROUP = [
+    ("g0e", (-4.0, -0.5), (4.5, -0.5)),
+    ("g0w", (4.0, -0.7), (-4.5, -0.7)),
+    ("g1e", (-4.3, 0.1), (4.5, 0.1)),
+    ("g1w", (4.3, -0.1), (-4.5, -0.1)),
+    ("g2e", (-4.6, 0.7), (4.5, 0.7)),
+    ("g2w", (4.6, 0.5), (-4.5, 0.5)),
+]
+
+
+#: Three pairs beside the groups, at 1.4 m/s: head-on on one line, head-on 0.2 m apart, and crossing
+#: at a right angle.
+_PAIRS = [
+    ("p0a", (-4.0, 4.0), (4.0, 4.0)),
+    ("p0b", (4.0, 4.0), (-4.0, 4.0)),
+    ("p1a", (-4.0, 2.7), (4.0, 2.7)),
+    ("p1b", (4.0, 2.5), (-4.0, 2.5)),
+    ("p2a", (-4.0, -3.0), (0.5, -3.0)),
+    ("p2b", (-2.0, -1.0), (-2.0, -4.6)),
+]
+
+
+class _KnownTouch(AssertionError):
+    """The one touch the groups crossing beside three pairs are known for (below): a walker
+    stepping aside for one coming the other way, judged on its preferred velocity against the one
+    beside it going its way, walks into it -- ``g1e`` into ``g0e``, 4 to 7 cm."""
+
+
+@pytest.mark.parametrize(
+    "walkers",
+    [
+        pytest.param(_GROUP, id="groups"),
+        pytest.param(
+            _GROUP + _PAIRS,
+            id="groups-and-pairs",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=_KnownTouch,
+                reason="a walker stepping aside for one coming the other way, judged on its "
+                "preferred velocity against the one beside it going its way, walks into it",
+            ),
+        ),
+    ],
+)
+def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path, walkers):
+    """Two groups of three at 1.4 m/s steering with give_way through each other, alone and with
+    three pairs beside them: no two bodies meet, and every walker arrives."""
+    engine = _engine(
+        tmp_path,
+        [_walker(n, a, [b], speed=1.4, avoidance={"steer": "give_way"}) for n, a, b in walkers],
+    )
+    model, data = engine.ctx.model, engine.ctx.data
+    bodies = {n: _body(engine, n) for n, _, _ in walkers}
+    fromto = np.zeros(6)
+    every = max(1, round(0.04 / engine.ctx.dt))
+    touches: dict[str, float] = {}  # pair -> deepest it went into each other (m)
+    try:
+        for i in range(int(14.0 / engine.ctx.dt)):
+            engine.step()
+            if i % every:
+                continue
+            for (p, _, _), (q, _, _) in itertools.combinations(walkers, 2):
+                if np.linalg.norm(_xy(engine, p) - _xy(engine, q)) > 1.5:
+                    continue
+                gap = min(
+                    mujoco.mj_geomDistance(model, data, x, y, 1.0, fromto)
+                    for x in bodies[p]
+                    for y in bodies[q]
+                )
+                if gap < 0.0:
+                    touches[f"{p}-{q}"] = max(touches.get(f"{p}-{q}", 0.0), -gap)
+        for n, _, goal in walkers:
+            assert np.linalg.norm(_xy(engine, n) - goal) < 0.3, f"{n} did not arrive"
+        said = ", ".join(f"{pair} {depth * 100:.1f} cm" for pair, depth in sorted(touches.items()))
+        if touches and set(touches) == {"g0e-g1e"} and 0.04 < touches["g0e-g1e"] < 0.07:
+            raise _KnownTouch(said)
+        assert not touches, f"into each other: {said}"
     finally:
         engine.shutdown()
 

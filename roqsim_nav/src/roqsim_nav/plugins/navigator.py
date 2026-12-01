@@ -1166,6 +1166,8 @@ class NavigatorPlugin(Plugin):
                 wanted,
                 present=bool(entity.present) if entity is not None else True,
             )
+            # Where its body faces, which the others can see of where it is going.
+            self._avoid.face(self._agent, yaw)
             wanted = self._avoid.result(self._agent)
             model_holds = self._yields and self._avoid.holds(self._agent)
             if self._core.exact:
