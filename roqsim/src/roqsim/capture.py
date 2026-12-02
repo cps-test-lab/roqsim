@@ -697,6 +697,7 @@ class StateRecorder:
         self._tick_t = self._tick_record["t"]
         self._tick_buf = np.empty(self._size)
         self._tick_count = 0
+        self._stepped: list[float] | None = None
         if self._record_ticks:
             ctx.before_physics.append(self._take_tick_state)
         self._count = 0
@@ -759,7 +760,7 @@ class StateRecorder:
             "record_ticks": self._record_ticks,
             "tick_sensors": [
                 {"plugin": p.address, "rate_hz": float(getattr(p, "rate_hz", 0.0) or 0.0)}
-                for p in self._tick_plugins
+                for p in (self._tick_plugins if self._record_ticks else [])
             ],
             "ticks_asked": bool(ticks),
             "timestep": float(ctx.model.opt.timestep),
@@ -906,6 +907,12 @@ class StateRecorder:
         which is why a driver calls it after every step.
         """
         took = self._sample_state(ctx, cam)
+        # The first and last step this recording saw, whether or not a sample fell on it: what a
+        # bridge published on (its /clock) spans these, not only the samples.
+        now = float(ctx.sim_time)
+        if self._stepped is None:
+            self._stepped = [now, now]
+        self._stepped[1] = now
         if self._writer is not None and self._taps is not None:
             try:
                 if self._record_ticks and any(p.capture_due(ctx) for p in self._tick_plugins):
@@ -1171,6 +1178,7 @@ class StateRecorder:
         self._provenance["endpoint_rates"] = _endpoint_rate_record(self._ctx)
         self._provenance["samples"] = self._count
         self._provenance["tick_samples"] = self._tick_count
+        self._provenance["stepped"] = self._stepped
         self._provenance["span"] = [self._first_t, self._last_t]
         try:
             # Events after the last sample are still the run's, and so are inputs.

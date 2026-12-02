@@ -19,9 +19,9 @@ transports declare.
 An endpoint overrides the rule with ``@endpoint.out(record=...)``. An output without a payload type,
 or without a rate of its own that no transport publishes, is not recorded, and says why.
 
-**When a stored output is read.** On the step grid of the fastest of its own rate and every bound
-transport's rate for it (a bridge's ``rates:`` may be faster), counted from each reset as a bridge
-counts, so a reader can take each transport's own messages out of it exactly. A lazy output is read
+**When a stored output is read.** On every step its own rate or a bound transport's rate for it
+(a bridge's ``rates:`` may differ) publishes on -- the greatest common divisor of their step counts,
+counted from each reset as a bridge counts -- so a reader can take each transport's own messages out of it exactly. A lazy output is read
 whether or not anyone subscribes: the recorder claims it (:meth:`~roqsim.context.Endpoint.claim`), so
 a producer gated on its consumers produces for it. A ``static`` output is read once.
 
@@ -35,6 +35,7 @@ input) it.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 
 from . import payload as P
@@ -97,7 +98,10 @@ def decide(ctx, ep, plugin) -> Side:
         return Side(NOT_RECORDED, ep.record_reason or "its endpoint says so")
     own = snap_rate(ep.rate_hz, dt).every if ep.rate_hz > 0 else None
     transports = transport_every(ctx, ep)
-    grid = min([e for e in (own, *transports) if e is not None], default=None)
+    # Every step any of them publishes on: their greatest common divisor, so each transport's own
+    # messages can be taken out of the recording exactly.
+    steps = [e for e in (own, *transports) if e is not None]
+    grid = math.gcd(*steps) if steps else None
     if is_static(ep):
         return Side(STORED, "a static value, recorded once", None, static=True)
     cost = plugin.output_cost(ep) if plugin is not None else None

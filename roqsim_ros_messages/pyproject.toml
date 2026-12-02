@@ -21,11 +21,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7.0"]
+# The export's tests run the sensors of roqsim_sensors and read the bag back with an independent
+# reader, rosbags (where it is missing, those tests skip).
+test = ["pytest>=7.0", "roqsim_sensors", "rosbags>=0.10"]
 
 # How ROS 2 carries an endpoint, for `roqsim plugins describe`: answered here, without ROS.
 [project.entry-points."roqsim.transports"]
 ros2 = "roqsim_ros_messages.typemap:describe"
+
+# `roqsim rosbag`.
+[project.entry-points."roqsim.commands"]
+rosbag = "roqsim_ros_messages.commands:rosbag"
 
 [tool.setuptools.packages.find]
 where = ["src"]

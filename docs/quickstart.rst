@@ -1164,6 +1164,50 @@ manifest's ``moments`` says which (``ticks`` or ``samples``).
 Which world endpoints a rebuild can produce is in ``roqsim check --json``'s ``endpoints``, before any
 run: ``rebuildable``, ``cost`` (``render``, ``raycast`` or ``null``) and ``lazy``.
 
+.. _rosbag-from-a-recording:
+
+A ROS 2 bag of a run, from its recording
+----------------------------------------
+
+What the simulator published in a run comes out of its recording as a ROS 2 bag, exactly, with no
+ROS installed (``roqsim_ros_messages``):
+
+.. code-block:: bash
+
+   roqsim rosbag --state run.mcap --output run_rosbag      # a rosbag2 directory: metadata.yaml + mcap
+   roqsim rosbag --state run.mcap --list                   # what it would write, and what it refuses
+   roqsim rosbag --state run.mcap --output odom_bag --stream /odom /tf --from 10 --to 20
+   roqsim rosbag --state run.mcap --output bag --no-rebuild   # the stored streams only; no GL
+
+It writes what the run's ROS 2 bridge published, as the recording says the bridge bound it
+(``roqsim.transports``: its namespace, ``frame_prefix``, ``strip_namespace``, each topic): every
+stored output on its topic at the bridge's rate, filled by the converter the bridge publishes with;
+every rebuilt one (a camera's image, depth and compressed image) captured at each tick the camera had,
+so each frame is the run's; ``/tf`` from an odometry that emits it, ``/tf_static`` from the mount
+transforms the bridge sent, and ``/clock`` on the bridge's grid. Each message is stamped as the bridge
+stamped it, and its log time is that stamp -- a bag recorded live logs when the recorder received it.
+
+The JSON record on stdout names each topic, its source (``stored``, ``rebuilt``, ``derived``), its
+message count, and the seconds each source took (``timing.sources_s``). ``--no-rebuild`` leaves the
+rebuilt streams out (``left_out``) and is no refusal. A stream the recording cannot give exactly is
+**refused**, named with the reason, never served from a nearby sample: one the recording did not keep,
+a rebuilt one whose tick states were left out (``--no-record-ticks``), a type ``roqsim_ros_messages``
+has no definition of, a bridge rate the recording's grid does not hold. The rest is written and the
+exit status is ``4``.
+
+.. code-block:: text
+
+   $ roqsim rosbag --state goal-1/roqsim_bag/roqsim.mcap --output goal-1/sim_rosbag2 | jq '.topics[]'
+   {"topic": "/odom", "type": "nav_msgs/msg/Odometry", "source": "stored",
+    "endpoints": ["robot/diff_drive/odom"], "every_steps": 2, "messages": ...}
+   {"topic": "/tf", "type": "tf2_msgs/msg/TFMessage", "source": "derived", ...}
+   {"topic": "/oakd/rgb/preview/image_raw", "type": "sensor_msgs/msg/Image", "source": "rebuilt",
+    "endpoints": ["robot/oakd/oakd_camera/image"], "every_steps": 10, "lazy": true, ...}
+   {"topic": "/clock", "type": "rosgraph_msgs/msg/Clock", "source": "derived", "every_steps": 1, ...}
+
+A rebuilt stream needs the world's packages and a GL renderer; a lazy one (a camera) was published live
+only while something subscribed, while the export writes every frame the camera had.
+
 Rendering a picture
 -------------------
 
