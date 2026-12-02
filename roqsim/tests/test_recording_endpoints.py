@@ -140,6 +140,28 @@ def test_each_output_is_stored_at_its_own_rate_side_by_side(tmp_path):
     assert producer.wanted_while_recording is True  # the recorder claimed the lazy one
 
 
+@pytest.mark.parametrize("late", [1, 2, 3, 7])
+def test_a_recording_begun_mid_run_keeps_each_output_on_the_steps_counted_from_the_reset(
+    tmp_path, late
+):
+    """A transport's gate counts from the reset, and an export selects by that count: a recording
+    begun some steps into the run holds its outputs on those steps, not on a grid of its own."""
+    with _engine() as engine:
+        engine.reset()
+        for _ in range(late):
+            engine.step()
+        rec = StateRecorder(engine.ctx, tmp_path / "run.mcap", snap_fps(25, 0.01), world="w")
+        for _ in range(40):
+            engine.step()
+            rec.sample(engine.ctx)
+        rec.close()
+    rec = open_recording(tmp_path / "run.mcap")
+    for name, every in (("fast", 2), ("mid", 4), ("slow", 10)):
+        steps = [round(t / 0.01) for t, _ in rec.output(f"producer/{name}")]
+        assert steps, name
+        assert all((step - 1) % every == 0 for step in steps), (name, steps)
+
+
 def test_every_endpoint_says_how_it_is_kept_and_why(tmp_path):
     with _engine() as engine:
         rec, _ = _run(tmp_path, engine, steps=10)

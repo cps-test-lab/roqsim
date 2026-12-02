@@ -1115,8 +1115,6 @@ class StateRecorder:
         that took 4 s of rebuilding is exactly the kind of thing this column exists to show.
         """
         self._next_due = 0.0
-        if self._taps is not None:
-            self._taps.reset()
 
     def replay(self, ctx):
         """Yield ``(sim_time, data)`` for every sample taken, posed on ``ctx``'s **live** model.

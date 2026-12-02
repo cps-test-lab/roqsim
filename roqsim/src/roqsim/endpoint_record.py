@@ -189,7 +189,6 @@ class _Tap:
     every: int
     static: bool
     channel: int = -1
-    since: int = 0
     sent: bool = False
     claimed: bool = False
 
@@ -266,11 +265,6 @@ class EndpointTaps:
                 OUTPUTS + tap.path, P.MESSAGE_ENCODING, self._schema(cls), metadata=meta
             )
 
-    def reset(self) -> None:
-        """A reset restarts every gate, as a bridge's do."""
-        for tap in self.taps:
-            tap.since = 0
-
     def step(self, ctx, wall_epoch: float) -> int:
         """Read every due output and write it, then the inputs applied since; returns messages
         written. Called after every physics step, after every plugin's ``post_step``."""
@@ -280,15 +274,16 @@ class EndpointTaps:
         written = 0
         t = ns(ctx.sim_time)
         wall = ns(wall_epoch)
+        # The step counted from the reset, as a bridge's gate counts it: a function of the time
+        # alone, so an output lands on the steps its transport published it on wherever in the
+        # run the recording began.
+        step = round(ctx.sim_time / ctx.dt)
         for tap in self.taps:
             if tap.static:
                 if tap.sent:
                     continue
-            else:
-                due = tap.since == 0
-                tap.since = (tap.since + 1) % tap.every
-                if not due:
-                    continue
+            elif step < 1 or (step - 1) % tap.every:
+                continue
             try:
                 value = tap.ep.read()
             except Exception as exc:  # a producer that cannot answer is the run's, not ours
