@@ -2,10 +2,10 @@
 the type's own fields, then every type it uses after a separator line and ``MSG: <type>``.
 
 The ROS 2 Jazzy definitions of ``common_interfaces`` (``std_msgs``, ``geometry_msgs``,
-``sensor_msgs``, ``nav_msgs``, ``trajectory_msgs``, ``diagnostic_msgs``), ``geometry2``
-(``tf2_msgs``) and ``rcl_interfaces`` (``rosgraph_msgs``, ``builtin_interfaces``), Apache-2.0, with
-their comments left out (``THIRD_PARTY.md``). ``tests/test_definitions.py`` checks them against an
-independent copy where the ``rosbags`` library is installed.
+``sensor_msgs``, ``nav_msgs``, ``trajectory_msgs``, ``diagnostic_msgs``) and ``rcl_interfaces``
+(``rosgraph_msgs``, ``builtin_interfaces``), Apache-2.0, and of ``geometry2`` (``tf2_msgs``),
+BSD-3-Clause, with their comments left out (``THIRD_PARTY.md``). ``tests/test_msg.py`` checks them
+against an independent copy where the ``rosbags`` library is installed.
 """
 
 DEFINITIONS: dict[str, str] = {

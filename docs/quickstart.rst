@@ -1197,7 +1197,7 @@ exit status is ``4``.
 
 .. code-block:: text
 
-   $ roqsim rosbag --state goal-1/roqsim_bag/roqsim.mcap --output goal-1/sim_rosbag2 | jq '.topics[]'
+   $ roqsim rosbag --state run.mcap --output run_rosbag | jq '.topics[]'
    {"topic": "/odom", "type": "nav_msgs/msg/Odometry", "source": "stored",
     "endpoints": ["robot/diff_drive/odom"], "every_steps": 2, "messages": ...}
    {"topic": "/tf", "type": "tf2_msgs/msg/TFMessage", "source": "derived", ...}
