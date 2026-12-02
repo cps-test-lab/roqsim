@@ -72,6 +72,7 @@ from roqsim import raycast
 from roqsim.context import Endpoint, SimContext
 from roqsim.plugin import Plugin
 from roqsim.rates import on_tick
+from roqsim.types import PointCloud
 
 from ..live_config import FaultableSensorMixin
 
@@ -414,7 +415,7 @@ class RayCastSensorPlugin(FaultableSensorMixin, Plugin):
             return None
         rays = int(self._local_dirs.shape[0])
         cls = endpoint.payload_type.cls if endpoint.payload_type is not None else None
-        return rays * (12 if cls is not None and cls.__name__ == "PointCloud" else 4)
+        return rays * (12 if cls is not None and issubclass(cls, PointCloud) else 4)
 
     def capture(self, ctx: SimContext) -> None:
         """Cast every ray for the state ``ctx.data`` holds, now, and build the payload."""
