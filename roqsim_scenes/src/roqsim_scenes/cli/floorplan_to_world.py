@@ -127,6 +127,7 @@ _DOOR_MAP_KEYS = (
 _WINDOW_FORWARDED_KEYS = ("frame", "glass", "color", "glass_color")
 _WINDOW_MAP_KEYS = ("skip", "name", "prefix", *_WINDOW_FORWARDED_KEYS)
 _WINDOW_FRAME_M = 0.05  # the window plugin's default frame border
+_JOINT_TOL = 1e-6  # m: a window this much narrower than its opening was not shortened
 #: A doors-map key that stated a door's start state outside ``home:``, and what to write instead.
 _DOOR_START_KEYS = {"open": "home: {openness: <0..1>}"}
 
@@ -324,13 +325,19 @@ def opening_placements(
             depth = wall_thickness - 2 * JOINT_INSET_M
             t0, t1 = clear_span(lines, idx, op.span, wall_thickness, depth)
             t_m = (t0 + t1) / 2
-            width, height = t1 - t0 - 2 * JOINT_INSET_M, op.height_m - op.sill_m
+            # a default head on a wall lower than it is the wall top, as wall_pieces cuts it
+            width = t1 - t0 - 2 * JOINT_INSET_M
+            height = min(op.height_m, ceiling_h) - op.sill_m
             frame = float(entry.get("frame", _WINDOW_FRAME_M))
             if min(width, height) <= 2 * frame:
                 raise ValueError(
                     f"door {did}: a window {width:.3f} m wide and {height:.3f} m high leaves no "
                     f"glass inside its {frame:g} m frame"
-                    + (" once the wall at the corner is taken off" if t1 - t0 < op.width_m else "")
+                    + (
+                        " once the wall at the corner is taken off"
+                        if t1 - t0 < op.width_m - _JOINT_TOL
+                        else ""
+                    )
                 )
             window = {
                 "prefix": entry.get("prefix", f"window_{did}_"),

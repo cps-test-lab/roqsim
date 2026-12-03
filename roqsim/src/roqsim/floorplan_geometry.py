@@ -291,8 +291,9 @@ def wall_pieces(
     lintel above its head ``(head, ceiling_h)`` when the head is below the wall top. So a door is a
     hole up to its head with a beam above it, and a window is a hole between a parapet and a lintel.
     Each box is its own convex collider, ``thickness`` wide and centred on the segment ``p0``->``p1``.
-    An opening whose head is above ``ceiling_h`` raises ``ValueError``, as does any opening
-    :func:`resolve_openings` refuses.
+    An opening whose stated head (``height_m``) is above ``ceiling_h`` raises ``ValueError``, as
+    does any opening :func:`resolve_openings` refuses; one whose head is ``opening_h`` by default
+    reaches the wall top as a full-height opening, as on a wall lower than a door.
 
     Where walls meet, no two boxes show a face in one plane, which would flicker in every render as
     the camera moves (:func:`_wall_joints`): a box overlapping another stands ``JOINT_INSET_M`` lower
@@ -302,10 +303,17 @@ def wall_pieces(
     if thickness <= 0:
         raise ValueError(f"wall thickness must be positive, not {thickness:g}")
     per_seg: dict[int, list[Opening]] = {}
-    for idx, op in resolve_openings(lines, doors, opening_h):
+    for (idx, op), d in zip(resolve_openings(lines, doors, opening_h), doors, strict=True):
         if op.height_m > ceiling_h + _OPENING_TOL_M:
+            if "height_m" in d:
+                raise ValueError(
+                    f"door {op.door_id}: its head (height_m {op.height_m:g} m) is above the wall "
+                    f"top ({ceiling_h:g} m)"
+                )
+            op.height_m = ceiling_h  # the default head on a lower wall: a full-height opening
+        if op.sill_m >= op.height_m:
             raise ValueError(
-                f"door {op.door_id}: its head (height_m {op.height_m:g} m) is above the wall top "
+                f"door {op.door_id}: sill_m {op.sill_m:g} m is not below the wall top "
                 f"({ceiling_h:g} m)"
             )
         per_seg.setdefault(idx, []).append(op)

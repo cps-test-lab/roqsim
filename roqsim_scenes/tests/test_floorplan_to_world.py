@@ -755,3 +755,18 @@ def test_a_windows_frame_stays_out_of_the_wall_at_a_corner_of_any_angle(deg):
 def test_opening_placements_refuse_a_window_with_no_glass_or_no_width(opening, expect):
     with pytest.raises(ValueError, match=re.escape(expect)):
         fw.opening_placements(_ROOM, [opening], {}, 2.5, 2.0, wall_thickness=0.1)
+
+
+def test_a_default_head_above_a_low_wall_is_a_full_height_opening():
+    # A floorplan built with walls lower than --opening-h: its doors become full-height gaps, as
+    # before; only a head the floorplan states itself is held to the wall top.
+    lines = [_line(1, (0, 0), (4, 0))]
+    door = {"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9}
+    pieces = fw.wall_pieces(lines, [door], ceiling_h=1.0, opening_h=2.0, thickness=0.1)
+    assert [(p[2], p[3]) for p in pieces] == [(0.0, 1.0), (0.0, 1.0)]
+    assert fw.opening_placements(lines, [door], {}, ceiling_h=1.0, opening_h=2.0) == []
+    with pytest.raises(ValueError, match=re.escape("door 1: its head (height_m 2 m) is above")):
+        fw.wall_pieces(lines, [{**door, "height_m": 2.0}], 1.0, 2.0, thickness=0.1)
+    with pytest.raises(ValueError, match=re.escape("door 2: sill_m 1.1 m is not below the wall")):
+        no_head = {k: v for k, v in _window(sill_m=1.1).items() if k != "height_m"}
+        fw.wall_pieces(lines, [no_head], 1.0, 2.0, thickness=0.1)

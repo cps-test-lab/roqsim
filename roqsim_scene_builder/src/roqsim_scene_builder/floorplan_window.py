@@ -705,7 +705,10 @@ def window_dims_error(
     if head is not None and sill >= head:
         return "The sill must be below the head."
     # the generator's window has a 5 cm frame, which must leave some glass
-    if width <= 2 * _WINDOW_FRAME_M or (head is not None and head - sill <= 2 * _WINDOW_FRAME_M):
+    # the generator keeps 1 mm off each reveal, so its window is 2 mm narrower than the opening
+    if width - 0.002 <= 2 * _WINDOW_FRAME_M or (
+        head is not None and head - sill <= 2 * _WINDOW_FRAME_M
+    ):
         return f"A window must be more than {2 * _WINDOW_FRAME_M:g} m wide and high."
     if width > length:
         return f"A {width:g} m window does not fit on a {length:.2f} m wall."
