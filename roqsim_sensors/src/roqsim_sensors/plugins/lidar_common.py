@@ -71,6 +71,8 @@ import numpy as np
 from roqsim import raycast
 from roqsim.context import Endpoint, SimContext
 from roqsim.plugin import Plugin
+from roqsim.rates import on_tick
+from roqsim.types import PointCloud
 
 from ..live_config import FaultableSensorMixin
 
@@ -387,25 +389,33 @@ class RayCastSensorPlugin(FaultableSensorMixin, Plugin):
         }
 
     def post_step(self, ctx: SimContext) -> None:
-        # Cast at the sensor's own rate, not every physics step; the endpoint reads the latest value.
-        # A thousandth of a step short still counts: float drift in the summed clock would otherwise
-        # push a period the timestep divides to the step after it.
-        if ctx.sim_time - self._last_cast < 1.0 / self.rate_hz - 1e-3 * ctx.dt:
+        # Cast at the sensor's own rate on the physics grid, counted from the reset as a bridge
+        # counts (roqsim.rates.on_tick), so a cast lands on the step the bridge publishes it on.
+        if not self.capture_due(ctx):
             return
-        if (
-            self.lazy
-            and self._endpoint is not None
-            and self._endpoint.has_subscribers is not None
-            and not self._endpoint.has_subscribers()
-        ):
+        if self.lazy and self._endpoint is not None and not self._endpoint.wanted():
             # Nobody listening and the sensor opted out: the cast is the whole cost, so skip it too.
-            # `has_subscribers is None` (no transport) is "assume yes", as for the cameras.
+            # `wanted()` counts an in-process claim (a recording storing the scan) beside a
+            # transport's subscribers, and a missing count (no transport) as yes, as for the cameras.
             return
         self.capture(ctx)
+
+    def capture_due(self, ctx: SimContext) -> bool:
+        """Whether this step is one of the sensor's ticks (:func:`roqsim.rates.on_tick`)."""
+        return on_tick(ctx.sim_time, ctx.dt, self.rate_hz)
 
     def output_cost(self, endpoint) -> str | None:
         """``raycast`` for the payload endpoint; nothing for the fault endpoints."""
         return self.rebuild_cost if endpoint is self._endpoint else None
+
+    def output_bytes(self, endpoint) -> int | None:
+        """One payload's size: a ``float32`` range per ray for a scan, three per return for a
+        cloud (every ray returning, its largest)."""
+        if endpoint is not self._endpoint or getattr(self, "_local_dirs", None) is None:
+            return None
+        rays = int(self._local_dirs.shape[0])
+        cls = endpoint.payload_type.cls if endpoint.payload_type is not None else None
+        return rays * (12 if cls is not None and issubclass(cls, PointCloud) else 4)
 
     def capture(self, ctx: SimContext) -> None:
         """Cast every ray for the state ``ctx.data`` holds, now, and build the payload."""

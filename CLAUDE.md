@@ -32,6 +32,7 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
 - `roqsim_walker/` — kinematic pedestrians, a `roqsim_nav` output. `roqsim`, `roqsim_nav`, `roqsim_motion`; no robot package depends on it.
   Licences differ per character (`CREDITS.txt` beside each) and the clips are CC-BY: `roqsim_walker/THIRD_PARTY.md`.
 - `roqsim_mcp/`, `roqsim_scene_builder/` — MCP servers (introspection; scene windows and renders). `roqsim`.
+- `roqsim_ros_messages/` — ROS 2 messages without ROS: the type table and converters the bridge publishes with, CDR, `roqsim rebuild --format rosbag`. `roqsim`.
 - `scenario_execution_roqsim/` — the OSC vocabulary (`import osc.roqsim`). `roqsim`; `scenario_execution` via `[osc]`.
 - `ros2_ws/src/` (colcon): `roqsim_ros_bridge` (transport + `simulation_interfaces`, as plugins), `roqsim_nav_interfaces`,
   `roqsim_nav_ros` (nav2 goal actions for roqsim's own movers, and the walker demo launch), `roqsim_nav2_example`,

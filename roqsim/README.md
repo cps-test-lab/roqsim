@@ -196,7 +196,7 @@ for the slowest cell; `shutdown` still runs and files still flush.
 
 ## Extend it
 
-Four entry-point groups, each read by the core and declared by the provider:
+Some of the entry-point groups, each read by the core and declared by the provider:
 
 | group | contributes |
 |-------|-------------|
@@ -204,6 +204,7 @@ Four entry-point groups, each read by the core and declared by the provider:
 | `roqsim.models` | a model (robot, prop, sensor), resolvable as `<pkg>:<name>` |
 | `roqsim.worlds` | a world, runnable as `roqsim sim <pkg>:<name>` |
 | `roqsim.commands` | a group of tools under `roqsim <group>` |
+| `roqsim.rebuild_formats` | a format `roqsim rebuild --format <name>` writes a recording as |
 
 Two rules the engine relies on, and a plugin that breaks either produces nondeterminism that is very
 hard to trace:

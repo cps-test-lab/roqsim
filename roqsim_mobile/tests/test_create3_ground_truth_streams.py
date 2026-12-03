@@ -126,7 +126,7 @@ def test_ros_carries_each_stream_as_a_one_transform_tf_message(scene):
     """What the adapter receives: a ``TFMessage`` of one transform on the stream's topic, with the
     parent and child frames and the numbers of the reference, at the default QoS."""
     pytest.importorskip("tf2_msgs")
-    typemap = pytest.importorskip("roqsim_ros_bridge.typemap")
+    typemap = pytest.importorskip("roqsim_ros_messages.typemap")
     from builtin_interfaces.msg import Time
     from tf2_msgs.msg import TFMessage
 

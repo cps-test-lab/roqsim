@@ -16,8 +16,9 @@
 
 """How ROS carries this package's own payload types.
 
-Loaded by the ROS bridge through the ``roqsim.ros2_types`` entry point, so nothing else in the
-package imports the bridge.
+Loaded by the type table (``roqsim_ros_messages.typemap``) through the ``roqsim.ros2_types`` entry
+point, wherever it is used -- the ROS bridge, or an export without ROS -- so nothing else in the
+package imports it.
 
 :class:`~roqsim_manipulation.plugins.arm_controller.JointVelocities` travels as
 ``trajectory_msgs/JointTrajectory``, the message a ros2_control velocity command topic and the
@@ -29,17 +30,16 @@ from __future__ import annotations
 
 import numpy as np
 
-from roqsim_ros_bridge.typemap import RosType, Wire, as_f64
+from roqsim_ros_messages.msg import new
+from roqsim_ros_messages.typemap import RosType, Wire, as_f64
 
 from .plugins.arm_controller import JointVelocities
 
 
 def _fill(msg, value: JointVelocities, stamp, hints) -> None:
-    from trajectory_msgs.msg import JointTrajectoryPoint
-
     msg.header.stamp = stamp
     msg.joint_names = list(value.names)
-    point = JointTrajectoryPoint()
+    point = new("trajectory_msgs.msg.JointTrajectoryPoint", msg)
     point.positions = as_f64(value.velocities)
     msg.points = [point]
 

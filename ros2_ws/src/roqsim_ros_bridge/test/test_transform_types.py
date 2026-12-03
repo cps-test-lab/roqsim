@@ -21,8 +21,8 @@ from roqsim import types as T  # noqa: E402
 from roqsim.context import SimContext  # noqa: E402
 from roqsim.endpoint import QOS_PRESETS, build  # noqa: E402
 from roqsim.plugin import Plugin  # noqa: E402
-from roqsim_ros_bridge import typemap  # noqa: E402
 from roqsim_ros_bridge.ros2_bridge import Ros2Bridge  # noqa: E402
+from roqsim_ros_messages import typemap  # noqa: E402
 
 STAMP = Time(sec=3, nanosec=250)
 Q = np.array([0.5, 0.5, 0.5, 0.5])

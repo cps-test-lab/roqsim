@@ -589,5 +589,22 @@ class Plugin:
         outputs, unless the plugin knows one is cheap (a camera's ``camera_info``)."""
         return self.rebuild_cost if endpoint.direction == "out" else None
 
+    def capture_due(self, ctx: SimContext) -> bool | None:
+        """Whether the step just taken is one of this sensor's ticks -- a moment its own rate gate
+        has, whether or not anyone consumed a frame there. ``None``: the plugin does not say.
+
+        A recording stores the state at every tick of a rebuilt sensor (``state_ticks``), so a
+        rebuild serves each of its frames at the moment the run drew it. Asked after the step's
+        ``post_step``; declared where :attr:`rebuild_cost` is.
+        """
+        return None
+
+    def output_bytes(self, endpoint) -> int | None:
+        """The size of one of *endpoint*'s payloads in bytes, once configured; ``None`` when not
+        known. A recording stores an output that costs a ray cast while its bytes times its rate stay
+        within a budget, and rebuilds it above (:mod:`roqsim.endpoint_record`); an output that does
+        not say is rebuilt."""
+        return None
+
     def __repr__(self) -> str:  # pragma: no cover - trivial
         return f"<{type(self).__name__} name={self.name!r}>"

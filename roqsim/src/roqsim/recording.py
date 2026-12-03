@@ -37,22 +37,26 @@ import numpy as np
 
 from .capture import (
     STATE_SPEC,
-    STATE_SPEC_WITHOUT_PLASTIC,
     RecordingError,
     RecordingNotFoundError,
     record_dtype,
+    tick_dtype,
 )
 from .document import check_version
+from .endpoint_record import INPUTS, OUTPUTS
 from .mcap_format import (
     CHANNEL_CLOCK,
     CHANNEL_EVENTS,
     CHANNEL_JOINTS,
     CHANNEL_POSES,
     CHANNEL_STATE,
+    CHANNEL_STATE_TICKS,
     FORMAT_VERSION,
     MAGIC,
+    META_ENDPOINTS,
     META_ENTITIES,
     META_RECORDING,
+    META_TRANSPORTS,
     PROFILE,
     Message,
     read_contents,
@@ -97,9 +101,16 @@ class Recording:
         entities: list[dict] | None = None,
         channels: dict[str, list[Message]] | None = None,
         finished: bool = True,
+        topics: dict | None = None,
+        metadata: dict | None = None,
+        ticks: np.ndarray | None = None,
+        resets: int = 0,
     ) -> None:
         self.path = path
         self.meta = meta
+        #: How often the run was reset while the file was written. Opened ``until_reset``, the
+        #: recording holds the run before the first of them.
+        self.resets = resets
         # Only READER_VERSION is read: a newer record and an older one are both refused, and a
         # provenance without a version is not a recording.
         if "format_version" not in meta:
@@ -122,6 +133,14 @@ class Recording:
         self._samples = samples
         self._entities = entities
         self._channels = channels or {}
+        #: Each channel by topic (encoding, schema, metadata), and the file's JSON metadata records.
+        self._topics = topics or {}
+        self._metadata = metadata or {}
+        self._ticks = (
+            ticks
+            if ticks is not None
+            else np.zeros(0, tick_dtype(int(meta.get("state_size", 1) or 1)))
+        )
         self.finished = finished
         self._model: mujoco.MjModel | None = None
         self._ctx = None
@@ -353,6 +372,114 @@ class Recording:
         """The ``events`` channel's messages as stored, for a copy that keeps them as they are."""
         return list(self._channels.get(CHANNEL_EVENTS) or [])
 
+    # -- the extra state samples (state_ticks) ---------------------------------------------------
+
+    @property
+    def tick_samples(self) -> np.ndarray:
+        """The ``state_ticks`` channel as one structured array (``t``, ``w``, ``s``, float64): the
+        state each tick of a rebuilt sensor started from, at its own time ``t`` -- one physics step
+        before the frame drawn from it. Empty where the run kept none."""
+        return self._ticks
+
+    @property
+    def all_samples(self) -> np.ndarray:
+        """``state`` and ``state_ticks`` merged by time: ``t``, ``w``, the state in float64, and
+        ``kind`` (0 for an evenly spaced sample, 1 for a tick)."""
+        dtype = np.dtype(
+            [("t", "<f8"), ("w", "<f8"), ("s", "<f8", self._samples["s"].shape[1:]), ("kind", "u1")]
+        )
+        out = np.zeros(len(self._samples) + len(self._ticks), dtype)
+        n = len(self._samples)
+        for name in ("t", "w", "s"):
+            out[name][:n] = self._samples[name]
+            out[name][n:] = self._ticks[name]
+        out["kind"][n:] = 1
+        return out[np.argsort(out["t"], kind="stable")]
+
+    def tick_sample(self, index: int) -> Sample:
+        """Restore tick sample ``index`` as the frame drawn from it saw it: the float64 state the
+        step started from, its derived quantities computed, and the time advanced by the step, so a
+        sensor captured now draws the run's frame at the run's stamp (and the run's noise)."""
+        if not 0 <= index < len(self._ticks):
+            raise RecordingError(
+                f"{self.path} has no tick sample {index}: it holds {len(self._ticks)}."
+            )
+        model, ctx = self.build()
+        row = self._ticks[index]
+        t = float(row["t"])
+        prior = int(np.searchsorted(self.times, t, side="right")) - 1
+        self._apply_presence(max(prior, 0), ctx, t)
+        mujoco.mj_setState(model, self._data, np.asarray(row["s"], dtype=np.float64), STATE_SPEC)
+        mujoco.mj_forward(model, self._data)
+        # As mj_step advances it, so the stamp is the run's to the last bit.
+        self._data.time = t
+        self._data.time += model.opt.timestep
+        return Sample(float(self._data.time), int(index), self._data, None, float(row["w"]))
+
+    # -- what crossed the boundary (roqsim.endpoint_record) ------------------------------------------
+
+    @property
+    def endpoints(self) -> list[dict]:
+        """Every endpoint of the world and how this recording keeps it (``roqsim.endpoints``)."""
+        doc = self._metadata.get(META_ENDPOINTS) or {}
+        return list(doc.get("endpoints") or [])
+
+    @property
+    def transports(self) -> list[dict]:
+        """What each bound transport made of the endpoints (``roqsim.transports``), or ``[]``."""
+        doc = self._metadata.get(META_TRANSPORTS) or {}
+        return list(doc.get("transports") or [])
+
+    def outputs(self) -> dict[str, dict]:
+        """The stored outputs: ``{endpoint path: channel metadata}``."""
+        return {
+            topic[len(OUTPUTS) :]: dict(ch.metadata)
+            for topic, ch in self._topics.items()
+            if topic.startswith(OUTPUTS)
+        }
+
+    def inputs(self) -> dict[str, dict]:
+        """The inputs that applied: ``{endpoint path: channel metadata}``."""
+        return {
+            topic[len(INPUTS) :]: dict(ch.metadata)
+            for topic, ch in self._topics.items()
+            if topic.startswith(INPUTS)
+        }
+
+    def output(self, path: str, *, raw: bool = False) -> list[tuple[float, object]]:
+        """Every value the output at *path* gave, ``(sim seconds, value)`` in order, as its payload
+        type (``raw``: the CBOR bytes as stored)."""
+        return self._payloads(OUTPUTS, path, raw)
+
+    def input(self, path: str) -> list[dict]:
+        """Every input applied at *path*: ``{"t", "value", "source"}`` and a command's ``"outcome"``
+        or ``"error"``, the value as its payload type."""
+        return [body for _, body in self._payloads(INPUTS, path, False)]
+
+    def _payloads(self, prefix: str, path: str, raw: bool) -> list[tuple[float, object]]:
+        from . import payload as P
+
+        topic = prefix + path
+        if topic not in self._topics:
+            have = sorted(t[len(prefix) :] for t in self._topics if t.startswith(prefix))
+            raise RecordingError(
+                f"{self.path} holds no {prefix.rstrip('/')[:-1]} {path!r}; it has "
+                f"{', '.join(have) or 'none'}"
+            )
+        cls = _payload_class(self._topics[topic].metadata.get("payload"))
+        out = []
+        for m in self._channels.get(topic) or []:
+            t = m.log_time / 1e9
+            if raw:
+                out.append((t, m.data))
+            elif prefix == OUTPUTS:
+                out.append((t, P.decode_as(m.data, cls)))
+            else:
+                body = P.decode(m.data)
+                body["value"] = P.decode_as(body.get("value"), cls)
+                out.append((t, body))
+        return out
+
     def describe(self) -> dict:
         """A JSON-safe summary -- what ``--check`` reports, and what an MCP caller can read cheaply."""
         t0, t1 = self.span
@@ -444,14 +571,7 @@ class Recording:
         told the world does not match when the world is fine and the format is not.
         """
         spec = int(self.meta.get("state_spec", 0))
-        plastic = mujoco.mj_stateSize(model, int(mujoco.mjtState.mjSTATE_PLASTIC))
-        if spec == STATE_SPEC_WITHOUT_PLASTIC and plastic:
-            raise RecordingError(
-                f"{self.path} was recorded without the plastic state, and {ref} carries {plastic} "
-                "values of it (an elastic rope's reference frames, or an elasto-plastic spring's or "
-                "flex's yield), so it cannot be replayed faithfully. Re-record it."
-            )
-        if spec not in (STATE_SPEC, STATE_SPEC_WITHOUT_PLASTIC):
+        if spec != STATE_SPEC:
             extra = ""
             if spec == int(mujoco.mjtState.mjSTATE_FULLPHYSICS):
                 extra = (
@@ -555,7 +675,8 @@ class Recording:
         self._run_sensors = True
 
     def _drive_sensors(self, ctx) -> None:
-        """``post_step`` every plugin that has one, against the state just restored.
+        """``post_step`` every plugin that has one, against the state just restored; ``capture``
+        a sensor that can be rebuilt and does not render.
 
         This is the whole sensor-replay mechanism: a sensor registers its ports in ``configure`` and fills
         them in ``post_step``, both of which work against a compiled model with no engine loop -- so
@@ -571,7 +692,13 @@ class Recording:
         # ctx.data is the engine's own buffer, and _restore posed exactly that object.
         for plugin in engine.plugins:
             try:
-                plugin.post_step(ctx)
+                # A sensor that can be rebuilt is captured at every restored sample: its own rate
+                # gate counts the run's steps (roqsim.rates.on_tick), which a recording's samples
+                # need not fall on. One that renders keeps its post_step, which draws only for a
+                # consumer, so a replay asking for numbers draws nothing.
+                cost = getattr(plugin, "rebuild_cost", None)
+                hook = "capture" if cost is not None and cost != "render" else "post_step"
+                getattr(plugin, hook)(ctx)
             except Exception as err:  # noqa: BLE001 - one broken sensor must not stop the rest
                 # Not fatal here: most plugins are not what the caller asked for. A caller reading
                 # a selected endpoint asks `failed_endpoints`.
@@ -579,10 +706,11 @@ class Recording:
                 if id(plugin) not in self._warned:
                     self._warned.add(id(plugin))
                     log.warning(
-                        "replay: %s (%s).post_step raised at t=%.3f s: %s -- its endpoints keep "
+                        "replay: %s (%s).%s raised at t=%.3f s: %s -- its endpoints keep "
                         "the previous sample's values",
                         getattr(plugin, "address", type(plugin).__name__),
                         type(plugin).__name__,
+                        hook,
                         float(self._data.time) if self._data is not None else float("nan"),
                         err,
                     )
@@ -673,8 +801,13 @@ def _reads_from(read, plugin) -> bool:
     return False
 
 
-def open_recording(path: str | Path) -> Recording:
+def open_recording(path: str | Path, *, until_reset: bool = False) -> Recording:
     """Open a recording, validating its shape before anything expensive happens.
+
+    A file written over a reset holds several runs (:func:`roqsim.mcap_format.read_contents`);
+    :attr:`Recording.resets` says how many resets it saw. With ``until_reset`` the recording is the
+    first run alone, up to the first reset: its samples, ticks, outputs and inputs, and
+    ``meta["stepped"]`` the steps that run took.
 
     Reads the file with :mod:`roqsim.mcap_format`'s own framing loop, so a file left by a killed run
     -- no summary, possibly a torn last chunk -- opens and yields every sample of the chunks that were
@@ -697,7 +830,7 @@ def open_recording(path: str | Path) -> Recording:
             f"{path} is {what}: a recording is an mcap file starting with its magic bytes."
         )
     try:
-        contents = read_contents(data)
+        contents = read_contents(data, until_reset=until_reset)
     except RecordingError as err:
         raise RecordingError(f"{path}: {err}") from err
     if contents.profile != PROFILE:
@@ -712,6 +845,8 @@ def open_recording(path: str | Path) -> Recording:
             "A run killed before its first sample leaves no recording at all; this file was written "
             "by something else."
         )
+    if until_reset and contents.resets:
+        meta = dict(meta, stepped=_first_run_steps(meta, contents))
     roster = contents.json_metadata(META_ENTITIES)
     entities = roster.get("entities") if isinstance(roster, dict) else None
     states = contents.messages.get(CHANNEL_STATE) or []
@@ -733,7 +868,71 @@ def open_recording(path: str | Path) -> Recording:
         topic: contents.messages.get(topic) or []
         for topic in (CHANNEL_POSES, CHANNEL_JOINTS, CHANNEL_CLOCK, CHANNEL_EVENTS)
     }
+    for topic in contents.topics:
+        if topic.startswith((OUTPUTS, INPUTS)):
+            channels[topic] = contents.messages.get(topic) or []
     channels[CHANNEL_STATE] = states
-    return Recording(
-        path, meta, samples, entities=entities, channels=channels, finished=contents.finished
+    tdtype = tick_dtype(int(meta["state_size"]))
+    tick_msgs = contents.messages.get(CHANNEL_STATE_TICKS) or []
+    bad = [i for i, m in enumerate(tick_msgs) if len(m.data) != tdtype.itemsize]
+    if bad:
+        raise RecordingError(
+            f"{path}: state_ticks message {bad[0]} is {len(tick_msgs[bad[0]].data)} bytes, but its "
+            f"provenance describes {tdtype.itemsize}-byte records. The file and its layout disagree."
+        )
+    ticks = (
+        np.frombuffer(b"".join(m.data for m in tick_msgs), dtype=tdtype).copy()
+        if tick_msgs
+        else np.zeros(0, tdtype)
     )
+    metadata = {name: contents.json_metadata(name) for name in (META_ENDPOINTS, META_TRANSPORTS)}
+    return Recording(
+        path,
+        meta,
+        samples,
+        entities=entities,
+        channels=channels,
+        finished=contents.finished,
+        topics=dict(contents.topics),
+        metadata=metadata,
+        ticks=ticks,
+        resets=contents.resets,
+    )
+
+
+def _first_run_steps(meta: dict, contents) -> list[float] | None:
+    """The first and last step of the first run: as the recorder noted them where it was told of
+    the reset (``runs``), else the span of the state and output messages kept."""
+    runs = meta.get("runs")
+    if runs:
+        return list(runs[0])
+    times = [
+        m.log_time / 1e9
+        for topic, messages in contents.messages.items()
+        if topic == CHANNEL_STATE or topic.startswith(OUTPUTS)
+        for m in messages
+    ]
+    return [min(times), max(times)] if times else None
+
+
+def _payload_class(name: str | None):
+    """The class a channel's ``payload`` metadata names, imported; ``None`` when it names none that
+    imports (the value is then read as plain data)."""
+    if not name or "." not in name:
+        return None
+    import importlib
+
+    module, _, qual = name.rpartition(".")
+    while module:
+        try:
+            obj = importlib.import_module(module)
+        except ImportError:
+            module, _, head = module.rpartition(".")
+            qual = f"{head}.{qual}"
+            continue
+        for part in qual.split("."):
+            obj = getattr(obj, part, None)
+            if obj is None:
+                return None
+        return obj if isinstance(obj, type) else None
+    return None

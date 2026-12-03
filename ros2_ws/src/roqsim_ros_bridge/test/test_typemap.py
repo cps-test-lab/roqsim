@@ -28,9 +28,9 @@ from roqsim.context import SimContext  # noqa: E402
 from roqsim.endpoint import QOS_PRESETS, build  # noqa: E402
 from roqsim.engine import Engine  # noqa: E402
 from roqsim.plugin import Plugin  # noqa: E402
-from roqsim_ros_bridge import typemap  # noqa: E402
 from roqsim_ros_bridge.registry import make_tf, resolve_type  # noqa: E402
 from roqsim_ros_bridge.ros2_bridge import Ros2Bridge, qos_of  # noqa: E402
+from roqsim_ros_messages import typemap  # noqa: E402
 
 STAMP = Time(sec=3, nanosec=250)
 

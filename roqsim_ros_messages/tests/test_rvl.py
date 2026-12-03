@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from roqsim import rvl
+from roqsim_ros_messages import rvl
 
 #: A 4x4 frame with a leading zero run, interior runs, rising and falling deltas, and a trailing zero
 #: (so the last pair has no values, and the last word is padded).

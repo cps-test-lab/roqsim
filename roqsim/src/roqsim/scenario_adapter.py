@@ -440,10 +440,12 @@ class MujocoSim(_Base):
         from .capture import (
             DEFAULT_FPS,
             RECORD_EXCLUDE_VAR,
+            RECORD_TICKS_VAR,
             RECORD_TRACKS_VAR,
             CaptureError,
             StateRecorder,
             parse_fps,
+            record_ticks_from,
             snap_fps,
         )
 
@@ -466,6 +468,7 @@ class MujocoSim(_Base):
             overrides=self._built_overrides if isinstance(self._built_overrides, dict) else None,
             tracks=env.get(RECORD_TRACKS_VAR),
             exclude=env.get(RECORD_EXCLUDE_VAR),
+            ticks=record_ticks_from(env.get(RECORD_TICKS_VAR)),
             logger=lg,
         )
 

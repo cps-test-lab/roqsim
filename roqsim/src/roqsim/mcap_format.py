@@ -45,7 +45,7 @@ PROFILE = "roqsim"
 
 #: The recording's own format version, carried in the ``roqsim.recording`` metadata. It is the only
 #: one with a reader: any other version is refused by name.
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 
 #: The suffix a recording carries. What ``is_recording`` tests and what a bare ``--record out``
 #: is completed with.
@@ -57,6 +57,15 @@ CHANNEL_STATE = "state"
 CHANNEL_POSES = "poses"
 CHANNEL_JOINTS = "joints"
 CHANNEL_CLOCK = "clock"
+#: The extra state samples: at every tick of a rebuilt sensor, the state the step received (after
+#: every ``pre_step``, before ``mj_step``), in float64. The ``state`` channel stays evenly spaced.
+CHANNEL_STATE_TICKS = "state_ticks"
+#: Channel prefixes of the stored outputs and the applied inputs, one channel per endpoint path
+#: (:mod:`roqsim.endpoint_record`).
+OUTPUTS = "outputs/"
+INPUTS = "inputs/"
+#: Its message encoding: little-endian ``f64 t, f64 w, f64[state_size]``.
+STATE64_ENCODING = "roqsim.state64"
 #: What plugins reported as it happened (:mod:`roqsim.events`), one message per event, its log time
 #: the event's simulated time.
 CHANNEL_EVENTS = "events"
@@ -70,6 +79,11 @@ STATE_ENCODING = "roqsim.state"
 #: takes the **last** record of a name.
 META_RECORDING = "roqsim.recording"
 META_ENTITIES = "roqsim.entities"
+#: Every endpoint of the world and how the recording keeps it (:mod:`roqsim.endpoint_record`).
+META_ENDPOINTS = "roqsim.endpoints"
+#: What each bound transport made of the endpoints: its settings and each endpoint's binding
+#: (:meth:`roqsim.bridge.BridgeBase.record`).
+META_TRANSPORTS = "roqsim.transports"
 
 #: The one key of every metadata record: its value is a JSON document.
 META_KEY = "json"
@@ -296,6 +310,7 @@ class Channel:
     schema_id: int
     topic: str
     message_encoding: str
+    metadata: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 @dataclass(frozen=True)
@@ -378,8 +393,9 @@ def parse_schema(body: memoryview) -> Schema:
 def parse_channel(body: memoryview) -> Channel:
     cid, schema_id = struct.unpack_from("<HH", body, 0)
     topic, pos = _string(body, 4)
-    encoding, _ = _string(body, pos)
-    return Channel(cid, schema_id, topic, encoding)
+    encoding, pos = _string(body, pos)
+    metadata = _string_map(body, pos)[0] if pos + 4 <= len(body) else {}
+    return Channel(cid, schema_id, topic, encoding, metadata)
 
 
 def parse_message(body: memoryview) -> Message:
@@ -464,8 +480,12 @@ class Contents:
     schemas: dict[int, Schema] = field(default_factory=dict)
     channels: dict[int, Channel] = field(default_factory=dict)
     messages: dict[str, list[Message]] = field(default_factory=dict)
+    #: Each channel by topic: its encoding, schema and metadata.
+    topics: dict[str, Channel] = field(default_factory=dict)
     finished: bool = False
     unknown_channel: int = 0
+    #: How often the run was reset while the file was written: a channel whose time did not advance.
+    resets: int = 0
 
     def json_metadata(self, name: str):
         """The JSON document of the last metadata record called ``name``, or ``None``."""
@@ -478,9 +498,24 @@ class Contents:
             raise RecordingError(f"metadata {name!r} is not JSON ({err})") from err
 
 
-def read_contents(buf) -> Contents:
-    """Read a whole recording's bytes into :class:`Contents`."""
+def _advances(topic: str) -> bool:
+    """Whether *topic*'s messages are stamped with the step that wrote them, each later than the
+    one before within a run: the states and the stored outputs. An input is stamped where it
+    applied and an event where it happened, so neither says where a run ends."""
+    return topic in (CHANNEL_STATE, CHANNEL_STATE_TICKS) or topic.startswith(OUTPUTS)
+
+
+def read_contents(buf, *, until_reset: bool = False) -> Contents:
+    """Read a whole recording's bytes into :class:`Contents`.
+
+    A file written over a reset holds several runs one after the other, each starting at time
+    zero. Where a run ends is read from the file's order: the first message of a state or output
+    channel whose time is not later than that channel's last. ``resets`` counts them; with
+    ``until_reset`` the messages from the first one on are left out, so the contents are the first
+    run's alone. Metadata is read to the end either way.
+    """
     out = Contents(finished=is_finished_bytes(buf))
+    latest: dict[int, int] = {}
     for opcode, body in iter_records(buf):
         if opcode == Opcode.MESSAGE:
             message = parse_message(body)
@@ -488,10 +523,19 @@ def read_contents(buf) -> Contents:
             if channel is None:
                 out.unknown_channel += 1
                 continue
+            if _advances(channel.topic):
+                last = latest.get(message.channel_id)
+                if last is not None and message.log_time <= last:
+                    out.resets += 1
+                    latest.clear()
+                latest[message.channel_id] = message.log_time
+            if until_reset and out.resets:
+                continue
             out.messages.setdefault(channel.topic, []).append(message)
         elif opcode == Opcode.CHANNEL:
             channel = parse_channel(body)
             out.channels[channel.id] = channel
+            out.topics[channel.topic] = channel
         elif opcode == Opcode.SCHEMA:
             schema = parse_schema(body)
             out.schemas[schema.id] = schema

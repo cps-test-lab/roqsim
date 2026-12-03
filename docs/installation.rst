@@ -20,6 +20,9 @@ roqsim consists of multiple packages:
   robot family).
 * ``roqsim_nav`` — 2D navigation (A\* over the model's walls, a behaviour tree, the ``navigator``
   plugin), shared by robots, props and walkers.
+* ``roqsim_ros_messages`` — ROS 2 messages without ROS: the converters the ROS 2 bridge publishes
+  with, CDR, and ``roqsim rebuild --format rosbag``, a ROS 2 bag of a run written from its recording. The bridge needs
+  it installed beside ``roqsim``.
 * ``roqsim_mcp`` — an MCP server over the plugin, model and world catalogs (``roqsim mcp serve``).
 * ``roqsim_scene_builder`` — the human-in-the-loop scene windows.
 * ``scenario_execution_roqsim`` — the OpenSCENARIO 2 vocabulary (``import osc.roqsim``): what a

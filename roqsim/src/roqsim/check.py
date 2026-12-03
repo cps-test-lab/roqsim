@@ -352,7 +352,8 @@ def _inventory(engine, rates: dict | None = None) -> dict:
     import mujoco
 
     from roqsim.config import realised_values
-    from roqsim.endpoint import describe_endpoints
+    from roqsim.endpoint import describe_endpoints, path_of
+    from roqsim.endpoint_record import decide
     from roqsim.rebuild import rebuildable_streams
 
     ctx = engine.ctx
@@ -362,11 +363,22 @@ def _inventory(engine, rates: dict | None = None) -> dict:
 
     def cost_fields(endpoint) -> dict:
         producer = producers.get(endpoint.producer)
-        return {
+        row = {
+            "path": path_of(endpoint),
             "lazy": bool(endpoint.lazy),
             "cost": producer.output_cost(endpoint) if producer is not None else None,
             "rebuildable": (endpoint.producer.replace(".", "/"), endpoint.name) in rebuildable,
         }
+        # How a recording keeps it (roqsim.endpoint_record), judged without the transport this
+        # check leaves out: an output published only on request is "not_recorded" here and is
+        # recorded in a run whose transport publishes it every step.
+        if endpoint.direction == "out":
+            side = decide(ctx, endpoint, producer)
+            row["record"], row["record_reason"] = side.side, side.reason
+        else:
+            recorded = endpoint.kind in ("stream", "command")
+            row["record"] = "input" if recorded else "not_recorded"
+        return row
 
     endpoints = describe_endpoints(ctx, "ros2", rates, extra=cost_fields)
     entities = [

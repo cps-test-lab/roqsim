@@ -2105,6 +2105,10 @@ must resolve at run time: import a type used in one at module level, not under `
   is nested under (``endpoint_owner``, ``endpoint_namespace``).
 * ``lazy=True`` -- an ``out`` whose read is skipped while nobody subscribes; ``lazy="lazy"`` reads
   it per instance from that attribute (else config key), and describe names the key.
+* ``record="stored" | "rebuilt" | False`` -- how a recording keeps an ``out`` where the rule would
+  not (:ref:`recording-what-crossed`); ``False`` takes ``record_reason=`` saying why it is not
+  recorded, and the recording lists it with that reason. A ray-cast sensor states its payload's size
+  with ``output_bytes(endpoint)``, which the rule weighs against its rate.
 * ``confirm="report"`` -- a ``command`` whose effect is only known after a step (a fault that landed
   or did not) names an ``out`` endpoint of the same plugin whose value, recorded in the
   ``post_step`` of the step that applied the command, confirms it: a caller over the control socket
@@ -2185,7 +2189,7 @@ of its fields, nested ones included. On ROS it travels one of three ways:
    refuses a field that does not fit, naming it and the message's fields; nothing is dropped
    silently. An ``in`` endpoint with plain parameters maps its parameters the same way.
 2. **By a converter its package registers once**: an entry in the ``roqsim.ros2_types`` entry-point
-   group loading a ``roqsim_ros_bridge.typemap.RosType`` (or several) -- the type, the messages it
+   group loading a ``roqsim_ros_messages.typemap.RosType`` (or several) -- the type, the messages it
    travels as, and a ``fill``/``decode`` pair for each. Every endpoint of that type is then on ROS
    with no hint. ``roqsim_sensors.ros2_types`` is one: a GNSS fix, 3D object
    detections and 2D boxes as ``NavSatFix``, ``Detection3DArray`` and ``Detection2DArray``.
@@ -2227,7 +2231,7 @@ and its ROS interface -- topic, type, service, action, frames, rate, QoS -- stay
    only the latest. Any ``ctx.post`` in the write goes: the framework queues it. A loop becomes a
    family (``each=``).
 6. **Prove it.** Record every endpoint (owner, namespace, name, direction, rate, lazy) and what the
-   bridge resolves for it (``roqsim_ros_bridge.typemap.resolve``: type, topic, QoS, frames) across the
+   bridge resolves for it (``roqsim_ros_messages.typemap.resolve``: type, topic, QoS, frames) across the
    worlds that use the plugin, before and after, together with the messages its outputs fill; both
    must be equal. A test that called ``write(payload)`` passes the mapping of parameters.
 

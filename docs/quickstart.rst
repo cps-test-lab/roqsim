@@ -389,6 +389,44 @@ law and gains every joint ran under and whether each value came from the model o
 the recording notes each change (``presence`` in its provenance) and a replay applies it, and an
 entity a trial brought in or took away appears and disappears in the render as it did in the run.
 
+.. _recording-what-crossed:
+
+What crossed the simulator's boundary
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A recording (format 5) also holds what the simulator gave and took, in roqsim's own types and never
+as a transport's message, so a ROS bag of the run can be written from it afterwards:
+
+* ``outputs/<path>``: each **stored** output, every value at the simulated time the step produced
+  it and at its own rate: a 50 Hz odometry, a 10 Hz scan and a 25 Hz state side by side. ``<path>``
+  is the endpoint's path as ``roqsim endpoints`` shows it (``robot/odom``).
+* ``inputs/<path>``: each input where it applied: a stream's value (a velocity command) at the
+  step it acted in, a command with its outcome or error, a world change asked from outside
+  (``sim/entities/set_state``, ``sim/entities/set_presence``) whichever route asked for it.
+* ``state_ticks``: at every tick of a rebuilt sensor, the state that step started from, in float64;
+  the ``state`` channel stays evenly spaced (``Recording.tick_samples``, merged by time in
+  ``Recording.all_samples``).
+* metadata ``roqsim.endpoints``: every endpoint and how the recording keeps it, with the reason.
+
+Each message is CBOR (``roqsim.payload``): a dataclass is a map of its fields, an array a typed array
+of its own dtype, so a ``float32`` range, ``inf`` and ``NaN`` come back exactly. An output is
+**stored** when its producer declares no cost for it (odometry, joint states, an IMU, a
+``camera_info``); **rebuilt** when it costs a render (images, depth); and, when it costs a ray cast,
+stored while its bytes times its rate stay within 64 KiB per simulated second (a 2D scan, a range
+sensor) and rebuilt above (a 3D lidar's cloud). ``roqsim check --json`` reports each endpoint's
+``record`` before a run. A lazy output is stored whether or not anyone subscribed.
+
+.. code-block:: python
+
+   from roqsim.recording import open_recording
+
+   rec = open_recording("run.mcap")
+   rec.outputs()                       # {"robot/odom": {...channel metadata...}, ...}
+   rec.output("robot/odom")            # [(sim seconds, Odometry), ...]
+   rec.input("robot/cmd_vel")          # [{"t", "value": Twist, "source"}, ...]
+
+roqsim reads format 5 only: a recording of an earlier format is refused by its version, by name.
+
 Without ``--at`` you get the **last** sample, and the command says so on stderr along with the sample's
 time — that is a choice you did not make, so it is not made silently. A video render reports progress the
 same way: one line rewritten in place at a terminal, and a handful of lines when the output is a log.
@@ -1079,9 +1117,10 @@ element of a vector field — an odometry endpoint gives ``odom.position.0`` to 
 wrench ``wrench.force.0`` to ``wrench.torque.2``. Text fields (joint names) have no column, and a
 vector field wider than 32 values is refused; ``--joint`` reads joints from the state instead.
 A re-run sensor is deterministic and gets the noise that moment would have had
-(the recording carries the run's seed and its name), but it is not bit-identical to what the live run published at
-that timestamp — live, the sensor fires between recorded samples, so the value published then was
-computed a moment earlier.
+(the recording carries the run's seed and its name); one that can be rebuilt and does not render (a
+lidar) is captured at every sample. It is the sensor at that sample, not what the live run published:
+live, the sensor fires on its own ticks, between recorded samples. What it published is in the
+recording itself where the output is stored (``Recording.output``, :ref:`recording-what-crossed`).
 A selected sensor whose plugin raises while re-running on a sample is refused, naming it and the
 error, rather than written with the value it held from the sample before; another plugin that raises
 is logged as a warning and does not stop the rest.
@@ -1092,8 +1131,9 @@ Rebuilding a run's sensor streams
 A camera's frames, its depth and a lidar's scans are a function of the recorded state, so a run need
 not produce or keep them: ``roqsim rebuild`` produces them afterwards from ``roqsim sim --record``,
 through each sensor's own code -- its intrinsics, resolution, frame ids, depth encoding and its noise,
-drawn from the run's seed -- as the ROS 2 messages the bridge publishes, on the topics it publishes
-them on:
+drawn from the run's seed -- as the sensor's own payloads (``roqsim.types``). A ROS 2 bag of a whole
+recording, these streams converted to the messages the run's bridge published, is ``roqsim rebuild --format rosbag``
+(below):
 
 .. code-block:: bash
 
@@ -1103,14 +1143,74 @@ them on:
 
 The primary interface is the Python iterator (``python -m pydoc roqsim.rebuild``): it opens the
 recording once, renders only the frames asked for, restores each moment directly from its sample, and
-keeps nothing. ``--output`` is one sink over it, an mcap file (``ros2`` profile, zstd chunks, the
-manifest as ``roqsim.rebuild`` metadata). A moment is served by the nearest recorded sample, never an
-interpolated one, and a ``--rate`` is the recording's rate divided by a whole number -- one above it,
-or one that does not divide it, is refused with the rates it holds. Record at a multiple of the
-sensors' rates (``--capture-fps 30`` for a 10 Hz camera) to rebuild them at their own.
+keeps nothing. ``--output`` is one sink over it, an mcap file holding each stream on an
+``outputs/<path>`` channel as a recording stores an output (CBOR, zstd chunks, the manifest as
+``roqsim.rebuild`` metadata).
+
+**Each sensor at its own ticks.** A recording keeps, at every tick of a rebuilt sensor, the state that
+step started from, in float64 (the ``state_ticks`` channel; ``roqsim sim --no-record-ticks`` or
+``ROQSIM_RECORD_TICKS=0`` leaves it out). A range without ``--rate`` is rebuilt from those: every frame
+the camera had, at its own rate and its own stamps, the run's picture byte for byte on the same
+renderer. Both halves matter: a live frame is drawn from the body poses before the step's
+integration, which the state after the step does not give back, and a float32 state moves them. A
+camera's and a lidar's ticks are counted from the reset on the physics grid, the steps a bridge
+publishes on, whether or not anyone consumed a frame there.
+
+Without the tick samples, or with ``--at`` or ``--rate``, a moment is served by the nearest
+``state`` sample, never an interpolated one, and a ``--rate`` is the recording's rate divided by a
+whole number -- one above it, or one that does not divide it, is refused with the rates it holds; the
+manifest's ``moments`` says which (``ticks`` or ``samples``).
 
 Which world endpoints a rebuild can produce is in ``roqsim check --json``'s ``endpoints``, before any
 run: ``rebuildable``, ``cost`` (``render``, ``raycast`` or ``null``) and ``lazy``.
+
+.. _rosbag-from-a-recording:
+
+A ROS 2 bag of a run, from its recording
+----------------------------------------
+
+What the simulator published in a run comes out of its recording as a ROS 2 bag, exactly, with no
+ROS installed (``roqsim_ros_messages``):
+
+.. code-block:: bash
+
+   roqsim rebuild --state run.mcap --format rosbag --output run_rosbag   # rosbag2 dir: metadata.yaml + mcap
+   roqsim rebuild --state run.mcap --format rosbag --list                # what it would write and refuse
+   roqsim rebuild --state run.mcap --format rosbag --output odom_bag --stream /odom /tf --from 10 --to 20
+   roqsim rebuild --state run.mcap --format rosbag --output bag --no-rebuild   # stored only; no GL
+
+It writes what the run's ROS 2 bridge published, as the recording says the bridge bound it
+(``roqsim.transports``: its namespace, ``frame_prefix``, ``strip_namespace``, each topic): every
+stored output on its topic at the bridge's rate, filled by the converter the bridge publishes with;
+every rebuilt one (a camera's image, depth and compressed image) captured at each tick the camera had,
+so each frame is the run's; ``/tf`` from an odometry that emits it, ``/tf_static`` from the mount
+transforms the bridge sent, and ``/clock`` on the bridge's grid. Each message is stamped as the bridge
+stamped it, and its log time is that stamp -- a bag recorded live logs when the recorder received it.
+
+The JSON record on stdout names each topic, its source (``stored``, ``rebuilt``, ``derived``), its
+message count, and the seconds each source took (``timing.sources_s``). ``--no-rebuild`` leaves the
+rebuilt streams out (``left_out``) and is no refusal. A stream the recording cannot give exactly is
+**refused**, named with the reason, never served from a nearby sample: one the recording did not keep,
+a rebuilt one whose tick states were left out (``--no-record-ticks``), a type ``roqsim_ros_messages``
+has no definition of, a bridge rate the recording's grid does not hold. The rest is written and the
+exit status is ``4``.
+
+A bag is one run. A recording a scenario went on writing over a reset holds several runs, each from
+time zero; the bag is the first, up to the first reset, and the record says so (``source.resets``,
+``source.until_reset``). ``open_recording(path, until_reset=True)`` reads a recording the same way.
+
+.. code-block:: text
+
+   $ roqsim rebuild --state run.mcap --format rosbag --output run_rosbag | jq '.topics[]'
+   {"topic": "/odom", "type": "nav_msgs/msg/Odometry", "source": "stored",
+    "endpoints": ["robot/diff_drive/odom"], "every_steps": 2, "messages": ...}
+   {"topic": "/tf", "type": "tf2_msgs/msg/TFMessage", "source": "derived", ...}
+   {"topic": "/oakd/rgb/preview/image_raw", "type": "sensor_msgs/msg/Image", "source": "rebuilt",
+    "endpoints": ["robot/oakd/oakd_camera/image"], "every_steps": 10, "lazy": true, ...}
+   {"topic": "/clock", "type": "rosgraph_msgs/msg/Clock", "source": "derived", "every_steps": 1, ...}
+
+A rebuilt stream needs the world's packages and a GL renderer; a lazy one (a camera) was published live
+only while something subscribed, while the export writes every frame the camera had.
 
 Rendering a picture
 -------------------

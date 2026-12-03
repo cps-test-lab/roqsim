@@ -41,6 +41,7 @@ from . import env, exit_status, ipc, logging_setup
 from .capture import (
     DEFAULT_FPS,
     RECORD_EXCLUDE_VAR,
+    RECORD_TICKS_VAR,
     RECORD_TRACKS_VAR,
     CaptureError,
     RecordingError,
@@ -48,6 +49,7 @@ from .capture import (
     StateRecorder,
     TakeRecorder,
     parse_fps,
+    record_ticks_from,
     snap_fps,
 )
 from .clock import Pacer
@@ -615,6 +617,7 @@ def run(
     capture_fps=DEFAULT_FPS,
     record_tracks: str | None = None,
     record_exclude: str | None = None,
+    record_ticks: bool | None = None,
     video: str | None = None,
     video_size: str = "960x540",
     seed: int | None = None,
@@ -696,6 +699,9 @@ def run(
         record_tracks = env.get(RECORD_TRACKS_VAR) or None
     if record_exclude is None:
         record_exclude = env.get(RECORD_EXCLUDE_VAR) or None
+    # The extra state samples at each rebuilt sensor's tick: the flag, else the environment, else on.
+    if record_ticks is None:
+        record_ticks = record_ticks_from(env.get(RECORD_TICKS_VAR))
     # The run's name, checked here with the other inputs: a name that cannot be one fails before
     # the world compiles. The flag, else the deployment's, as for the seed.
     runs = RunNames(first=run_name if run_name is not None else (env.get(RUN_ENV) or None))
@@ -792,6 +798,7 @@ def run(
                         camera=False,
                         tracks=record_tracks,
                         exclude=record_exclude,
+                        ticks=record_ticks,
                         logger=engine.logger or log,
                     )
             else:
@@ -807,6 +814,7 @@ def run(
                     camera=True,
                     tracks=record_tracks,
                     exclude=record_exclude,
+                    ticks=record_ticks,
                     logger=engine.logger or log,
                 )
                 if record:
@@ -949,6 +957,7 @@ def _replay(args, parser) -> int:
         "--capture-fps": "capture_fps",
         "--record-tracks": "record_tracks",
         "--record-exclude": "record_exclude",
+        "--no-record-ticks": "no_record_ticks",
         "--steps": "steps",
         "--seconds": "seconds",
         "--pacing": "pacing",
@@ -1230,6 +1239,13 @@ def main(argv: list | None = None) -> int:
         help="remove these bodies and joints from the poses and joints channels, same grammar as "
         f"--record-tracks; an exclude wins over an include (${RECORD_EXCLUDE_VAR} when unset)",
     )
+    parser.add_argument(
+        "--no-record-ticks",
+        action="store_true",
+        help="leave out the extra state samples a recording keeps at every tick of a rebuilt "
+        "sensor (a camera), which a rebuild needs to give each frame at the moment the run drew "
+        f"it (${RECORD_TICKS_VAR}=0 when unset)",
+    )
     add_override_options(parser)
     add_renderer_option(parser)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -1301,6 +1317,7 @@ def main(argv: list | None = None) -> int:
             capture_fps=args.capture_fps,
             record_tracks=args.record_tracks,
             record_exclude=args.record_exclude,
+            record_ticks=False if args.no_record_ticks else None,
             video=args.video,
             video_size=args.video_size,
             seed=args.seed,

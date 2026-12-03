@@ -107,7 +107,8 @@ Reference implementation: ``roqsim/src/roqsim/engine.py``.
 -  ``validate_config(self, config) -> list[str]`` — return error strings (empty = valid).
 -  ``expand(cls, spec, world, base_dir) -> list[PluginSpec]`` *(classmethod, optional)* — extra specs to splice in right after this one at config load; used by spawn plugins to pull in a model's manifest (see §4). What it returns is expanded in turn. A plugin lists the config keys ``expand`` reads in ``expansion_keys``, so a too-late override of one is refused. Default: none.
 -  Hooks as in §2. ``parallel_safe: bool`` marks a read-only ``post_step`` for the future parallel executor. ``transport_only: bool`` marks a plugin that builds no geometry and holds no state (``BridgeBase`` and its subclasses), so a preview engine (``Engine(preview=True)``, which every scene-only consumer — ``roqsim render``, the review window, the exporters — builds) leaves it out and can therefore build a ``*_ros`` world without its middleware installed; ``roqsim sim`` keeps it unless asked for ``--no-communication``, which warns that the run then publishes and receives nothing (see :doc:`plugins` › Transport plugins).
--  ``rebuild_cost: str | None`` marks a sensor whose outputs are a function of the restored state, the seed and the sim time alone, and says what one capture costs (``"render"``, ``"raycast"``). Such a plugin implements ``capture(ctx)`` -- produce the outputs now, past its own rate and subscriber gates -- and :mod:`roqsim.rebuild` drives it on a recording's restored samples, so a run need not produce or keep those streams; ``output_cost(endpoint)`` says it per endpoint (a camera's ``camera_info`` is cheap), and ``roqsim check --json`` reports both per endpoint. A rebuilt frame is the render of the state at its stamp. Live, ``post_step`` runs after ``mj_step``, whose body poses are still those from before the step's integration, so a live frame of a moving body shows it one physics step earlier than its stamp; a rebuilt frame equals the live sensor's capture after ``mj_forward`` at the same state, pixel for pixel, noise included.
+-  ``output_bytes(endpoint) -> int | None`` is one payload's size once configured. A recording stores an output that costs a ray cast while its bytes times its rate stay within :data:`roqsim.endpoint_record.STORE_BUDGET_BYTES_PER_S`, and rebuilds it above; one that does not say is rebuilt. ``@endpoint.out(record="stored" | "rebuilt" | False, record_reason=...)`` overrides the rule for one output. The rule, and what a recording does with each output and input, is :mod:`roqsim.endpoint_record`; the recorder names no plugin: it reads the endpoint registry, these declarations and what the bound transports publish (``BridgeBase.published_every``).
+-  ``rebuild_cost: str | None`` marks a sensor whose outputs are a function of the restored state, the seed and the sim time alone, and says what one capture costs (``"render"``, ``"raycast"``). Such a plugin implements ``capture(ctx)`` -- produce the outputs now, past its own rate and subscriber gates -- and :mod:`roqsim.rebuild` drives it on a recording's restored samples, so a run need not produce or keep those streams; ``output_cost(endpoint)`` says it per endpoint (a camera's ``camera_info`` is cheap), and ``roqsim check --json`` reports both per endpoint. Live, ``post_step`` runs after ``mj_step``, whose body poses are still those from before the step's integration, so a live frame of a moving body shows it one physics step earlier than its stamp. ``capture_due(ctx)`` says whether the step just taken is one of the sensor's ticks (:func:`roqsim.rates.on_tick`: the first step after the reset, then every ``k`` steps at its rate on the physics grid, whoever consumes), and a recording keeps the state each tick's step started from in float64 (``state_ticks``, through the engine's ``ctx.before_physics`` hook, called between the last ``pre_step`` and ``mj_step``). A rebuild restores it, runs ``mj_forward`` and advances ``data.time`` by the step as ``mj_step`` does, so the rebuilt frame is the live one, pixel for pixel, noise included. Rebuilt from a ``state`` sample (after the step, float32) a frame is the render of that state at its stamp, which differs from the live frame of a moving body.
 
 .. _simcontext-contextpy-impl:
 
@@ -121,6 +122,7 @@ Passed to every hook. Key members:
 -  ``blackboard: Blackboard`` — ``set/get/require/__contains__``; typed cross-plugin store.
 -  ``entities: EntityRegistry`` — ``add/remove/get/names/all`` of ``Entity(name, kind, body, bodies, meta, present, listed)`` (``names``/``all`` take ``present_only`` and ``listed_only``); backs ``simulation_interfaces`` discovery. ``body`` is the root body, whose pose is the entity's; ``bodies`` are the other roots it owns, each with its subtree, for an entity that is not one kinematic tree (a walker's limbs are mocap bodies of the world, not children of its pelvis). Everything that resolves an entity to its geometry takes it whole, through ``roqsim.presence.entity_bodies`` / ``entity_geoms`` (and ``roqsim.flex.entity_flexes``): presence, the contact plugins (``contact_monitor``, ``contact_impulse``, ``contact_location``, ``bumper``), ``clearance_monitor`` on both sides, ``model_override``'s ``entity:``, ``segmentation_camera``'s ``entities:``, the interpenetration check, the navigator's caution probe and its ``ignore``, a recording's ``<entity>/**`` tracks, ``GetEntities``' bounds and the framing of ``--focus`` and a preview.
 -  ``render`` — the ``RenderService`` every image comes through (set at setup; see §8).
+-  ``inputs: InputLog`` — every input applied on the physics thread while a recording listens (:mod:`roqsim.inputs`): a decorated stream's value when the drain applies it, a command with its outcome or error, a world change through :mod:`roqsim.entity_control` (and a transport applying the same requests records it the same way, ``entity_control.record_request``). A recording writes each on its ``inputs/<path>`` channel.
 -  ``events: EventLog`` — ``emit(source, event, **fields)`` on the physics thread records what a plugin decided, stamped with ``sim_time`` and ``run`` (``roqsim.events``); a recording carries each one on its ``events`` channel from the moment it starts, and ``Recording.events`` reads them back.
 -  ``conditions: list[dict]`` — how the world loaded where a result should say it (``roqsim.conditions``): a plugin that loads the world weaker than asked, rather than stopping it, calls ``raise_condition(ctx, source=..., code=..., message=..., fix=...)`` in ``build``/``build_late`` (baked lighting whose bake is missing raises ``bake_missing``). The engine writes the list into the compiled model (the text element ``roqsim:conditions``, read back by ``conditions.of_model``), and from there it reaches a recording's provenance (``conditions``), ``roqsim render``'s JSON record, ``roqsim check``'s warnings (``check: condition``) and ``roqsim_conditions.json`` in the run's ``RUN_OUTPUT_DIR`` (else ``OUTPUT_DIR``), which a campaign collects with the run's other artifacts. A log line alone does not survive the run; a condition is what lets a result made from a weaker world be told apart afterwards.
 -  ``post(cmd)`` / ``drain_commands()`` — the thread-safe command queue (§7).
@@ -1272,6 +1274,15 @@ of an endpoint (``bound_name``: a ROS topic after namespaces and renames), so an
 say what the endpoint is called there. A write into a stream is tagged with the bridge's backend, and
 two transports driving one stream within a second of each other are logged once, naming both.
 
+``record()`` is what a run's recording keeps of a bridge (metadata ``roqsim.transports``, written at
+the first sample and at close): its backend, its address, its config as given, and per endpoint path
+what it bound it as and how many steps apart it publishes it (``published_every``). A backend adds
+what decides its names, frames and derived streams; the ROS 2 bridge adds each output's message type,
+the hints its converter read (frame ids, ``frame_prefix``, an image's format), whether it emits TF,
+the node namespace, ``/clock``'s grid, the TF topics, the mount transforms it sent and the merged
+``joint_states`` groups. An export from the recording reads these rather than the defaults, so it
+gives the run's topics.
+
 The rate gate is tested once per physics step, so the publish rates a world can hold are exactly
 ``physics_rate / k`` for integer ``k`` — a request between two of them is served at one of them, as a
 different constant for the whole run rather than as jitter that averages out. The requested rate is
@@ -1297,8 +1308,9 @@ its ``realised_hz`` and the ``every_steps`` behind it. So a rate quoted from the
 checked against the one the run actually published at without measuring arrival times.
 
 **3. A concrete backend (transport-aware, in its own package).** ``roqsim_ros_bridge`` provides
-``Ros2Bridge(BridgeBase)`` and **one table from the neutral types to ROS messages**
-(``roqsim_ros_bridge/typemap.py``, free of ROS imports): each type of :mod:`roqsim.types` and each
+``Ros2Bridge(BridgeBase)``. It shares **one table from the neutral types to ROS messages** with
+an export that needs no ROS (``roqsim_ros_messages/typemap.py``, in the pip package
+``roqsim_ros_messages``, free of ROS imports): each type of :mod:`roqsim.types` and each
 scalar maps to its message (``Twist`` to ``geometry_msgs/Twist``, ``Odometry`` to
 ``nav_msgs/Odometry``, ...) with a converter each way, a ``stamped`` hint choosing between a
 message and its stamped form. ``typemap.resolve`` gives an endpoint's effective hints -- the
@@ -1318,7 +1330,12 @@ converter. One converter per
 *wire format*, not per producer: the same rendered frame is published as ``sensor_msgs/Image`` or as
 ``sensor_msgs/CompressedImage`` purely by which type string an endpoint names, so a camera plugin
 offers a compressed stream without importing a codec (the encoder itself is
-``roqsim/image_codec.py``, and the fields of every sensor message are ``roqsim/ros_messages.py``, both ROS-free so ``roqsim rebuild`` writes the same messages without ROS). Actions follow
+``roqsim_ros_messages/image_codec.py``, the fields of every sensor message are
+``roqsim_ros_messages/ros_messages.py``, and the converters the table and the registry share are
+``roqsim_ros_messages/fills.py``). Each converter fills a message by its attributes and builds a
+nested one with ``roqsim_ros_messages.msg.new`` of the kind it was handed: an ``rclpy`` message in the
+bridge, a ROS-free one, made from the type's ROS 2 Jazzy definition and serialised to CDR by
+``roqsim_ros_messages.msg``, in an export, so an exported message is the one the bridge published. Actions follow
 the same pattern one level up: an ``in`` endpoint whose ros2 hint block carries ``action`` (an action
 type string, e.g. ``control_msgs.action.FollowJointTrajectory``) is served as an ``ActionServer``
 whose goal-execution policy comes from a handler registry (``roqsim_ros_bridge/actions.py``) — so even

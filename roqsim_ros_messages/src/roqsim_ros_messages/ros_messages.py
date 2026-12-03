@@ -1,12 +1,12 @@
 """The ROS 2 sensor messages a camera or a scanner travels as, without ROS: their fields and their bytes.
 
 Two consumers need the same answer to "what does this payload look like as a ROS message": the ROS 2
-bridge, which fills ``rclpy`` messages and publishes them, and :mod:`roqsim.rebuild`, which writes the
+bridge, which fills ``rclpy`` messages and publishes them, and an export (:mod:`roqsim_ros_messages.export`), which writes the
 same messages to an mcap file from a recording, where no ROS need be installed. So the answer lives
 here once, as plain data:
 
 * ``*_fields`` -- a payload's message fields (everything but the header) as a dict, with the
-  encoding checks, the codecs (:mod:`roqsim.image_codec`) and the ``format`` strings
+  encoding checks, the codecs (:mod:`roqsim_ros_messages.image_codec`) and the ``format`` strings
   ``image_transport`` defines. The bridge assigns them onto its message; :func:`encode` serialises
   them.
 * :func:`encode` -- one message as the bytes a ROS 2 publisher puts on the wire: CDR, little-endian,
@@ -26,12 +26,11 @@ namespace, except the frames every robot shares.
 
 from __future__ import annotations
 
-import struct
-
 import numpy as np
 
+from roqsim import types as T
+
 from . import image_codec
-from . import types as T
 
 #: Frames every robot shares: the simulator's world and the map robots are localised in. A robot's
 #: own frames, ``odom`` among them, are per robot and get its namespace.
@@ -91,7 +90,9 @@ def message_type(payload_cls: type | None, hints: dict) -> str | None:
     knows it: the ``type`` hint, else the payload type's default. ``None`` otherwise."""
     named = hints.get("type")
     name = canonical(named) if named else DEFAULT_TYPE.get(payload_cls)
-    return name if name in SCHEMAS else None
+    from . import msg as M
+
+    return name if name is not None and M.known(name) else None
 
 
 # -- fields -------------------------------------------------------------------------------------
@@ -274,208 +275,43 @@ def fields(type_name: str, payload, hints: dict) -> dict:
     raise ValueError(f"no ROS-free encoding for {type_name!r}; this module knows {sorted(SCHEMAS)}")
 
 
-# -- CDR ----------------------------------------------------------------------------------------
-
-
-class _Cdr:
-    """Little-endian plain CDR, as ROS 2's default middleware serialises a message.
-
-    Every primitive is aligned to its own size, counted from the end of the 4-byte encapsulation
-    header; a sequence is a ``uint32`` count then its elements, a string a ``uint32`` length that
-    includes its terminating NUL.
-    """
-
-    HEADER = b"\x00\x01\x00\x00"  # CDR_LE, no options
-
-    def __init__(self) -> None:
-        self.buf = bytearray(self.HEADER)
-
-    def _align(self, size: int) -> None:
-        pad = -(len(self.buf) - 4) % size
-        if pad:
-            self.buf += b"\x00" * pad
-
-    def u8(self, value: int) -> None:
-        self.buf.append(int(value) & 0xFF)
-
-    def u32(self, value: int) -> None:
-        self._align(4)
-        self.buf += struct.pack("<I", int(value))
-
-    def i32(self, value: int) -> None:
-        self._align(4)
-        self.buf += struct.pack("<i", int(value))
-
-    def f32(self, value: float) -> None:
-        self._align(4)
-        self.buf += struct.pack("<f", float(value))
-
-    def string(self, value: str) -> None:
-        raw = value.encode("utf-8")
-        self.u32(len(raw) + 1)
-        self.buf += raw + b"\x00"
-
-    def octets(self, data: bytes) -> None:
-        self.u32(len(data))
-        self.buf += data
-
-    def f32_seq(self, values: np.ndarray) -> None:
-        self.u32(len(values))
-        if len(values):
-            self._align(4)
-            self.buf += np.ascontiguousarray(values, dtype="<f4").tobytes()
-
-    def f64_array(self, values, *, sequence: bool) -> None:
-        if sequence:
-            self.u32(len(values))
-        if len(values):
-            self._align(8)
-            self.buf += np.asarray(values, dtype="<f8").tobytes()
-
-    def header(self, t: float, frame_id: str) -> None:
-        sec, nanosec = stamp(t)
-        self.i32(sec)
-        self.u32(nanosec)
-        self.string(frame_id)
-
-
-def _write_image(w: _Cdr, f: dict) -> None:
-    w.u32(f["height"])
-    w.u32(f["width"])
-    w.string(f["encoding"])
-    w.u8(f["is_bigendian"])
-    w.u32(f["step"])
-    w.octets(f["data"])
-
-
-def _write_compressed_image(w: _Cdr, f: dict) -> None:
-    w.string(f["format"])
-    w.octets(f["data"])
-
-
-def _write_camera_info(w: _Cdr, f: dict) -> None:
-    w.u32(f["height"])
-    w.u32(f["width"])
-    w.string(f["distortion_model"])
-    w.f64_array(f["d"], sequence=True)
-    w.f64_array(f["k"], sequence=False)
-    w.f64_array(f["r"], sequence=False)
-    w.f64_array(f["p"], sequence=False)
-    for _ in range(2):  # binning_x, binning_y
-        w.u32(0)
-    for _ in range(4):  # roi: x_offset, y_offset, height, width
-        w.u32(0)
-    w.u8(0)  # roi.do_rectify
-
-
-def _write_pointcloud(w: _Cdr, f: dict) -> None:
-    w.u32(f["height"])
-    w.u32(f["width"])
-    w.u32(len(f["fields"]))
-    for name, offset, datatype, count in f["fields"]:
-        w.string(name)
-        w.u32(offset)
-        w.u8(datatype)
-        w.u32(count)
-    w.u8(f["is_bigendian"])
-    w.u32(f["point_step"])
-    w.u32(f["row_step"])
-    w.octets(f["data"])
-    w.u8(f["is_dense"])
-
-
-def _write_scan(w: _Cdr, f: dict) -> None:
-    for key in (
-        "angle_min",
-        "angle_max",
-        "angle_increment",
-        "time_increment",
-        "scan_time",
-        "range_min",
-        "range_max",
-    ):
-        w.f32(f[key])
-    w.f32_seq(f["ranges"])
-    w.f32_seq(f["intensities"])
-
-
-_WRITERS = {
-    IMAGE: _write_image,
-    COMPRESSED_IMAGE: _write_compressed_image,
-    CAMERA_INFO: _write_camera_info,
-    POINT_CLOUD2: _write_pointcloud,
-    LASER_SCAN: _write_scan,
-}
-
-
+# -- bytes ----------------------------------------------------------------------------------------
 def encode(type_name: str, payload, t: float, hints: dict) -> bytes:
-    """*payload* as the CDR bytes of a *type_name* message stamped *t* (sim seconds).
+    """*payload* as the CDR bytes of a *type_name* message stamped *t* (sim seconds): filled by the
+    converter the bridge publishes it with (:mod:`roqsim_ros_messages.typemap`), serialised by
+    :mod:`roqsim_ros_messages.msg`.
 
     *hints* are the endpoint's: ``frame_id`` (default :data:`DEFAULT_FRAME`), ``frame_prefix`` (the
     namespace the frame takes), and the codec keys :func:`compressed_image_fields` reads.
     """
-    if type_name not in _WRITERS:
-        raise ValueError(
-            f"no ROS-free encoding for {type_name!r}; this module knows {sorted(_WRITERS)}"
-        )
-    values = fields(type_name, payload, hints)
-    w = _Cdr()
-    w.header(t, frame(hints, "frame_id", DEFAULT_FRAME[type_name]))
-    _WRITERS[type_name](w, values)
-    return bytes(w.buf)
+    from . import fills, typemap
+    from . import msg as M
+
+    name = canonical(type_name)
+    message = M.new(name)
+    when = M.time(*stamp(t))
+    if isinstance(payload, np.ndarray) and name in (IMAGE, COMPRESSED_IMAGE):
+        # A bare frame, its encoding in the hints: what the bridge's registry fills for a
+        # hand-built camera endpoint.
+        fill = fills.fill_image if name == IMAGE else fills.fill_compressed_image
+        fill(message, payload, when, hints)
+        return M.serialize(message, name)
+    rostype = typemap.lookup(type(payload))
+    wire = rostype.wire(name.replace("/", ".")) if rostype is not None else None
+    if wire is None:
+        raise ValueError(f"no converter from {type(payload).__name__} to {name!r}")
+    wire.fill(message, payload, when, hints)
+    return M.serialize(message, name)
 
 
-# -- ros2msg definitions --------------------------------------------------------------------------
+def _schemas() -> dict[str, str]:
+    from . import msg as M
 
-_SEPARATOR = "=" * 80
-
-_DEFINITIONS = {
-    "builtin_interfaces/Time": "int32 sec\nuint32 nanosec\n",
-    "std_msgs/Header": "builtin_interfaces/Time stamp\nstring frame_id\n",
-    "sensor_msgs/RegionOfInterest": (
-        "uint32 x_offset\nuint32 y_offset\nuint32 height\nuint32 width\nbool do_rectify\n"
-    ),
-    "sensor_msgs/PointField": (
-        "uint8 INT8=1\nuint8 UINT8=2\nuint8 INT16=3\nuint8 UINT16=4\nuint8 INT32=5\n"
-        "uint8 UINT32=6\nuint8 FLOAT32=7\nuint8 FLOAT64=8\n"
-        "string name\nuint32 offset\nuint8 datatype\nuint32 count\n"
-    ),
-    IMAGE: (
-        "std_msgs/Header header\nuint32 height\nuint32 width\nstring encoding\n"
-        "uint8 is_bigendian\nuint32 step\nuint8[] data\n"
-    ),
-    COMPRESSED_IMAGE: "std_msgs/Header header\nstring format\nuint8[] data\n",
-    CAMERA_INFO: (
-        "std_msgs/Header header\nuint32 height\nuint32 width\nstring distortion_model\n"
-        "float64[] d\nfloat64[9] k\nfloat64[9] r\nfloat64[12] p\nuint32 binning_x\n"
-        "uint32 binning_y\nsensor_msgs/RegionOfInterest roi\n"
-    ),
-    POINT_CLOUD2: (
-        "std_msgs/Header header\nuint32 height\nuint32 width\nsensor_msgs/PointField[] fields\n"
-        "bool is_bigendian\nuint32 point_step\nuint32 row_step\nuint8[] data\nbool is_dense\n"
-    ),
-    LASER_SCAN: (
-        "std_msgs/Header header\nfloat32 angle_min\nfloat32 angle_max\nfloat32 angle_increment\n"
-        "float32 time_increment\nfloat32 scan_time\nfloat32 range_min\nfloat32 range_max\n"
-        "float32[] ranges\nfloat32[] intensities\n"
-    ),
-}
-
-_DEPENDENCIES = {
-    IMAGE: ("std_msgs/Header", "builtin_interfaces/Time"),
-    COMPRESSED_IMAGE: ("std_msgs/Header", "builtin_interfaces/Time"),
-    CAMERA_INFO: ("std_msgs/Header", "builtin_interfaces/Time", "sensor_msgs/RegionOfInterest"),
-    POINT_CLOUD2: ("std_msgs/Header", "builtin_interfaces/Time", "sensor_msgs/PointField"),
-    LASER_SCAN: ("std_msgs/Header", "builtin_interfaces/Time"),
-}
+    return {
+        name: M.schema(name)
+        for name in (IMAGE, COMPRESSED_IMAGE, CAMERA_INFO, POINT_CLOUD2, LASER_SCAN)
+    }
 
 
-def _schema(type_name: str) -> str:
-    parts = [_DEFINITIONS[type_name]]
-    for dep in _DEPENDENCIES[type_name]:
-        parts.append(f"{_SEPARATOR}\nMSG: {dep}\n{_DEFINITIONS[dep]}")
-    return "".join(parts)
-
-
-#: Message type -> its ``ros2msg`` definition, dependencies appended as mcap's ``ros2`` profile wants.
-SCHEMAS = {name: _schema(name) for name in _DEPENDENCIES}
+#: Each sensor message's ``ros2msg`` definition, dependencies included.
+SCHEMAS = _schemas()

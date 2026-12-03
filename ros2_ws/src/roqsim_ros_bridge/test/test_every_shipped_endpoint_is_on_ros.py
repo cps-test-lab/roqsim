@@ -1,7 +1,7 @@
 """Every endpoint a shipped ROS world registers is carried on ROS, or kept off it by its producer.
 
 An endpoint whose payload type has no row in the type table and names no message is not refused by
-the bridge: it is logged at info level and left off ROS (:func:`roqsim_ros_bridge.typemap.resolve`),
+the bridge: it is logged at info level and left off ROS (:func:`roqsim_ros_messages.typemap.resolve`),
 which is right for a producer that never asked for ROS and silent for one whose type simply has no
 mapping yet. Most hints are computed when the plugin configures, so only a built world can say
 which one an endpoint is. This builds every world the workspace ships and binds each endpoint as the
@@ -23,10 +23,10 @@ pytest.importorskip("rclpy")
 from roqsim import types as T  # noqa: E402
 from roqsim.config import drop_transport_plugins, load_config  # noqa: E402
 from roqsim.engine import Engine  # noqa: E402
-from roqsim_ros_bridge import typemap  # noqa: E402
 from roqsim_ros_bridge.actions import get_action_handler  # noqa: E402
 from roqsim_ros_bridge.registry import resolve_type  # noqa: E402
 from roqsim_ros_bridge.services import get_service_handler  # noqa: E402
+from roqsim_ros_messages import typemap  # noqa: E402
 
 WORKSPACE = pathlib.Path(__file__).resolve().parents[2]
 WORLDS = sorted(WORKSPACE.glob("*/worlds/*.yaml"))

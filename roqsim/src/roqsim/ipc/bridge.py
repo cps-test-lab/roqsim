@@ -258,6 +258,11 @@ class IpcBridge(BridgeBase):
         # Not recorded: nothing here is published unless someone subscribes during the run.
         return
 
+    def published_every(self, ep: Endpoint) -> int | None:
+        """``None``: an endpoint goes out here only while a client subscribes, so this transport
+        sets no grid a recording keeps an output on (:mod:`roqsim.endpoint_record`)."""
+        return None
+
     # -- per step (physics thread) ------------------------------------------------------------------
     def post_step(self, ctx: SimContext) -> None:
         active = self._active

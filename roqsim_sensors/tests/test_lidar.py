@@ -525,9 +525,39 @@ def test_a_rate_the_timestep_divides_casts_on_every_period():
         plugin._last_cast = ctx.sim_time
         return False
 
-    plugin._endpoint = SimpleNamespace(has_subscribers=gate_passed)
+    plugin._endpoint = SimpleNamespace(wanted=gate_passed)
     for _ in range(5000):  # 10 s
         ctx.sim_time += ctx.dt
         plugin.post_step(ctx)
     gaps = {b - a for a, b in zip(passed, passed[1:], strict=False)}
     assert gaps == {50}, f"cast spacing in steps: {sorted(gaps)}"
+
+
+def test_a_rate_the_timestep_does_not_divide_casts_on_the_steps_a_bridge_publishes_on():
+    """5.5 Hz on a 10 ms step: a bridge snaps the rate onto the grid and publishes every 18 steps,
+    counted from the first (``roqsim.rates.snap_rate``). The scan must be cast on exactly those
+    steps; a gate on the time since the last cast casts every 19, so one scan in nineteen goes out
+    twice under two stamps.
+
+    Observed at the lazy check, which is the first thing past the rate gate.
+    """
+    from types import SimpleNamespace
+
+    from roqsim.rates import snap_rate
+
+    plugin = LidarPlugin({"rate_hz": 5.5, "lazy": True})
+    ctx = SimpleNamespace(sim_time=0.0, dt=0.01)
+    passed = []
+
+    def gate_passed():
+        passed.append(round(ctx.sim_time / ctx.dt))
+        plugin._last_cast = ctx.sim_time
+        return False
+
+    plugin._endpoint = SimpleNamespace(wanted=gate_passed)
+    for _ in range(1000):  # 10 s
+        ctx.sim_time += ctx.dt
+        plugin.post_step(ctx)
+    every = snap_rate(5.5, ctx.dt).every
+    assert every == 18
+    assert passed == list(range(1, 1001, every)), f"cast steps: {passed[:4]} ..."

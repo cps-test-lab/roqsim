@@ -67,7 +67,7 @@ def _world(tmp_path, *, moving=True, **camera):
     return path
 
 
-def _record(world, path, *, steps=300, seed=7, live=None):
+def _record(world, path, *, steps=300, seed=7, live=None, ticks=True):
     """Run *world* with a recorder; with *live*, store each sample's camera and lidar capture.
 
     The live capture follows an ``mj_forward``: inside ``post_step`` MuJoCo's body poses are still
@@ -78,7 +78,7 @@ def _record(world, path, *, steps=300, seed=7, live=None):
     engine.setup()
     engine.reset()
     rec = StateRecorder(
-        engine.ctx, path, snap_fps(25, 0.002), world=str(world), config=engine.config
+        engine.ctx, path, snap_fps(25, 0.002), world=str(world), config=engine.config, ticks=ticks
     )
     plugins = {p.address: p for p in engine.plugins}
     eps = {(e.producer, e.name): e for e in engine.ctx.interface.all()}
@@ -160,31 +160,17 @@ def test_a_moment_is_restored_directly_and_matches_the_range(recorded):
         np.testing.assert_array_equal(one.payload.data, live[round(one.sim_time, 9)]["image"])
 
 
-def test_the_default_streams_and_their_names_are_the_bridges(recorded):
+def test_every_stream_of_a_rebuildable_sensor_is_listed_with_its_payload(recorded):
     path, _ = recorded
     with open_streams(path) as streams:
         listed = {s.path: s for s in streams.streams}
         default = [s.path for s in streams.select()]
-    assert listed["oakd/image"].topic == "/rgbd_camera/image_raw"
-    assert listed["oakd/image"].frame_id == "oakd_rgb_camera_optical_frame"
-    assert listed["oakd/depth"].type == "sensor_msgs/msg/Image"
-    assert listed["front/scan"].type == "sensor_msgs/msg/LaserScan"
+    assert listed["oakd/image"].payload == "roqsim.types.Image"
+    assert listed["oakd/camera_info"].payload == "roqsim.types.CameraInfo"
+    assert listed["front/scan"].payload == "roqsim.types.LaserScan"
     assert listed["oakd/camera_info"].cost is None and listed["oakd/image"].cost == "render"
-    # JPEG colour is lossy, so the raw stream is the default and its compressed twin is not.
-    assert "oakd/image" in default and "oakd/image_compressed" not in default
-    assert {"oakd/camera_info", "oakd/depth", "oakd/depth_camera_info", "front/scan"} <= set(
-        default
-    )
-
-
-def test_a_lossless_compressed_depth_replaces_its_raw_twin(tmp_path):
-    world = _world(tmp_path, depth_encoding="16UC1", clip_far=10.0)
-    path = _record(world, tmp_path / "run.mcap", steps=60)
-    with open_streams(path) as streams:
-        default = {s.path: s for s in streams.select()}
-        assert "oakd/depth_compressed" in default and "oakd/depth" not in default
-        frame = next(iter(streams.frames([default["oakd/depth_compressed"]], at=[0.05])))
-        assert b"16UC1; compressedDepth png" in frame.message
+    # A frame is the sensor's payload: the compressed and the raw image are one array, both kept.
+    assert {"oakd/image", "oakd/image_compressed", "oakd/depth", "front/scan"} <= set(default)
 
 
 def test_refusals(recorded, tmp_path):
@@ -215,43 +201,92 @@ def test_a_recording_without_a_seed_is_refused(tmp_path):
         rebuild.Streams(rec)
 
 
-def test_the_default_rate_is_the_sensors_own_on_the_recordings_grid(tmp_path):
+def test_the_default_rate_is_the_sensors_own_at_its_ticks(tmp_path):
     path = _record(_world(tmp_path, rate_hz=10), tmp_path / "run.mcap", steps=200)
     with open_streams(path) as streams:
         manifest = streams.manifest(streams.select(["oakd/image"]))
     (entry,) = manifest["streams"]
+    assert entry["rate_hz"] == 10 and entry["rebuilt_rate_hz"] == pytest.approx(10)
+    assert entry["moments"] == "ticks" and entry["frames"] == 4  # steps 1, 51, 101, 151
+
+
+def test_without_the_ticks_the_rate_is_the_highest_the_grid_holds(tmp_path):
+    path = _record(_world(tmp_path, rate_hz=10), tmp_path / "run.mcap", steps=200, ticks=False)
+    with open_streams(path) as streams:
+        manifest = streams.manifest(streams.select(["oakd/image"]))
+    (entry,) = manifest["streams"]
+    assert entry["moments"] == "samples"
     assert entry["rate_hz"] == 10 and entry["rebuilt_rate_hz"] == pytest.approx(25 / 3)
 
 
-def test_the_mcap_sink_is_indexed_and_carries_its_manifest(recorded, tmp_path):
+def test_on_a_moving_scene_every_frame_is_the_one_the_camera_drew_byte_for_byte(tmp_path):
+    """The camera draws from the poses before the step's integration, at the step's stamp; the
+    tick samples keep exactly that state in float64, so the rebuild is the run's frame, colour and
+    depth, every one of them."""
+    world = _world(tmp_path, rate_hz=10)
+    engine = Engine(load_config(str(world)))
+    engine.ctx.seed = 5
+    engine.setup()
+    engine.reset()
+    rec = StateRecorder(
+        engine.ctx, tmp_path / "r.mcap", snap_fps(25, 0.002), world=str(world), config=engine.config
+    )
+    eps = {e.name: e for e in engine.ctx.interface.all() if e.producer == "oakd"}
+    for ep in (eps["image"], eps["depth"]):
+        ep.claim()  # a consumer from the start, as a bag recording every topic is
+    box = mujoco.mj_name2id(engine.ctx.model, mujoco.mjtObj.mjOBJ_BODY, "box")
+    published = {}
+    for k in range(400):
+        engine.ctx.data.xfrc_applied[box, 0] = 40.0  # push the box through the view
+        engine.step()
+        rec.sample(engine.ctx)
+        frame = eps["image"].read()
+        if frame is not None and round(frame.stamp, 9) not in published:
+            published[round(frame.stamp, 9)] = (
+                frame.data.copy(),
+                eps["depth"].read().data.copy(),
+            )
+    rec.close()
+    engine.shutdown()
+    with open_streams(tmp_path / "r.mcap") as streams:
+        frames = list(streams.frames(streams.select(["oakd/image", "oakd/depth"])))
+    stamps = sorted({round(f.sim_time, 9) for f in frames})
+    assert stamps == sorted(published) and len(stamps) == 8
+    for f in frames:
+        colour, depth = published[round(f.sim_time, 9)]
+        live = colour if f.stream.name == "image" else depth
+        assert f.payload.data.tobytes() == live.tobytes(), f"{f.stream.path} at {f.sim_time}"
+
+
+def test_the_mcap_sink_holds_the_payloads_as_a_recording_stores_an_output(recorded, tmp_path):
     from mcap.reader import make_reader
+
+    from roqsim import payload as P
 
     path, live = recorded
     out = tmp_path / "sensors.mcap"
     with open_streams(path) as streams:
-        chosen = streams.select()
+        chosen = streams.select(["oakd/image", "front/scan"])
         manifest = streams.manifest(chosen, rate=25)
         counts = write_mcap(streams.frames(chosen, rate=25), out, manifest)
-    assert manifest["frames"] == sum(counts.values()) == 5 * len(live)
+    assert manifest["frames"] == sum(counts.values()) == 2 * len(live)
     assert manifest["source"]["seed"] == 7 and len(manifest["source"]["sha256"]) == 64
+    assert manifest["message_encoding"] == "cbor"
     with open(out, "rb") as fh:
         reader = make_reader(fh)
         summary = reader.get_summary()
         assert summary.statistics.message_count == manifest["frames"]
         assert summary.chunk_indexes and all(c.compression == "zstd" for c in summary.chunk_indexes)
         topics = {c.topic: summary.schemas[c.schema_id].name for c in summary.channels.values()}
-        assert topics["/rgbd_camera/image_raw"] == "sensor_msgs/msg/Image"
-        assert topics["/scan"] == "sensor_msgs/msg/LaserScan"
+        assert topics["outputs/oakd/image"] == "roqsim.types.Image"
+        assert topics["outputs/front/scan"] == "roqsim.types.LaserScan"
         (meta,) = [m for m in reader.iter_metadata() if m.name == META_REBUILD]
         assert json.loads(meta.metadata["json"])["frames"] == manifest["frames"]
-        t0 = min(live)
-        messages = list(
-            reader.iter_messages(topics=["/rgbd_camera/image_raw"], start_time=int(t0 * 1e9))
-        )
+        messages = list(reader.iter_messages(topics=["outputs/oakd/image"]))
     assert len(messages) == len(live)
-    # The image's pixels, after the CDR header, are the sensor's.
-    first = messages[0][2].data
-    assert first.endswith(live[min(live)]["image"].tobytes())
+    t = messages[0][2].log_time / 1e9
+    image = P.decode_as(messages[0][2].data, Image)
+    assert image.data.tobytes() == live[round(t, 9)]["image"].tobytes()
 
 
 def test_the_command_lists_and_writes(recorded, tmp_path, capsys):
@@ -259,7 +294,6 @@ def test_the_command_lists_and_writes(recorded, tmp_path, capsys):
     assert main(["--state", str(path), "--list"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert "oakd/image_compressed" in {s["path"] for s in listed["streams"]}
-    assert "oakd/image_compressed" not in listed["default"]
     out = tmp_path / "o.mcap"
     assert main(["--state", str(path), "--sensor", "front", "--output", str(out)]) == 0
     record = json.loads(capsys.readouterr().out)
@@ -278,9 +312,17 @@ def test_check_says_which_endpoints_a_rebuild_produces(tmp_path):
     assert (scan["cost"], scan["rebuildable"]) == ("raycast", True)
 
 
-def test_a_rebuilt_image_message_holds_the_payload(recorded):
-    path, live = recorded
-    with open_streams(path) as streams:
-        (frame,) = streams.frames(streams.select(["oakd/image"]), at=[min(live)])
-        assert isinstance(frame.payload, Image)
-        assert frame.message.endswith(frame.payload.data.tobytes())
+def test_check_says_how_a_recording_keeps_each_output(tmp_path):
+    """The rule (roqsim.endpoint_record): a render is rebuilt, a cheap output stored, a ray cast
+    stored within the budget and rebuilt above it."""
+    world = _world(tmp_path)
+    doc = yaml.safe_load(world.read_text())
+    doc["components"].append({"livox_mid360": {"site": "scan"}, "name": "mid"})
+    world.write_text(yaml.safe_dump(doc))
+    rows = {e["path"]: e for e in check_world(str(world))["world"]["endpoints"]}
+    assert rows["oakd/image"]["record"] == "rebuilt"
+    assert rows["oakd/depth"]["record"] == "rebuilt"
+    assert rows["oakd/camera_info"]["record"] == "stored"
+    assert rows["front/scan"]["record"] == "stored"  # 64 rays at 10 Hz: 2.5 KiB/s
+    assert rows["mid/cloud"]["record"] == "rebuilt"  # tens of thousands of points
+    assert "KiB/s" in rows["mid/cloud"]["record_reason"]

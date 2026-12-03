@@ -3,17 +3,18 @@
 
 """How ROS carries this package's own payloads: a GNSS fix, 3D object detections and 2D boxes.
 
-Loaded by the ROS 2 bridge through the ``roqsim.ros2_types`` entry point (see
-``roqsim_ros_bridge.typemap``), so it is imported only where the bridge is; nothing else in this
-package imports ROS or the bridge. Free of ROS imports itself, as the bridge's table is: the
-converters are loaded when a message is filled. Each type is published, never taken.
+Loaded by the type table (``roqsim_ros_messages.typemap``) through the ``roqsim.ros2_types`` entry
+point; nothing else in this package imports it. Free of ROS imports itself: the converters, which
+are the ROS 2 bridge's and build ``rclpy`` messages, are loaded when a message is filled, so these
+types are published by the bridge and refused by an export without ROS. Each is published, never
+taken.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict
 
-from roqsim_ros_bridge.typemap import RosType, Wire
+from roqsim_ros_messages.typemap import RosType, Wire
 
 from .plugins.gnss import GnssFix
 from .plugins.object_detector import ObjectDetections

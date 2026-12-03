@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roqsim_ros_messages"
+version = "0.1.0"
+description = "roqsim's ROS 2 messages without ROS: the converters the ROS 2 bridge publishes with, CDR, and a ROS 2 bag written from a recording (roqsim rebuild --format rosbag)."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+dependencies = [
+    "roqsim",
+    "numpy>=1.24",
+    # CompressedImage colour and depth PNG (image_codec).
+    "pillow>=9.0",
+    # The bag an export writes is one mcap file, zstd-compressed.
+    "mcap>=1.2",
+    "zstandard>=0.21",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# The export's tests run the sensors of roqsim_sensors and read the bag back with an independent
+# reader, rosbags (where it is missing, those tests skip).
+test = ["pytest>=7.0", "roqsim_sensors", "rosbags>=0.10"]
+
+# How ROS 2 carries an endpoint, for `roqsim plugins describe`: answered here, without ROS.
+[project.entry-points."roqsim.transports"]
+ros2 = "roqsim_ros_messages.typemap:describe"
+
+# `roqsim rebuild --format rosbag`.
+[project.entry-points."roqsim.rebuild_formats"]
+rosbag = "roqsim_ros_messages.export:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

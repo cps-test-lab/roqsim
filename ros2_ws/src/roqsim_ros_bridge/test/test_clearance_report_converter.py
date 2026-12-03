@@ -15,8 +15,8 @@ import pytest
 pytest.importorskip("roqsim")  # selects the GL backend before mujoco is imported
 pytest.importorskip("rclpy")
 
-from roqsim_ros_bridge import typemap  # noqa: E402
 from roqsim_ros_bridge.registry import get_converter, to_time_msg  # noqa: E402
+from roqsim_ros_messages import typemap  # noqa: E402
 
 _FIELDS = ["current", "minimum", "at_time", "geom", "saturated"]
 

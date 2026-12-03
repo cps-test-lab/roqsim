@@ -1,4 +1,4 @@
-"""roqsim.ros_messages encodes what the bridge publishes: each message, decoded by rclpy, equals the
+"""roqsim_ros_messages.ros_messages encodes what the bridge publishes: each message, decoded by rclpy, equals the
 one the bridge's converter fills from the same payload.
 
 Compared as messages rather than bytes, since rclpy leaves a message's alignment padding
@@ -13,9 +13,9 @@ import pytest
 from rclpy.serialization import deserialize_message, serialize_message
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image, LaserScan, PointCloud2
 
-from roqsim import ros_messages as rm
 from roqsim import types as T
 from roqsim_ros_bridge import registry as reg
+from roqsim_ros_messages import ros_messages as rm
 
 HINTS = {"frame_id": "cam", "frame_prefix": "r1"}
 T_SIM = 12.345678901
