@@ -30,7 +30,7 @@ up", "what did the run look like at t=12.5"; review_scene_by_human is for when a
 Use sketch_floorplan_by_human to open a 2D top-view window where a human draws the WALLS of a
 floorplan (freehand strokes are straightened into lines immediately) and returns a finished,
 structured sketch in metres: rooms (closed loops, nameable, each with an optional description) + lines
-(independent wall segments with stable ids) + door openings + markers (prop points the human drops in
+(independent wall segments with stable ids) + door and window openings + markers (prop points the human drops in
 Mark mode, named by their comment, with a heading only when one was dragged) + a floorplan-level
 description of what the space is for. Props can also come later from comment dots in the 3D review.
 The returned sketch feeds the deterministic world generator (`roqsim scenes floorplan-to-world`)

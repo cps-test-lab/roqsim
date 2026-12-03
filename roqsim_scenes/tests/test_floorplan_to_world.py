@@ -206,10 +206,10 @@ def test_world_doc_refuses_a_map_id_that_names_no_marker():
         fw.world_doc("r", "r/r.xml", (0.0, 0.0, 4.0, 4.0), markers, {"1": "d", "2": "e"})
 
 
-def test_door_placements_defaults_to_a_passive_wooden_door():
+def test_opening_placements_defaults_to_a_passive_wooden_door():
     lines = [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 4.0, "y1_m": 0.0}]
     doors = [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9}]
-    (entry,) = fw.door_placements(lines, doors, {}, ceiling_h=2.5, opening_h=2.0)
+    (entry,) = fw.opening_placements(lines, doors, {}, ceiling_h=2.5, opening_h=2.0)
     d = entry["door"]
     assert entry["name"] == "door_1"  # a sibling of the ref, not one of the door's config keys
     assert "name" not in d
@@ -220,7 +220,7 @@ def test_door_placements_defaults_to_a_passive_wooden_door():
     assert d["controllable"] is False  # automatic is opt-in
 
 
-def test_door_placements_applies_map_overrides():
+def test_opening_placements_applies_map_overrides():
     lines = [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 4.0, "y1_m": 0.0}]
     doors = [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9}]
     dmap = {
@@ -234,7 +234,7 @@ def test_door_placements_applies_map_overrides():
             "speed": 0.6,
         }
     }
-    (d,) = [e["door"] for e in fw.door_placements(lines, doors, dmap, 2.5, 2.0)]
+    (d,) = [e["door"] for e in fw.opening_placements(lines, doors, dmap, 2.5, 2.0)]
     assert d["model"] == "door_glass" and d["hinge_side"] == "right"
     assert d["swing"] == -1 and d["home"] == {"openness": 0.3} and "open" not in d
     assert d["controllable"] is True and d["namespace"] == "foyer"
@@ -252,18 +252,18 @@ def test_door_placements_applies_map_overrides():
         ),
     ],
 )
-def test_door_placements_refuses_a_map_entry_nothing_reads(dmap, expect):
+def test_opening_placements_refuses_a_map_entry_nothing_reads(dmap, expect):
     """A misspelt key or a wrong door id would leave the default leaf hanging without a word."""
     lines = [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 4.0, "y1_m": 0.0}]
     doors = [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9}]
     with pytest.raises(KeyError, match=re.escape(expect)):
-        fw.door_placements(lines, doors, dmap, 2.5, 2.0)
+        fw.opening_placements(lines, doors, dmap, 2.5, 2.0)
 
 
-def test_door_placements_skips_full_height_openings():
+def test_opening_placements_skips_full_height_openings():
     lines = [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 4.0, "y1_m": 0.0}]
     doors = [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 3.2, "height_m": 3.5}]
-    assert fw.door_placements(lines, doors, {}, ceiling_h=3.5, opening_h=2.0) == []
+    assert fw.opening_placements(lines, doors, {}, ceiling_h=3.5, opening_h=2.0) == []
 
 
 def test_world_doc_emits_doors_before_markers():
@@ -531,3 +531,161 @@ def test_main_refuses_a_map_that_does_not_fit_the_floorplan(tmp_path, capsys, fl
     assert len(err) == 1, err
     assert expect in err[0]
     assert not (tmp_path / "scene").exists(), "nothing is written for an input that was refused"
+
+
+# --- windows: an opening with a sill and a head of its own ------------------------------------------
+
+WINDOW = {"id": 2, "line_id": 1, "t": 0.5, "width_m": 1.2, "sill_m": 0.9, "height_m": 2.1}
+
+
+def _window(**over):
+    return {**WINDOW, "kind": "window", **over}
+
+
+def test_wall_pieces_leave_the_wall_below_a_sill_and_above_a_head():
+    lines = [_line(1, (0, 0), (4, 0))]
+    pieces = fw.wall_pieces(lines, [_window()], ceiling_h=2.5, opening_h=2.0, thickness=0.1)
+    expected = [
+        [0.0, 0.0, 1.4, 0.0, 0.0, 2.5],  # solid wall beside the window
+        [2.6, 0.0, 4.0, 0.0, 0.0, 2.5],
+        [1.4, 0.0, 2.6, 0.0, 0.0, 0.9],  # below the sill
+        [1.4, 0.0, 2.6, 0.0, 2.1, 2.5],  # the lintel above the head
+    ]
+    assert len(pieces) == len(expected)
+    for got, want in zip(sorted(_flat(p) for p in pieces), sorted(expected), strict=True):
+        assert got == pytest.approx(want)
+
+
+def test_wall_pieces_cut_a_window_in_a_wall_at_any_angle():
+    # A 5 m wall at 3-4-5: the window's two pieces run along it, over the opening's span only.
+    lines = [_line(1, (0, 0), (3, 4))]
+    pieces = fw.wall_pieces(lines, [_window()], ceiling_h=2.5, opening_h=2.0, thickness=0.1)
+    under, over = (p for p in pieces if (p[2], p[3]) in ((0.0, 0.9), (2.1, 2.5)))
+    for (x0, y0), (x1, y1), _, _ in (under, over):
+        assert (x0, y0) == pytest.approx((1.9 * 0.6, 1.9 * 0.8))
+        assert (x1, y1) == pytest.approx((3.1 * 0.6, 3.1 * 0.8))
+
+
+def test_wall_pieces_a_head_at_the_wall_top_has_no_lintel():
+    lines = [_line(1, (0, 0), (4, 0))]
+    pieces = fw.wall_pieces(
+        lines, [_window(height_m=2.5)], ceiling_h=2.5, opening_h=2.0, thickness=0.1
+    )
+    assert [(p[2], p[3]) for p in pieces if p[0][0] == 1.4] == [(0.0, 0.9)]
+
+
+def test_a_door_without_a_sill_is_cut_as_before():
+    lines = [_line(1, (0, 0), (4, 0))]
+    door = {"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9}
+    stated = {**door, "sill_m": 0.0, "kind": "door"}
+    assert fw.wall_pieces(lines, [door], 2.5, 2.0, thickness=0.1) == fw.wall_pieces(
+        lines, [stated], 2.5, 2.0, thickness=0.1
+    )
+
+
+def test_opening_placements_fill_a_window_opening_with_a_window():
+    lines = [_line(1, (0, 0), (0, 4))]  # along +y: the window turns with its wall
+    dmap = {"2": {"frame": 0.04, "glass_color": [0.5, 0.6, 0.7, 0.3], "name": "east"}}
+    (entry,) = fw.opening_placements(lines, [_window()], dmap, 2.5, 2.0, wall_thickness=0.15)
+    assert entry["name"] == "east"
+    w = entry["window"]
+    assert w["prefix"] == "window_2_"
+    assert w["pose"]["position"] == {"x": 0.0, "y": 2.0}
+    assert w["pose"]["orientation"]["yaw"] == round(math.pi / 2, 5)
+    assert (w["width"], w["sill"], w["height"], w["depth"]) == (1.2, 0.9, 1.2, 0.15)
+    assert w["frame"] == 0.04 and w["glass_color"] == [0.5, 0.6, 0.7, 0.3]
+
+
+def test_opening_placements_skip_a_window_and_a_door_above_the_floor():
+    lines = [_line(1, (0, 0), (4, 0))]
+    hatch = {"id": 1, "line_id": 1, "t": 0.2, "width_m": 0.6, "sill_m": 0.8, "height_m": 1.4}
+    dmap = {"1": {"skip": True}, "2": {"skip": True}}
+    assert fw.opening_placements(lines, [hatch, _window()], dmap, 2.5, 2.0) == []
+
+
+@pytest.mark.parametrize(
+    ("dmap", "expect"),
+    [
+        ({"2": {"hinge_side": "right"}}, "doors map: window 2: unknown key(s) 'hinge_side'"),
+        ({"2": {"leaf": False}}, "doors map: window 2: unknown key(s) 'leaf'"),
+    ],
+)
+def test_opening_placements_refuse_a_door_key_on_a_window(dmap, expect):
+    lines = [_line(1, (0, 0), (4, 0))]
+    with pytest.raises(KeyError, match=re.escape(expect)):
+        fw.opening_placements(lines, [_window()], dmap, 2.5, 2.0)
+
+
+def test_resolve_openings_carry_an_openings_sill_and_kind():
+    ((idx, op),) = fw.resolve_openings([_line(1, (0, 0), (4, 0))], [_window()], 2.0)
+    assert (idx, op.door_id, op.kind, op.sill_m, op.height_m) == (0, 2, "window", 0.9, 2.1)
+    assert op.span == pytest.approx((1.4, 2.6))
+
+
+_ROOM = [_line(1, (0, 0), (4, 0)), _line(2, (4, 0), (4, 3))]
+
+
+@pytest.mark.parametrize(
+    ("openings", "expect"),
+    [
+        ([_window(sill_m=2.1)], "door 2: sill_m 2.1 m is not below its head (height_m 2.1 m)"),
+        ([_window(sill_m=-0.1)], "door 2: sill_m -0.1 is below the floor"),
+        ([_window(height_m=2.6)], "door 2: its head (height_m 2.6 m) is above the wall top"),
+        ([_window(width_m=4.5)], "door 2 needs a 4.5 m wall but line 1 is 4.00 m"),
+        ([_window(kind="hatch")], "door 2: kind 'hatch' is not one of door, window"),
+        (
+            [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9, "sill_m": 0.5}],
+            "door 1 starts 0.5 m above the floor (sill_m), where no door can hang",
+        ),
+        (
+            [{"id": 1, "line_id": 1, "t": 0.3, "width_m": 0.9}, _window()],
+            "doors 1 and 2 overlap on line 1",
+        ),
+    ],
+)
+def test_main_refuses_an_opening_that_cannot_be_cut_or_filled(tmp_path, capsys, openings, expect):
+    """One `roqsim scenes floorplan-to-world:` line and exit 2, and nothing written."""
+    floorplan = _fp_json(tmp_path, {"lines": _ROOM, "doors": openings})
+    assert fw.main(_argv(tmp_path, floorplan)) == exit_status.BAD_INPUT
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1, err
+    assert err[0].startswith("roqsim scenes floorplan-to-world: ")
+    assert expect in err[0]
+    assert not (tmp_path / "scene").exists(), "nothing is written for an input that was refused"
+
+
+def test_openings_that_meet_end_to_end_are_not_an_overlap():
+    # A door from 0.6 to 1.5 m and a window from 1.5 to 2.7 m share one edge.
+    door = {"id": 1, "line_id": 1, "t": 1.05 / 4, "width_m": 0.9}
+    window = _window(t=2.1 / 4)
+    assert len(fw.resolve_openings([_line(1, (0, 0), (4, 0))], [door, window], 2.0)) == 2
+
+
+def test_a_window_round_trips_through_the_scene(tmp_path):
+    """The generated world carries the window, and the scene gives the same floorplan back."""
+    import contextlib
+    import io
+
+    import yaml
+
+    floorplan = {
+        "lines": _ROOM,
+        "doors": [{"id": 1, "line_id": 2, "t": 0.5, "width_m": 0.9}, _window()],
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        world = fw.generate(
+            floorplan, tmp_path / "scene", "plan", tmp_path / "w" / "plan.yaml", {}, 2.5, 0.1, 2.0
+        )
+    components = yaml.safe_load(world.read_text())["components"]
+    assert [next(iter(c)) for c in components] == ["door", "window"]
+    back = s2f.floorplan_of(tmp_path / "scene")
+    assert back["doors"] == floorplan["doors"]
+
+
+def test_a_window_at_a_corner_fits_the_part_that_is_open():
+    # The opening runs to the corner at x=4, where the 0.1 m wall it meets stands from x=3.95 on:
+    # the window stops at that wall's face instead of running on into it.
+    (entry,) = fw.opening_placements(_ROOM, [_window(t=1.0)], {}, 2.5, 2.0, wall_thickness=0.1)
+    w = entry["window"]
+    assert w["width"] == pytest.approx(1.15)
+    assert w["pose"]["position"] == {"x": round((2.8 + 3.95) / 2, 3), "y": 0.0}

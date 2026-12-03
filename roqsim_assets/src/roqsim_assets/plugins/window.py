@@ -1,15 +1,16 @@
 """Scene plugin: a **parametric** fixed window -- a glazed pane in a slim frame, built from boxes.
 
-The counterpart to the ``door`` plugin for openings that are glazed rather than hung: a floorplan
-opening with ``leaf: false`` in the generator's doors-map is cut (with its lintel) but gets no leaf, and
-this plugin fills it. Parametric for the same reason ``shelf`` is -- a wall's openings are rarely all
+The counterpart to the ``door`` plugin for openings that are glazed rather than hung: the floorplan
+generator fills every ``kind: window`` opening with one, sized to the opening's own width, sill and
+head and to the wall's thickness. Parametric for the same reason ``shelf`` is -- a wall's openings are rarely all
 one size, and a per-width MJCF model per wall is exactly the frozen geometry the plugin pattern exists
 to avoid. Like ``spawn_model`` the window is welded in place (static scenery, no free joint).
 
 Geometry (all metres). Placed by the **opening centre** (``pose.position``, like ``door``) and the
-wall direction (the pose's yaw): the pane spans ``width`` along the wall, ``height`` up from the floor, and ``depth``
-through it. Two stiles run the full height at the sides, a head and a sill span between them, and the
-glass fills what is left inside a uniform ``frame`` border.
+wall direction (the pose's yaw): the pane spans ``width`` along the wall, ``height`` up from its
+``sill`` (the bottom of the unit above the floor), and ``depth`` through it. Two stiles run the full
+height at the sides, a head and a sill rail span between them, and the glass fills what is left inside
+a uniform ``frame`` border.
 
 Defaults are sized to sit **beside a door** from this library: ``height: 2.06`` is the outer height of
 the ``door_frame`` casing (a 2 m opening plus its 6 cm head trim), so a window and a door on the same
@@ -17,8 +18,8 @@ wall top out level, and ``depth: 0.1`` is the floorplan generator's default wall
 fills the reveal. To butt one against a door, place it ``width / 2 + 0.518`` m from the door's opening
 centre (0.518 m is ``door_frame``'s outer half-width, so its jamb lands flush against the stile).
 
-Openings are cut from the **floor** up, so this is a floor-to-head unit: there is no sill height to
-configure, and asking for one means changing how the generator cuts openings, not this plugin.
+With the default ``sill: 0`` it is a floor-to-head unit; a window above a parapet sets its ``sill``
+to the opening's, and its ``height`` to the opening's head less that sill.
 
 Config::
 
@@ -28,7 +29,8 @@ Config::
         position: {x: 0.0, y: 0.0}   #   omitted components are 0
         orientation: {yaw: 0.0}      #   yaw aligns the pane with its wall
       width: 0.94         # opening width along the wall, m (default 0.94)
-      height: 2.06        # overall height from the floor, m (default 2.06 -- door_frame's outer height)
+      sill: 0.0           # bottom of the unit above the floor, m (default 0 -- it stands on the floor)
+      height: 2.06        # overall height from the sill, m (default 2.06 -- door_frame's outer height)
       depth: 0.10         # thickness through the wall, m (default 0.10 -- the default wall thickness)
       frame: 0.05         # frame border width, m (default 0.05); glass fills the rest
       glass: 0.012        # glass thickness, m (default 0.012)
@@ -69,6 +71,7 @@ class WindowPlugin(Plugin):
         # with a friendly message rather than crashing construction.
         self.width = self._float(self.config.get("width"), 0.94)
         self.height = self._float(self.config.get("height"), _DOOR_MATCHED_H)
+        self.sill = self._float(self.config.get("sill"), 0.0)
         self.depth = self._float(self.config.get("depth"), _WALL_THICKNESS)
         self.frame = self._float(self.config.get("frame"), 0.05)
         self.glass = self._float(self.config.get("glass"), 0.012)
@@ -105,6 +108,12 @@ class WindowPlugin(Plugin):
                     errors.append(f"'{key}' must be > 0")
             except (TypeError, ValueError):
                 errors.append(f"'{key}' must be a number > 0")
+        if "sill" in config:
+            try:
+                if float(config["sill"]) < 0:
+                    errors.append("'sill' must be >= 0 (it is the height above the floor)")
+            except (TypeError, ValueError):
+                errors.append("'sill' must be a number >= 0")
         # The frame border is taken off both sides of both axes, so anything at or past half the
         # smaller extent leaves no glass -- a frame filling its own opening is a config error, not a
         # window.
@@ -137,7 +146,7 @@ class WindowPlugin(Plugin):
         body = child.worldbody.add_body()
         body.name = self._ROOT_BODY
 
-        b, d = self.frame, self.depth / 2
+        b, d, z0 = self.frame, self.depth / 2, self.sill
         inner_w = self.width - 2 * b  # glass span across the opening
         inner_h = self.height - 2 * b
 
@@ -148,9 +157,9 @@ class WindowPlugin(Plugin):
             g.name = name
             g.type = mujoco.mjtGeom.mjGEOM_BOX
             g.size = [b / 2, d, self.height / 2]
-            g.pos = [x, 0.0, self.height / 2]
+            g.pos = [x, 0.0, z0 + self.height / 2]
             g.material = frame_mat.name
-        for name, z in (("sill", b / 2), ("head", self.height - b / 2)):
+        for name, z in (("sill", z0 + b / 2), ("head", z0 + self.height - b / 2)):
             g = body.add_geom()
             g.name = name
             g.type = mujoco.mjtGeom.mjGEOM_BOX
@@ -162,7 +171,7 @@ class WindowPlugin(Plugin):
         g.name = "glass"
         g.type = mujoco.mjtGeom.mjGEOM_BOX
         g.size = [inner_w / 2, self.glass / 2, inner_h / 2]
-        g.pos = [0.0, 0.0, self.height / 2]
+        g.pos = [0.0, 0.0, z0 + self.height / 2]
         g.material = glass_mat.name
 
         frame = spec.worldbody.add_frame()
@@ -176,6 +185,11 @@ class WindowPlugin(Plugin):
                 name=self.entity_name,
                 kind="prop",
                 body=self.prefix + self._ROOT_BODY,
-                meta={"prefix": self.prefix, "width": self.width, "height": self.height},
+                meta={
+                    "prefix": self.prefix,
+                    "width": self.width,
+                    "height": self.height,
+                    "sill": self.sill,
+                },
             )
         )

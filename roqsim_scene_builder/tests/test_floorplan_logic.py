@@ -24,6 +24,7 @@ from roqsim_scene_builder.floorplan_window import (
     px_to_m,
     rooms_with_names,
     segment_intersection,
+    window_dims_error,
     write_result,
 )
 
@@ -387,3 +388,57 @@ def test_write_result_shape_rooms_then_lines(tmp_path):
     assert result["markers"][1]["in_room"] is None
     assert len(result["lines"]) == 4
     assert json.loads(out.read_text()) == result
+
+
+# --- windows ------------------------------------------------------------------------------------
+
+
+def test_a_placed_window_has_a_sill_and_a_head_and_round_trips():
+    m = SketchModel()
+    m.add_line(0, 0, 4, 0)
+    m.add_door(1, 0.2)
+    m.add_window(1, 0.7)
+    result = write_result(None, "", m)
+    assert result["doors"] == [
+        {"id": 1, "line_id": 1, "t": 0.2, "width_m": 0.9},  # a door says nothing new
+        {
+            "id": 2,
+            "line_id": 1,
+            "t": 0.7,
+            "width_m": 1.2,
+            "height_m": 2.1,
+            "sill_m": 0.9,
+            "kind": "window",
+        },
+    ]
+    model, _ = load_sketch({"lines": result["lines"], "doors": result["doors"]})
+    assert write_result(None, "", model)["doors"] == result["doors"]
+
+
+def test_door_fits_takes_each_openings_own_width():
+    # A 1.2 m window at 2.0 m spans 1.4..2.6; a 0.9 m door beside it at 3.05 m meets it exactly.
+    assert door_fits([(0.5, 1.2)], 4.0, 3.05 / 4.0, 0.9) is True
+    assert door_fits([(0.5, 1.2)], 4.0, 2.9 / 4.0, 0.9) is False
+    assert door_fits([0.5], 4.0, 2.9 / 4.0, 0.9) is True  # a bare t is as wide as the new one
+
+
+@pytest.mark.parametrize(
+    ("width", "sill", "head", "expect"),
+    [
+        ("1.0", "0.3", "3.2", None),
+        ("1.0", "0.3", "", None),  # an empty head is the generator's --opening-h
+        ("wide", "0.3", "2.1", "must be numbers"),
+        ("0", "0.3", "2.1", "wider than 0"),
+        ("1.0", "-0.2", "2.1", "below the floor"),
+        ("1.0", "2.1", "2.1", "sill must be below the head"),
+        ("4.5", "0.9", "2.1", "does not fit"),
+        ("3.0", "0.9", "2.1", "overlap another opening"),
+    ],
+)
+def test_window_dims_error_says_what_the_generator_would_refuse(width, sill, head, expect):
+    m = SketchModel()
+    m.add_line(0, 0, 4, 0)
+    door = m.add_door(1, 0.15)  # 0.15..1.05 m
+    window = m.add_window(1, 0.6)  # 1.8..3.0 m
+    error = window_dims_error(window, [door, window], 4.0, width, sill, head)
+    assert error is None if expect is None else expect in error

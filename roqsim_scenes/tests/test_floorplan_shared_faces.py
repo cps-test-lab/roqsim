@@ -70,6 +70,28 @@ FLOORPLANS = {
             {"id": 2, "line_id": 2, "t": 0.0, "width_m": 0.9},
         ],
     },
+    "window_above_a_sill": {
+        "lines": ROOM,
+        "doors": [
+            {"id": 1, "line_id": 1, "t": 0.5, "width_m": 1.2, "sill_m": 0.9, "height_m": 2.1}
+            | {"kind": "window"}
+        ],
+    },
+    "window_at_a_corner_beside_a_door": {
+        "lines": ROOM,
+        "doors": [
+            {"id": 1, "line_id": 1, "t": 1.0, "width_m": 1.2, "sill_m": 0.9, "height_m": 2.1}
+            | {"kind": "window"},
+            {"id": 2, "line_id": 1, "t": 0.2, "width_m": 0.9},
+        ],
+    },
+    "window_up_to_the_wall_top": {
+        "lines": ROOM,
+        "doors": [
+            {"id": 1, "line_id": 2, "t": 0.5, "width_m": 0.6, "sill_m": 0.85, "height_m": 2.5}
+            | {"kind": "window"}
+        ],
+    },
     "door_in_a_t_junction_stem": {
         "lines": [_line(1, (0, 0), (4, 0)), _line(2, (2, 0), (2, 3))],
         "doors": [{"id": 1, "line_id": 2, "t": 0.0, "width_m": 0.9}],

@@ -3,9 +3,11 @@
 
 This is stage 1 of the scene pipeline for a *hand-drawn* source: it consumes the floorplan JSON that the
 scene-builder's ``sketch_floorplan_by_human`` tool returns (``lines`` = independent wall segments in
-metres, one wall box each; ``doors`` = 2 m-high openings with a solid lintel above them up to the
-ceiling, each fitted with a swing-door leaf via the ``door`` plugin -- unless it is full-height, then
-it stays a bare opening; markers = labelled interior features) and emits the same artifacts every other
+metres, one wall box each; ``doors`` = openings, each cut from its sill (``sill_m``, default the
+floor) to its head (``height_m``, default ``--opening-h``) with the wall left standing below and above
+it; a door opening gets a swing-door leaf via the ``door`` plugin -- unless it is full-height, then it
+stays a bare opening -- and a ``kind: window`` opening a ``window`` plugin filling it exactly; markers
+= labelled interior features) and emits the same artifacts every other
 importer does -- world-space OBJs + ``scene.json`` -- then bakes them with the shared stage 2
 (``scene_to_mjcf.py``) using the shared generated-room look (``floorplan.scene.yaml``), and writes the world
 YAML. The marker -> prop model choice is the one thing left to the caller: it is passed in as a
@@ -33,8 +35,8 @@ each runs on past the corner point until its end face lies 1 mm inside the other
 the corner's outside at a right angle (and narrows it at others) and leaves the inner faces and the
 outer size as drawn; and of two parts that
 overlap -- at a corner, a T, a crossing, or a lintel there -- one stands 1 mm lower (a lintel's
-underside 1 mm higher). Each wall part is its own convex collider, so collision follows the same
-boxes.
+underside 1 mm higher). Each wall part -- a piece below a sill and a lintel above a head included -- is
+its own convex collider, so collision follows the same boxes.
 
 Reuses ``scene_mesh_io`` (``box``/``transform``/``write_obj``) for the geometry and ``scene_to_mjcf.py``
 for the bake, so the generated world sits on exactly the same collision/material/lighting path as the
@@ -51,9 +53,10 @@ Usage::
 Exit status (``roqsim.exit_status``): ``0`` and one line naming the world and the scene dir written;
 ``2`` and one ``roqsim scenes floorplan-to-world: ...`` line on stderr when an input is wrong -- a
 floorplan or map file that is missing or is not JSON, a floorplan with no walls, a marker without a
-model, a map entry for a marker or door the floorplan has not or with a key nothing reads, a door on
-a line that is not there. A caller in a loop greps that line; it does not read a
-traceback.
+model, a map entry for a marker or door the floorplan has not or with a key nothing reads, an opening
+on a line that is not there, wider than its line, overlapping another on that line, with its sill not
+below its head or its head above the wall top, or a door leaf on an opening above the floor. A caller
+in a loop greps that line; it does not read a traceback.
 """
 
 from __future__ import annotations
@@ -76,8 +79,10 @@ from roqsim_scenes import scene_mesh_io as mio
 # lives in the installed package: a preview drawing different openings than this baker cuts would lie.
 from roqsim_scenes.floorplan_geometry import (  # noqa: F401 - re-exported: the tool's public geometry
     assign_doors,
+    clear_span,
     cut_openings,
     line_segments,
+    resolve_openings,
     wall_pieces,
 )
 
@@ -117,6 +122,10 @@ _DOOR_MAP_KEYS = (
     "controllable",
     *_DOOR_FORWARDED_KEYS,
 )
+#: What a --doors-map entry for a ``kind: window`` opening may carry: the window plugin's look. Its
+#: size and place come from the opening itself, so they are not keys here.
+_WINDOW_FORWARDED_KEYS = ("frame", "glass", "color", "glass_color")
+_WINDOW_MAP_KEYS = ("skip", "name", "prefix", *_WINDOW_FORWARDED_KEYS)
 #: A doors-map key that stated a door's start state outside ``home:``, and what to write instead.
 _DOOR_START_KEYS = {"open": "home: {openness: <0..1>}"}
 
@@ -258,74 +267,92 @@ def _map_entry(entry) -> tuple[str, float | None]:
     return str(entry), None
 
 
-def door_placements(
-    lines: list[dict], doors: list[dict], doors_map: dict, ceiling_h: float, opening_h: float
+def opening_placements(
+    lines: list[dict],
+    doors: list[dict],
+    doors_map: dict,
+    ceiling_h: float,
+    opening_h: float,
+    wall_thickness: float = 0.1,
 ) -> list[dict]:
-    """One ``{"door": {...}}`` plugin entry per swing-door opening.
+    """One plugin entry per opening that gets one: a ``door`` or a ``window``, in floorplan order.
 
-    Reuses the same opening geometry as :func:`assign_doors` (line + fraction ``t`` + ``width_m``) to
-    place the leaf by the opening's **centre** and the wall yaw; ``hinge_side`` / ``swing`` / ``home`` /
+    The opening geometry is :func:`resolve_openings`' (the same the walls are cut by), so a fill is
+    placed by the opening's **centre** and the wall's yaw and sized by the opening itself.
+
+    A ``kind: window`` opening gets a ``window`` filling it exactly: ``width_m`` wide (less what of it
+    runs on into a wall it meets, :func:`clear_span`), from its ``sill_m`` to its head
+    (``height_m``), as deep as the wall. Its doors-map entry may set the look
+    (``frame``, ``glass``, ``color``, ``glass_color``), ``name`` and ``prefix``, or ``skip``.
+
+    A door gets a swing leaf through the ``door`` plugin; ``hinge_side`` / ``swing`` / ``home`` /
     ``model`` / ``controllable`` come from ``doors_map[id]`` (defaults: a passive, closed wooden door
-    hinged on the ``left`` -- automatic doors are opt-in). A **full-height** opening
+    hinged on the ``left`` -- automatic doors are opt-in). A **full-height** door opening
     (``height >= ceiling``) is a true doorway/gate, not a swing door: it gets no leaf (a candidate for
-    a future sliding/double door), reported on stderr so the drop is never silent.
-
-    Two doors-map keys say the opening is not a swinging door. Both keep it a floorplan ``door``, so the
-    room loops it belongs to are untouched -- only what fills it changes:
+    a future sliding/double door), reported on stderr so the drop is never silent. Two doors-map keys
+    say a door opening is not a swinging door; both leave the cut as it is, only what fills it changes:
 
     * ``{"leaf": false}`` -- a **cased opening** (a *Türblatt*-less door). Forwarded to the plugin, which
       welds the casing and hangs no leaf, so the gap still reads as a doorway.
-    * ``{"skip": true}`` -- **no door plugin at all**, for an opening something else fills: a ``window``
-      plugin entry at the same centre, or a deliberately bare gap. Without it a window opening would get
-      a wooden door in it.
+    * ``{"skip": true}`` -- **no plugin at all**, for an opening something else fills or a
+      deliberately bare gap.
 
-    A ``doors_map`` id that names no door, or an entry key nothing reads, raises ``KeyError``: either
-    would otherwise leave the door as the default without a word.
+    A door opening above the floor (``sill_m > 0``) can hold no door, which stands on the floor: it
+    raises ``ValueError`` unless its entry says ``skip``. A ``doors_map`` id that names no opening, or
+    an entry key nothing reads for its kind, raises ``KeyError``: either would otherwise leave the
+    default without a word.
     """
     check_doors_map(doors, doors_map)
-    by_id = {int(x["id"]): i for i, x in enumerate(lines)}
     out: list[dict] = []
-    for d in doors:
-        did = str(d.get("id", "?"))
-        line_id, t, width = int(d["line_id"]), float(d["t"]), float(d.get("width_m", 0.9))
-        height = float(d.get("height_m", opening_h))
-        if line_id not in by_id:
-            raise ValueError(f"door {did} references line {line_id}, which does not exist")
-        idx = by_id[line_id]
-        (x0, y0), (x1, y1) = (
-            (lines[idx]["x0_m"], lines[idx]["y0_m"]),
-            (lines[idx]["x1_m"], lines[idx]["y1_m"]),
-        )
+    for idx, op in resolve_openings(lines, doors, opening_h):
+        did = str(op.door_id if op.door_id is not None else "?")
+        entry = dict(doors_map.get(did, {}))
+        if entry.pop("skip", False):
+            continue  # filled by something else, or left a bare gap on purpose
+        line = lines[idx]
+        (x0, y0), (x1, y1) = (line["x0_m"], line["y0_m"]), (line["x1_m"], line["y1_m"])
         length = math.hypot(x1 - x0, y1 - y0)
-        if length < width:
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        yaw = {"yaw": round(math.atan2(uy, ux), 5)}
+        if op.kind == "window":
+            # A window fits the part of the opening that is open: at a corner, not into the wall
+            # the opening runs on into.
+            t0, t1 = clear_span(lines, idx, op.span, wall_thickness)
+            t_m = (t0 + t1) / 2
+            window = {
+                "prefix": entry.get("prefix", f"window_{did}_"),
+                "pose": {
+                    "position": {"x": round(x0 + ux * t_m, 3), "y": round(y0 + uy * t_m, 3)},
+                    "orientation": yaw,
+                },
+                "width": round(t1 - t0, 3),
+                "height": round(op.height_m - op.sill_m, 3),
+                "sill": round(op.sill_m, 3),
+                "depth": round(wall_thickness, 3),
+            }
+            for key in _WINDOW_FORWARDED_KEYS:
+                if key in entry:
+                    window[key] = entry[key]
+            out.append({"window": window, "name": entry.get("name", f"window_{did}")})
+            continue
+        if op.sill_m > 0.0:
             raise ValueError(
-                f"door {did} needs a {width:g} m wall but line {line_id} is {length:.2f} m"
+                f"door {did} starts {op.sill_m:g} m above the floor (sill_m), where no door can "
+                f"hang: make it 'kind': 'window', or give it {{\"skip\": true}} in the doors map"
             )
-        if height >= ceiling_h:
+        if op.height_m >= ceiling_h:
             print(
-                f"floorplan_to_world: door {did} is full-height ({height:g} m >= ceiling "
+                f"floorplan_to_world: door {did} is full-height ({op.height_m:g} m >= ceiling "
                 f"{ceiling_h:g} m); left as a bare opening (no swing leaf)",
                 file=sys.stderr,
             )
             continue
-        entry = dict(doors_map.get(did, {}))
-        if entry.pop("skip", False):
-            continue  # filled by something else (a `window` plugin) or left a bare gap on purpose
-        ux, uy = (x1 - x0) / length, (y1 - y0) / length
-        t_m = min(
-            max(t * length, width / 2), length - width / 2
-        )  # keep the opening inside the wall
-        cx, cy = x0 + ux * t_m, y0 + uy * t_m
-        yaw = math.atan2(uy, ux)
-        label = entry.get("name", f"door_{did}")
+        cx, cy = x0 + ux * op.t_m, y0 + uy * op.t_m
         door = {
             "prefix": entry.get("prefix", f"door_{did}_"),
-            "pose": {
-                "position": {"x": round(cx, 3), "y": round(cy, 3)},
-                "orientation": {"yaw": round(yaw, 5)},
-            },
-            "width": round(width, 3),
-            "height": round(height, 3),
+            "pose": {"position": {"x": round(cx, 3), "y": round(cy, 3)}, "orientation": yaw},
+            "width": round(op.width_m, 3),
+            "height": round(op.height_m, 3),
             "model": entry.get("model", "door"),
             "hinge_side": entry.get("hinge_side", "left"),
             "swing": int(entry.get("swing", 1)),
@@ -337,15 +364,22 @@ def door_placements(
         # `name` is the entry's reserved SIBLING, not one of the door plugin's config keys. Inside
         # the config it never reaches the label, so every door would answer to the plugin default
         # and a floorplan with two of them is refused for duplicate labels.
-        out.append({"door": door, "name": label})
+        out.append({"door": door, "name": entry.get("name", f"door_{did}")})
     return out
 
 
 def check_doors_map(doors: list[dict], doors_map: dict) -> None:
-    """Refuse a ``doors_map`` id that names no door in ``doors``, or an entry key nothing reads."""
-    known = {str(d.get("id", "?")) for d in doors}
-    refuse_unknown_keys(doors_map, known, "doors map: door id", error=KeyError)
+    """Refuse a ``doors_map`` id that names no opening in ``doors``, or an entry key nothing reads.
+
+    Which keys are read depends on the opening's ``kind``: a window's entry takes the window keys,
+    a door's the door keys.
+    """
+    kinds = {str(d.get("id", "?")): d.get("kind", "door") for d in doors}
+    refuse_unknown_keys(doors_map, kinds, "doors map: door id", error=KeyError)
     for did, entry in doors_map.items():
+        if kinds[did] == "window":
+            refuse_unknown_keys(entry, _WINDOW_MAP_KEYS, f"doors map: window {did}", error=KeyError)
+            continue
         for key, there in _DOOR_START_KEYS.items():
             if key in entry:
                 raise KeyError(
@@ -517,9 +551,14 @@ def generate(
     check_markers_map(markers, markers_map)
     check_doors_map(floorplan.get("doors") or [], doors_map or {})
 
-    # Doors are openings attached to a line: cut each wall into floor pieces + a lintel above.
+    # Openings are attached to a line: cut each wall into floor pieces, and over each opening a
+    # piece below its sill and a lintel above its head. What fills each opening is settled here
+    # too, so an opening nothing can fill is refused before anything is written.
     pieces = wall_pieces(
         lines, floorplan.get("doors") or [], ceiling_h, opening_h, thickness=wall_thickness
+    )
+    opening_plugins = opening_placements(
+        lines, floorplan.get("doors") or [], doors_map or {}, ceiling_h, opening_h, wall_thickness
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_geometry(out_dir, bbox, wall_thickness, pieces, ceiling_h if ceiling else None)
@@ -553,11 +592,13 @@ def generate(
         ):
             raise RuntimeError(f"baking {scene_name} failed; see the stage-2 output above")
 
-    door_plugins = door_placements(
-        lines, floorplan.get("doors") or [], doors_map or {}, ceiling_h, opening_h
-    )
     doc = world_doc(
-        scene_name, f"{scene_name}/{scene_name}.xml", bbox, markers, markers_map, doors=door_plugins
+        scene_name,
+        f"{scene_name}/{scene_name}.xml",
+        bbox,
+        markers,
+        markers_map,
+        doors=opening_plugins,
     )
     world_out.parent.mkdir(parents=True, exist_ok=True)
     header = (
@@ -593,14 +634,16 @@ def main(argv: list | None = None) -> int:
     )
     ap.add_argument(
         "--doors-map",
-        help="JSON {door_id: {...}} overriding per-door leaf options (optional; unmapped "
-        "doors get a passive, closed wooden door hinged 'left'). Keys: model "
+        help="JSON {door_id: {...}} overriding what fills each opening (optional; an unmapped "
+        "door gets a passive, closed wooden door hinged 'left', an unmapped 'kind: window' "
+        "opening a window filling it). Door keys: model "
         "(door|door_glass), hinge_side (left|right), swing (+1/-1), home ({openness: 0..1}), "
         "controllable (bool -> automatic door), name, prefix, namespace, max_angle, thickness, "
         "kp, kv, speed (rad/s of open and close), color, frame_color, leaf (false -> a cased "
-        "opening: casing welded, no leaf "
-        "hung), skip (true -> emit no door plugin at all, for an opening a `window` fills or a "
-        "deliberately bare gap). A door id the floorplan has not, or any other key, is refused",
+        "opening: casing welded, no leaf hung). Window keys: name, prefix, frame, glass, color, "
+        "glass_color. Both: skip (true -> emit no plugin at all, for an opening something else "
+        "fills or a deliberately bare gap). An id the floorplan has not, or any other key, is "
+        "refused",
     )
     ap.add_argument(
         "--ceiling-h", type=float, default=2.5, help="wall/ceiling height in metres (default 2.5)"
@@ -609,8 +652,8 @@ def main(argv: list | None = None) -> int:
         "--opening-h",
         type=float,
         default=2.0,
-        help="door-opening height in metres; the wall above it becomes a lintel up to the "
-        "ceiling (default 2.0; a door's own height_m overrides this)",
+        help="head height of an opening in metres; the wall above it becomes a lintel up to the "
+        "ceiling (default 2.0; an opening's own height_m overrides this)",
     )
     ap.add_argument(
         "--wall-thickness", type=float, default=0.1, help="wall thickness in metres (default 0.1)"

@@ -182,11 +182,11 @@ The ``sketch_floorplan_by_human`` tool
                               timeout_s: float | None = None, title: str = "",
                               size: str = "760x760") -> dict
 
-A 2D top-view window with five modes — **draw** a wall (either **drag** freehand, straightened into
+A 2D top-view window with six modes — **draw** a wall (either **drag** freehand, straightened into
 lines the instant the pencil lifts, or **click** a start point then **click** the end for one
-straight wall), **move** a point, place a **door** opening (openings cannot overlap on the same
-wall), **mark** a prop (drop a point and name it; hold and drag a direction to also set its heading),
-**delete** a wall/door/marker — plus per-room name
+straight wall), **move** a point, place a **door** or a **window** (button *Win*) opening (openings
+cannot overlap on the same wall), **mark** a prop (drop a point and name it; hold and drag a
+direction to also set its heading), **delete** a wall/opening/marker — plus per-room name
 boxes. The canvas is an unbounded
 plane (wheel zooms, right-drag pans, a scale-bar legend shows the current scale; the view auto-zooms
 to a seeded floorplan) — there is no overall room size. It returns a **finished, structured** sketch
@@ -195,7 +195,9 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
     {"comment": str,
      "rooms":  [{"id": 1, "name": "room 1", "line_ids": [1, 2, 3, 4]}],
      "lines":  [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 8.0, "y1_m": 0.0}],
-     "doors":  [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9}],
+     "doors":  [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9},
+                {"id": 2, "line_id": 1, "t": 0.8, "width_m": 1.2, "kind": "window",
+                 "sill_m": 0.9, "height_m": 2.1}],
      "markers": [{"id": 1, "x_m": 2.5, "y_m": 3.0, "comment": "office table", "in_room": 1,
                   "yaw_deg": 90}]}   # yaw_deg only present when a heading was dragged
 
@@ -210,26 +212,34 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
 * **rooms** — the closed loops the walls enclose, auto-detected (planar faces), listed biggest-first
   and **nameable** (default ``room N``). Metadata for naming/lookup; the bake builds geometry from
   ``lines``.
-* **doors** — standard-width **openings** attached to a wall by ``line_id`` + fraction ``t`` (so a
-  door rides along its wall and is removed with it); the generator cuts a **2 m-high** hole out of the
-  wall and leaves a solid **lintel** above it up to the ceiling. Height is the generator's
-  ``--opening-h`` (default 2 m), overridable per door with an optional ``height_m``, which the window
-  carries through a seeded sketch unchanged (it draws no heights). Two openings may
-  abut but not overlap on the same wall (the hover preview turns red where it would). Each opening is
-  then fitted with a **swing-door leaf** (the ``door`` plugin — a hinged leaf with a position
-  actuator, ROS-controllable as an automatic door); ``roqsim scenes floorplan-to-world``'s ``--doors-map``
-  overrides per door which side is fixed, which way it swings, how open it starts, the leaf model
-  (``door`` / ``door_glass``), its ``color`` / ``frame_color``, the ``speed`` it opens and closes at,
-  and whether it is ``controllable``;
-  an entry for a door id the floorplan does not have, or with a key it does not read, is refused. A
-  **full-height** opening (``height_m`` ≥ the ceiling) stays a bare doorway — a swing leaf does not fit
-  it. Two doors-map keys say the opening is not a swinging door, and **both keep it a floorplan
-  ``door``** — so the room loops it belongs to never change, only what fills it: ``leaf: false`` forwards
-  to the plugin for a **cased opening** (a *Türblatt*-less doorway — casing welded, no leaf, no
-  hinge/actuator/ROS), and ``skip: true`` emits no door plugin at all, for an opening a ``window``
-  plugin fills or a deliberately bare gap. The parametric ``window`` plugin is sized for exactly that
-  (windows sit beside doors in the same wall). Openings all start at the **floor**, so a window
-  with a sill is not expressible this way; a sill needs a change to how openings are cut.
+* **doors** — the **openings**, each attached to a wall by ``line_id`` + fraction ``t`` (so it rides
+  along its wall and is removed with it) and ``width_m`` wide. The generator cuts it from its **sill**
+  ``sill_m`` (default 0, the floor) up to its **head** ``height_m`` (default the generator's
+  ``--opening-h``, 2 m), on a wall at any angle, and leaves the wall standing below the sill and
+  above the head (a lintel up to the wall top), each its own convex collider. Two openings may abut
+  but not overlap on the same wall (the hover preview turns red where they would); the generator
+  also refuses a sill not below its head, a head above the wall top (``--ceiling-h``) and an opening
+  wider than its wall. ``kind`` says what fills it:
+
+  - a **door** (no ``kind``, the default) gets a **swing-door leaf** (the ``door`` plugin — a hinged
+    leaf with a position actuator, ROS-controllable as an automatic door); ``roqsim scenes
+    floorplan-to-world``'s ``--doors-map`` overrides per door which side is fixed, which way it swings,
+    how open it starts, the leaf model (``door`` / ``door_glass``), its ``color`` / ``frame_color``,
+    the ``speed`` it opens and closes at, and whether it is ``controllable``. A **full-height**
+    opening (``height_m`` = the wall top) stays a bare doorway. ``leaf: false`` makes it a **cased
+    opening** (casing welded, no leaf, no hinge/actuator/ROS). A door opening above the floor is
+    refused, since a door stands on the floor, unless it is ``skip``\ ped.
+  - a **window** (``"kind": "window"``) gets the parametric ``window`` plugin, sized from the opening
+    itself: its width, sill and head, and the wall's thickness (at a corner, it stops at the face of
+    the wall it meets). Its ``--doors-map`` entry may set ``frame``, ``glass``, ``color``,
+    ``glass_color``, ``name`` and ``prefix``.
+
+  ``skip: true`` in the ``--doors-map`` emits no plugin at all, for an opening something else fills or
+  a deliberately bare gap. A map entry for an id the floorplan does not have, or with a key its kind
+  does not read, is refused. In the window, **Win** places a 1.2 m window with its sill at 0.9 m and
+  its head at 2.1 m; its row under *Doors and windows* edits the width, sill and head (an empty head
+  is the generator's ``--opening-h``). A door's ``height_m`` is carried through a seeded sketch
+  unchanged.
 * **markers** — prop points whose ``comment`` names the model to place; dropped in **mark** mode
   and/or added from 3D-review comment dots, and carried through a wall-editing round. ``in_room`` is
   the id of the room containing the marker (computed; ``null`` if outside every room). A marker also

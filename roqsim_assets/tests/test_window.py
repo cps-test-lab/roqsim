@@ -99,3 +99,22 @@ def test_validate_config_flags_bad_input(tmp_path):
     assert "'width' must be > 0" in errors
     assert "leaves no glass" in errors  # a 0.5 m border in a 0.9 m height
     assert "'color' must be" in errors
+
+
+def test_a_sill_lifts_the_unit_off_the_floor(tmp_path):
+    # A window above a parapet: the unit starts at its sill and is `height` tall from there.
+    engine = _built(tmp_path, {"sill": 0.9, "height": 1.2, "frame": 0.05})
+    sill, head = _pos(engine, "sill"), _pos(engine, "head")
+    assert np.isclose(sill[2] - _size(engine, "sill")[2], 0.9)  # underside on the sill
+    assert np.isclose(head[2] + _size(engine, "head")[2], 2.1)  # top at sill + height
+    assert np.isclose(_pos(engine, "glass")[2], 0.9 + 1.2 / 2)
+    assert np.isclose(_pos(engine, "stile_p")[2] - _size(engine, "stile_p")[2], 0.9)
+    assert engine.ctx.entities.get("window").meta["sill"] == 0.9
+
+
+def test_validate_config_refuses_a_sill_below_the_floor(tmp_path):
+    from roqsim_assets.plugins.window import WindowPlugin
+
+    for bad, expect in (({"sill": -0.1}, "'sill' must be >= 0"), ({"sill": "low"}, "a number")):
+        assert any(expect in e for e in WindowPlugin(bad).validate_config(bad))
+    assert WindowPlugin({"sill": 0.0}).validate_config({"sill": 0.0}) == []

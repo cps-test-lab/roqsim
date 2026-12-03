@@ -12,7 +12,7 @@ Eyes on an roqsim scene, an agent's and a human's. Its MCP server exposes two na
   comment (Enter in the comment box); repositioned props come back under `moves`.
 - **`sketch_floorplan_by_human`** — opens a **2D** top-view window where a human draws the walls of a
   floorplan (freehand drag straightened into lines immediately, or click-start/click-end for a
-  straight wall), places non-overlapping door openings and prop markers, and names rooms, and
+  straight wall), places non-overlapping door and window openings and prop markers, and names rooms, and
   returns a finished **structured sketch** (rooms + lines + doors + prop markers, plus free-text
   descriptions) that feeds the deterministic world generator `roqsim scenes floorplan-to-world`
   (from `roqsim_scenes`).
@@ -63,7 +63,8 @@ sketch_floorplan_by_human(message="", initial=None, timeout_s=None, title="", si
         "description"?: str,                                      # placement intent; only when non-empty
         "rooms":  [{"id", "name", "line_ids", "description"?}],    # closed loops, default "room N"
         "lines":  [{"id", "x0_m","y0_m","x1_m","y1_m"}],           # independent wall segments, stable ids
-        "doors":  [{"id", "line_id", "t", "width_m"}],             # openings attached to a wall
+        "doors":  [{"id", "line_id", "t", "width_m",               # openings attached to a wall;
+                    "height_m"?, "sill_m"?, "kind"?}],             # a window: kind "window", sill + head
         "markers": [{"id", "x_m","y_m", "comment", "in_room", "yaw_deg"?}]}  # props; in_room computed,
                                                                    # yaw_deg only if a heading was dragged
 

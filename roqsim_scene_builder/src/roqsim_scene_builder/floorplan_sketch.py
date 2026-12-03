@@ -33,10 +33,11 @@ def sketch_floorplan_by_human(
     it and the human types the descriptions/names in the window. Do NOT collect descriptions in chat
     and hand-edit the JSON when the human has asked to describe them -- open the window and let them.
 
-    The window has five modes -- **draw** a wall (freehand drag, straightened into lines the moment
-    the pencil lifts), **move** a point, place a **door** opening, **mark** a prop (drop a point and
-    name/comment it; hold and drag a direction to also set the prop's heading), **delete** a
-    wall/door/marker. The canvas is an unbounded plane (wheel zooms,
+    The window has six modes -- **draw** a wall (freehand drag, straightened into lines the moment
+    the pencil lifts), **move** a point, place a **door** or a **window** opening (a window is placed
+    with its sill at 0.9 m and its head at 2.1 m, which the human can change), **mark** a prop (drop
+    a point and name/comment it; hold and drag a direction to also set the prop's heading),
+    **delete** a wall/opening/marker. The canvas is an unbounded plane (wheel zooms,
     right-drag pans, a scale bar shows the length legend) -- there is no overall room size. When the
     human clicks Send you get back a **finished, structured** sketch (no raw-stroke round to process):
     it goes straight to the deterministic generator (``roqsim scenes floorplan-to-world``, which sizes
@@ -74,8 +75,8 @@ def sketch_floorplan_by_human(
     returned ``rooms`` and ids can be renumbered, and coordinates are rounded. When the human only
     edited descriptions/names, match each returned room to the existing floorplan by its ``line_ids``
     set and copy the ``name``/``description`` across, leaving the geometry (all rooms, exact
-    coordinates) untouched. A door's ``height_m`` is carried through unchanged: the window neither
-    draws nor edits it, but a seeded full-height gate comes back as one.
+    coordinates) untouched. A door's ``height_m`` is carried through unchanged: the window does not
+    edit a door's, but a seeded full-height gate comes back as one.
 
     ``initial`` uses the exact schema this tool returns. Minimal example (one 12x10 m room with a
     door on the south wall)::
@@ -119,9 +120,11 @@ def sketch_floorplan_by_human(
         closed loop of walls; ``name`` defaults to ``"room N"``; ``description`` present only when
         non-empty).
         Each **line** is ``{"id", "x0_m", "y0_m", "x1_m", "y1_m"}`` (independent wall segment). Each
-        **door** is ``{"id", "line_id", "t", "width_m"}`` -- a standard-width OPENING attached to a
-        wall at fraction ``t`` (the generator cuts it out) -- plus ``height_m`` **only when the seed
-        carried one** (the generator's ``--opening-h`` otherwise). Each **marker** is
+        **door** is ``{"id", "line_id", "t", "width_m"}`` -- an OPENING attached to a wall at
+        fraction ``t`` (the generator cuts it out) -- plus ``height_m`` (its head above the floor)
+        **only when it has one of its own** (the generator's ``--opening-h`` otherwise). A window
+        is a door entry with ``"kind": "window"``, its ``sill_m`` (bottom above the floor) and its
+        ``height_m``; the generator puts a window in it. Each **marker** is
         ``{"id", "x_m", "y_m", "comment", "in_room"}`` -- a prop point whose ``comment`` names the
         model to place, and ``in_room`` is the id of the room containing it (computed, ``null`` if
         outside every room) -- plus ``yaw_deg`` **only when a heading was dragged** (degrees about +Z,
