@@ -39,3 +39,15 @@ def test_a_format_not_installed_is_refused_by_name(monkeypatch, capsys):
 def test_rosbag_is_registered_by_its_package():
     pytest.importorskip("roqsim_ros_messages")
     assert "rosbag" in rebuild.formats()
+
+
+def test_a_shortened_format_is_refused_rather_than_ignored(capsys):
+    with pytest.raises(SystemExit) as stop:
+        rebuild.main(["--state", "r.mcap", "--form", "rosbag", "--list"])
+    assert stop.value.code == 2
+    assert "--format in full" in capsys.readouterr().err
+
+
+def test_format_without_a_name_is_refused(capsys):
+    assert rebuild.main(["--state", "r.mcap", "--format"]) == exit_status.BAD_INPUT
+    assert "--format needs a name" in capsys.readouterr().err

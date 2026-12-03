@@ -560,14 +560,13 @@ def formats() -> dict:
     return {ep.name: ep for ep in entry_points(FORMATS_GROUP)}
 
 
-def _split_format(argv: list) -> tuple[str, list]:
-    """``--format NAME`` (or ``--format=NAME``) taken out of *argv*: the name and the rest."""
+def _split_format(argv: list) -> tuple[str | None, list]:
+    """``--format NAME`` (or ``--format=NAME``) taken out of *argv*: the name and the rest; the
+    name ``None`` where ``--format`` ends the line without one."""
     rest, name, it = [], OWN_FORMAT, iter(argv)
     for arg in it:
         if arg == "--format":
             name = next(it, None)
-            if name is None:
-                raise SystemExit("roqsim rebuild: --format needs a name")
         elif arg.startswith("--format="):
             name = arg.split("=", 1)[1]
         else:
@@ -578,6 +577,9 @@ def _split_format(argv: list) -> tuple[str, list]:
 def main(argv: list | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     name, rest = _split_format(argv)
+    if not name:
+        print("roqsim rebuild: --format needs a name", file=sys.stderr)
+        return exit_status.BAD_INPUT
     if name != OWN_FORMAT:
         installed = formats()
         if name not in installed:
@@ -646,10 +648,15 @@ def _main(argv: list) -> int:
         "--format",
         metavar="NAME",
         help=f"what to write: {OWN_FORMAT} (default, these options) or an installed format with "
-        f"options of its own, e.g. `--format rosbag --help` ({FORMATS_GROUP})",
+        f"options of its own, `--format NAME --help` (installed: "
+        f"{', '.join(sorted(formats())) or 'none'}; {FORMATS_GROUP})",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
+    if args.format is not None:
+        # Only a shortened spelling gets here: main() takes `--format` itself, so a format asked
+        # for as `--form` would otherwise be dropped and this format written instead.
+        parser.error(f"write --format in full (got the format {args.format!r} by a shortened name)")
     logging_setup.configure(verbose=args.verbose, stream=sys.stderr)
     try:
         record = run_rebuild(
