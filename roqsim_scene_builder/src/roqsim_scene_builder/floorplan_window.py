@@ -847,7 +847,8 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
             {
                 "id": d.id,
                 "line_id": d.line_id,
-                "t": round(d.t, 2),
+                # finer than the walls' 2 decimals: openings that meet must not overlap once rounded
+                "t": round(d.t, 4),
                 "width_m": d.width_m,
                 **({"height_m": d.height_m} if d.height_m is not None else {}),
                 **({"sill_m": d.sill_m} if d.sill_m is not None else {}),

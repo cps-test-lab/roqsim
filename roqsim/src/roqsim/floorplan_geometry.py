@@ -96,8 +96,11 @@ def cut_openings(length: float, openings: list[tuple[float, float]]) -> list[tup
 #: both -- a hole from ``sill_m`` to ``height_m`` -- so the kind only decides what a builder puts in it.
 OPENING_KINDS = ("door", "window")
 
-#: m: two openings' spans may meet within this, and a head may reach this far past the wall top.
+#: m: a head may reach this far past the wall top.
 _OPENING_TOL_M = 1e-9
+#: m: how far two openings on one line may run into each other before they are refused. A drawn
+#: sketch stores ``t`` rounded, which can leave two openings that met a fraction of this apart.
+_OPENING_OVERLAP_M = 0.001
 
 
 @dataclass
@@ -130,15 +133,18 @@ def resolve_openings(
     ``height_m`` if it sets one, else ``opening_h``; its sill is ``sill_m`` (default 0). A
     ``ValueError`` names the opening when it cannot be cut as stated: an unknown line or ``kind``, a
     line shorter than the opening, a sill below the floor or not below the head, or two openings
-    overlapping on one line. An opening that cannot be cut must not silently vanish or merge.
+    overlapping on one line by more than 1 mm. An opening that cannot be cut must not silently vanish or merge.
     """
     by_id = {int(x["id"]): i for i, x in enumerate(lines)}
     out: list[tuple[int, Opening]] = []
     for d in doors:
         did = d.get("id", "?")
-        line_id, t, width = int(d["line_id"]), float(d["t"]), float(d.get("width_m", 0.9))
-        head = float(d.get("height_m", opening_h))
-        sill = float(d.get("sill_m", 0.0))
+        try:
+            line_id, t, width = int(d["line_id"]), float(d["t"]), float(d.get("width_m", 0.9))
+            head = float(d.get("height_m", opening_h))
+            sill = float(d.get("sill_m", 0.0))
+        except (TypeError, ValueError) as err:
+            raise ValueError(f"door {did}: {err}") from None
         kind = d.get("kind", "door")
         if kind not in OPENING_KINDS:
             raise ValueError(f"door {did}: kind {kind!r} is not one of {', '.join(OPENING_KINDS)}")
@@ -181,14 +187,14 @@ def resolve_openings(
 
 
 def _refuse_overlaps(lines: list[dict], openings: list[tuple[int, Opening]]) -> None:
-    """Raise when two openings on one line overlap; meeting end to end is allowed."""
+    """Raise when two openings on one line overlap by more than ``_OPENING_OVERLAP_M``."""
     per_line: dict[int, list[Opening]] = {}
     for idx, op in openings:
         per_line.setdefault(idx, []).append(op)
     for idx, ops in per_line.items():
         ops = sorted(ops, key=lambda o: o.span[0])
         for a, b in zip(ops, ops[1:], strict=False):
-            if b.span[0] < a.span[1] - _OPENING_TOL_M:
+            if b.span[0] < a.span[1] - _OPENING_OVERLAP_M:
                 raise ValueError(
                     f"doors {a.door_id} and {b.door_id} overlap on line {lines[idx]['id']}: "
                     f"{a.span[0]:.2f}..{a.span[1]:.2f} m and {b.span[0]:.2f}..{b.span[1]:.2f} m"
@@ -331,18 +337,26 @@ def clear_span(
 
     An opening that reaches a corner runs on into the wall it meets, where nothing of it can be
     seen. What fills the opening fits the part that is open: each end is drawn back to where the
-    line's centre leaves the other wall's box, ``thickness`` wide like every wall box.
+    line's centre leaves the other wall's box as :func:`wall_pieces` builds it, run on past a corner
+    included -- so the line's centre lies well inside it, at a corner of any angle.
     """
     segs = line_segments(lines)
+    reach = _corner_extensions(segs, thickness)
     (x0, y0), (x1, y1) = segs[idx]
     length = math.hypot(x1 - x0, y1 - y0)
     ux, uy = (x1 - x0) / length, (y1 - y0) / length
     t0, t1 = span
     for j, (p0, p1) in enumerate(segs):
-        if j == idx or math.dist(p0, p1) <= 0:
+        n = math.dist(p0, p1)
+        if j == idx or n <= 0:
             continue
+        vx, vy = (p1[0] - p0[0]) / n, (p1[1] - p0[1]) / n
+        built = (
+            (p0[0] - vx * reach[j][0], p0[1] - vy * reach[j][0]),
+            (p1[0] + vx * reach[j][1], p1[1] + vy * reach[j][1]),
+        )
         inside = _clip_to_polygon(
-            (x0 + ux * t0, y0 + uy * t0), (ux, uy), t1 - t0, _footprint(p0, p1, thickness)
+            (x0 + ux * t0, y0 + uy * t0), (ux, uy), t1 - t0, _footprint(*built, thickness)
         )
         if inside is None:
             continue
@@ -364,8 +378,8 @@ def _clip_to_polygon(origin, direction, length, polygon):
         nx, ny = -(by - ay), bx - ax
         num = nx * (origin[0] - ax) + ny * (origin[1] - ay)
         den = nx * direction[0] + ny * direction[1]
-        if abs(den) < 1e-12:
-            if num < 0:
+        if abs(den) < 1e-9:  # parallel to this edge: inside unless clearly beyond it
+            if num < -1e-9:
                 return None
             continue
         s = -num / den

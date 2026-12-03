@@ -592,7 +592,8 @@ def test_opening_placements_fill_a_window_opening_with_a_window():
     assert w["prefix"] == "window_2_"
     assert w["pose"]["position"] == {"x": 0.0, "y": 2.0}
     assert w["pose"]["orientation"]["yaw"] == round(math.pi / 2, 5)
-    assert (w["width"], w["sill"], w["height"], w["depth"]) == (1.2, 0.9, 1.2, 0.15)
+    # 1 mm short of each reveal and each wall face, so no frame face lies in a wall face
+    assert (w["width"], w["sill"], w["height"], w["depth"]) == (1.198, 0.9, 1.2, 0.148)
     assert w["frame"] == 0.04 and w["glass_color"] == [0.5, 0.6, 0.7, 0.3]
 
 
@@ -654,6 +655,14 @@ def test_main_refuses_an_opening_that_cannot_be_cut_or_filled(tmp_path, capsys, 
     assert not (tmp_path / "scene").exists(), "nothing is written for an input that was refused"
 
 
+def test_openings_a_rounded_millimetre_apart_are_not_an_overlap():
+    # A sketch stores t rounded; two openings drawn to meet may then run 0.8 mm into each other.
+    door = {"id": 1, "line_id": 1, "t": (1.5 + 0.0008 - 0.45) / 4, "width_m": 0.9}
+    assert (
+        len(fw.resolve_openings([_line(1, (0, 0), (4, 0))], [door, _window(t=2.1 / 4)], 2.0)) == 2
+    )
+
+
 def test_openings_that_meet_end_to_end_are_not_an_overlap():
     # A door from 0.6 to 1.5 m and a window from 1.5 to 2.7 m share one edge.
     door = {"id": 1, "line_id": 1, "t": 1.05 / 4, "width_m": 0.9}
@@ -687,5 +696,26 @@ def test_a_window_at_a_corner_fits_the_part_that_is_open():
     # the window stops at that wall's face instead of running on into it.
     (entry,) = fw.opening_placements(_ROOM, [_window(t=1.0)], {}, 2.5, 2.0, wall_thickness=0.1)
     w = entry["window"]
-    assert w["width"] == pytest.approx(1.15)
-    assert w["pose"]["position"] == {"x": round((2.8 + 3.95) / 2, 3), "y": 0.0}
+    assert w["width"] == pytest.approx(1.15 - 0.002)
+    assert w["pose"]["position"] == {"x": pytest.approx((2.8 + 3.95) / 2), "y": 0.0}
+
+
+@pytest.mark.parametrize("deg", range(0, 360, 7))
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_window_at_a_corner_stops_at_the_wall_at_any_angle(deg, reverse):
+    # The same L-corner turned and drawn either way round, written as the sketch writes it.
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+
+    def pt(x, y):
+        return (round(x * c - y * s, 2), round(x * s + y * c, 2))
+
+    a, b, d = pt(0, 0), pt(4, 0), pt(4, 3)
+    first = _line(1, b, a) if reverse else _line(1, a, b)
+    lines = [first, _line(2, b, d)]
+    (entry,) = fw.opening_placements(
+        lines, [_window(t=0.0 if reverse else 1.0)], {}, 2.5, 2.0, wall_thickness=0.1
+    )
+    length = math.dist(a, b)
+    # the wall it meets takes 5 cm (rounding to centimetres turns it by under a degree)
+    assert entry["window"]["width"] == pytest.approx(1.15 - 0.002, abs=2e-3)
+    assert length > 3.9

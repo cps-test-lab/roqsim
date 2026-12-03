@@ -71,7 +71,7 @@ import numpy as np
 
 from roqsim import exit_status
 from roqsim.document import refuse_unknown_keys
-from roqsim.floorplan_geometry import check_sketch, stamp_sketch
+from roqsim.floorplan_geometry import JOINT_INSET_M, check_sketch, stamp_sketch
 from roqsim_scenes import scene_manifest as scene_manifest_format
 from roqsim_scenes import scene_mesh_io as mio
 
@@ -280,9 +280,9 @@ def opening_placements(
     The opening geometry is :func:`resolve_openings`' (the same the walls are cut by), so a fill is
     placed by the opening's **centre** and the wall's yaw and sized by the opening itself.
 
-    A ``kind: window`` opening gets a ``window`` filling it exactly: ``width_m`` wide (less what of it
-    runs on into a wall it meets, :func:`clear_span`), from its ``sill_m`` to its head
-    (``height_m``), as deep as the wall. Its doors-map entry may set the look
+    A ``kind: window`` opening gets a ``window`` filling it: ``width_m`` wide (less what of it runs
+    on into a wall it meets, :func:`clear_span`), from its ``sill_m`` to its head (``height_m``), as
+    deep as the wall -- each 1 mm short at both sides, so no frame face lies in a wall face. Its doors-map entry may set the look
     (``frame``, ``glass``, ``color``, ``glass_color``), ``name`` and ``prefix``, or ``skip``.
 
     A door gets a swing leaf through the ``door`` plugin; ``hinge_side`` / ``swing`` / ``home`` /
@@ -316,19 +316,21 @@ def opening_placements(
         yaw = {"yaw": round(math.atan2(uy, ux), 5)}
         if op.kind == "window":
             # A window fits the part of the opening that is open: at a corner, not into the wall
-            # the opening runs on into.
+            # the opening runs on into. It keeps JOINT_INSET_M off the reveals and the wall's faces,
+            # so no face of its frame lies in a face of the wall, and is written precisely enough
+            # that rounding does not eat that inset.
             t0, t1 = clear_span(lines, idx, op.span, wall_thickness)
             t_m = (t0 + t1) / 2
             window = {
                 "prefix": entry.get("prefix", f"window_{did}_"),
                 "pose": {
-                    "position": {"x": round(x0 + ux * t_m, 3), "y": round(y0 + uy * t_m, 3)},
+                    "position": {"x": round(x0 + ux * t_m, 6), "y": round(y0 + uy * t_m, 6)},
                     "orientation": yaw,
                 },
-                "width": round(t1 - t0, 3),
-                "height": round(op.height_m - op.sill_m, 3),
-                "sill": round(op.sill_m, 3),
-                "depth": round(wall_thickness, 3),
+                "width": round(t1 - t0 - 2 * JOINT_INSET_M, 6),
+                "height": round(op.height_m - op.sill_m, 6),
+                "sill": round(op.sill_m, 6),
+                "depth": round(wall_thickness - 2 * JOINT_INSET_M, 6),
             }
             for key in _WINDOW_FORWARDED_KEYS:
                 if key in entry:

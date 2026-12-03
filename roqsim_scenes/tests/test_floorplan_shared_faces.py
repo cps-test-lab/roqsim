@@ -92,6 +92,13 @@ FLOORPLANS = {
             | {"kind": "window"}
         ],
     },
+    "window_off_the_millimetre_grid": {
+        "lines": [_line(1, (0, 0), (4.24, 0))],
+        "doors": [
+            {"id": 1, "line_id": 1, "t": 0.37, "width_m": 1.2, "sill_m": 0.9, "height_m": 2.1}
+            | {"kind": "window"}
+        ],
+    },
     "door_in_a_t_junction_stem": {
         "lines": [_line(1, (0, 0), (4, 0)), _line(2, (2, 0), (2, 3))],
         "doors": [{"id": 1, "line_id": 2, "t": 0.0, "width_m": 0.9}],

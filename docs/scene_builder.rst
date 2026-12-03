@@ -217,7 +217,7 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   ``sill_m`` (default 0, the floor) up to its **head** ``height_m`` (default the generator's
   ``--opening-h``, 2 m), on a wall at any angle, and leaves the wall standing below the sill and
   above the head (a lintel up to the wall top), each its own convex collider. Two openings may abut
-  but not overlap on the same wall (the hover preview turns red where they would); the generator
+  but not overlap (by more than 1 mm) on the same wall (the hover preview turns red where they would); the generator
   also refuses a sill not below its head, a head above the wall top (``--ceiling-h``) and an opening
   wider than its wall. ``kind`` says what fills it:
 
@@ -230,8 +230,8 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
     opening** (casing welded, no leaf, no hinge/actuator/ROS). A door opening above the floor is
     refused, since a door stands on the floor, unless it is ``skip``\ ped.
   - a **window** (``"kind": "window"``) gets the parametric ``window`` plugin, sized from the opening
-    itself: its width, sill and head, and the wall's thickness (at a corner, it stops at the face of
-    the wall it meets). Its ``--doors-map`` entry may set ``frame``, ``glass``, ``color``,
+    itself: its width, sill and head, and the wall's thickness, 1 mm short at each side (at a
+    corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``frame``, ``glass``, ``color``,
     ``glass_color``, ``name`` and ``prefix``.
 
   ``skip: true`` in the ``--doors-map`` emits no plugin at all, for an opening something else fills or
