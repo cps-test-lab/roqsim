@@ -323,7 +323,10 @@ def opening_placements(
             # so no face of its frame lies in a face of the wall, and is written precisely enough
             # that rounding does not eat that inset.
             depth = wall_thickness - 2 * JOINT_INSET_M
-            t0, t1 = clear_span(lines, idx, op.span, wall_thickness, depth)
+            try:
+                t0, t1 = clear_span(lines, idx, op.span, wall_thickness, depth)
+            except ValueError as err:
+                raise ValueError(f"door {did}: {err}") from None
             t_m = (t0 + t1) / 2
             # a default head on a wall lower than it is the wall top, as wall_pieces cuts it
             width = t1 - t0 - 2 * JOINT_INSET_M

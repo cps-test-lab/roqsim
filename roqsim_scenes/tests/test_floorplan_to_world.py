@@ -658,9 +658,10 @@ def test_main_refuses_an_opening_that_cannot_be_cut_or_filled(tmp_path, capsys, 
 def test_openings_a_rounded_millimetre_apart_are_not_an_overlap():
     # A sketch stores t rounded; two openings drawn to meet may then run 0.8 mm into each other.
     door = {"id": 1, "line_id": 1, "t": (1.5 + 0.0008 - 0.45) / 4, "width_m": 0.9}
-    assert (
-        len(fw.resolve_openings([_line(1, (0, 0), (4, 0))], [door, _window(t=2.1 / 4)], 2.0)) == 2
-    )
+    resolved = fw.resolve_openings([_line(1, (0, 0), (4, 0))], [door, _window(t=2.1 / 4)], 2.0)
+    (_, d), (_, w) = resolved
+    # they are made to meet, so nothing cut over them overlaps
+    assert w.span[0] == pytest.approx(d.span[1]) and w.span[1] == pytest.approx(2.7)
 
 
 def test_openings_that_meet_end_to_end_are_not_an_overlap():
@@ -770,3 +771,13 @@ def test_a_default_head_above_a_low_wall_is_a_full_height_opening():
     with pytest.raises(ValueError, match=re.escape("door 2: sill_m 1.1 m is not below the wall")):
         no_head = {k: v for k, v in _window(sill_m=1.1).items() if k != "height_m"}
         fw.wall_pieces(lines, [no_head], 1.0, 2.0, thickness=0.1)
+
+
+@pytest.mark.parametrize(
+    "other", [_line(2, (2, 0), (2, 3)), _line(2, (2, -1), (2, 1))], ids=["t_stem", "crossing"]
+)
+def test_a_wall_standing_in_a_window_opening_is_refused(other):
+    # No one window fills an opening a wall stands in; a part-filled hole must not pass silently.
+    lines = [_line(1, (0, 0), (4, 0)), other]
+    with pytest.raises(ValueError, match=re.escape("door 2: line 2 stands in it")):
+        fw.opening_placements(lines, [_window(width_m=1.5)], {}, 2.5, 2.0, wall_thickness=0.1)

@@ -1698,6 +1698,7 @@ class _SketchApp:
         build_point_rows(
             tk, self.door_frame, self.model.doors, self._delete_door, with_comment=False
         )
+        self._window_fields = []  # (window, its entries), read again on Send
         rows = self.door_frame.winfo_children()
         for door, row in zip(self.model.doors, rows, strict=True):
             if door.kind != "window":
@@ -1730,18 +1731,21 @@ class _SketchApp:
             for entry in fields.values():
                 for seq in ("<Return>", "<FocusOut>"):
                     entry.bind(seq, lambda e, d=door, f=fields: self._apply_window_dims(d, f))
+            self._window_fields.append((door, fields))
 
-    def _apply_window_dims(self, door: Door, fields: dict) -> None:
-        """Take a window row's typed width/sill/head, or say why not and show the kept values."""
+    def _apply_window_dims(self, door: Door, fields: dict) -> bool:
+        """Take a window row's typed width/sill/head, or say why not and show the kept values.
+
+        Returns whether the row holds what the window now has."""
         line = self.model.line_by_id(door.line_id)
         # A row outlives its opening for a moment when the list is rebuilt (undo, delete), and its
         # entries report losing focus as they go.
         if line is None or not any(d is door for d in self.model.doors):
-            return
+            return True
         try:
             values = {k: e.get().strip() for k, e in fields.items()}
         except self.tk.TclError:
-            return
+            return True
         others = [d for d in self.model.doors if d.line_id == door.line_id]
         error = window_dims_error(
             door, others, line.length_m, values["width"], values["sill"], values["head"]
@@ -1752,14 +1756,15 @@ class _SketchApp:
             for key, entry in fields.items():
                 entry.delete(0, "end")
                 entry.insert(0, "" if current[key] is None else f"{current[key]:g}")
-            return
+            return False
         new = {k: (None if v == "" else float(v)) for k, v in values.items()}
         if new == current:
-            return
+            return True
         self._push_undo()
         door.width_m, door.sill_m, door.height_m = new["width"], new["sill"], new["head"]
         self.status.config(text="")
         self._redraw()
+        return True
 
     def _rebuild_room_rows(self) -> None:
         # A colour chip with the id + a plain (background-less) name entry on the first line, then a
@@ -1867,6 +1872,10 @@ class _SketchApp:
 
     # -- submit / close --
     def _submit(self) -> None:
+        # A value typed into a window row and not yet confirmed (Send takes no focus) is taken
+        # now; one the generator would refuse keeps the window open with the reason shown.
+        if not all(self._apply_window_dims(d, f) for d, f in list(self._window_fields)):
+            return
         self.model.description = self.description.get("1.0", "end-1c").strip()
         write_result(self.json_out, self.comment.get("1.0", "end-1c"), self.model)
         self.exit_code = 0

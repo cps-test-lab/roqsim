@@ -186,12 +186,14 @@ def resolve_openings(
                 ),
             )
         )
-    _refuse_overlaps(lines, out)
+    _meet_or_refuse_overlaps(lines, out)
     return out
 
 
-def _refuse_overlaps(lines: list[dict], openings: list[tuple[int, Opening]]) -> None:
-    """Raise when two openings on one line overlap by more than ``_OPENING_OVERLAP_M``."""
+def _meet_or_refuse_overlaps(lines: list[dict], openings: list[tuple[int, Opening]]) -> None:
+    """Raise when two openings on one line overlap by more than ``_OPENING_OVERLAP_M``; two that
+    overlap by less are made to meet, the later one starting where the earlier ends, so no two
+    pieces cut over them share a face."""
     per_line: dict[int, list[Opening]] = {}
     for idx, op in openings:
         per_line.setdefault(idx, []).append(op)
@@ -203,6 +205,9 @@ def _refuse_overlaps(lines: list[dict], openings: list[tuple[int, Opening]]) -> 
                     f"doors {a.door_id} and {b.door_id} overlap on line {lines[idx]['id']}: "
                     f"{a.span[0]:.2f}..{a.span[1]:.2f} m and {b.span[0]:.2f}..{b.span[1]:.2f} m"
                 )
+            if b.span[0] < a.span[1]:
+                start, end = a.span[1], b.span[1]
+                b.t_m, b.width_m = (start + end) / 2, end - start
 
 
 def assign_doors(
@@ -352,7 +357,8 @@ def clear_span(
     ``depth`` deep, centred on the line, stays out of the other wall's box as :func:`wall_pieces`
     builds it (``thickness`` wide, run on past a corner), at a corner of any angle. A wall that
     meets the span nearer its upper end shortens that end, otherwise the lower one; a wall that
-    only touches the span within ``_JOINT_TOL_M`` leaves it as it is.
+    only touches the span within ``_JOINT_TOL_M`` leaves it as it is, and one standing in it away
+    from both ends raises ``ValueError``.
     """
     segs = line_segments(lines)
     reach = _corner_extensions(segs, thickness)
@@ -383,6 +389,11 @@ def clear_span(
         a, b = min(p[0] for p in band), max(p[0] for p in band)
         if b <= lo + _JOINT_TOL_M or a >= hi - _JOINT_TOL_M:
             continue  # beside the span, not in it
+        if a > lo + _JOINT_TOL_M and b < hi - _JOINT_TOL_M:
+            raise ValueError(
+                f"line {lines[j].get('id', '?')} stands in it {a:.2f}..{b:.2f} m along line "
+                f"{lines[idx].get('id', '?')}, so no one window can fill it"
+            )
         if (a + b) / 2 > (lo + hi) / 2:
             t1 = min(t1, a)
         else:
