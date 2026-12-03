@@ -1183,8 +1183,10 @@ class StateRecorder:
         runs = self._provenance.get("runs")
         if runs and self._stepped is not None:
             runs.append(self._stepped)
-        # The steps the file spans: from the first run's first to the last run's last.
-        self._provenance["stepped"] = [runs[0][0], runs[-1][1]] if runs else self._stepped
+        # Over several runs, each from time zero: the earliest and the latest step any run took.
+        self._provenance["stepped"] = (
+            [min(r[0] for r in runs), max(r[1] for r in runs)] if runs else self._stepped
+        )
         self._provenance["span"] = [self._first_t, self._last_t]
         try:
             # Events after the last sample are still the run's, and so are inputs.
