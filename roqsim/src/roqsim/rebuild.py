@@ -3,6 +3,12 @@
     roqsim rebuild --state run.mcap --list                      # what can be rebuilt, as JSON
     roqsim rebuild --state run.mcap --sensor 'robot/oakd*' --at 12.5 13.0
     roqsim rebuild --state run.mcap --from 8 --to 20 --rate 5 --output sensors.mcap
+    roqsim rebuild --state run.mcap --format rosbag --output run_rosbag
+
+**Formats.** ``--format roqsim``, the default, writes frames as roqsim's own types. Any other format
+is a package's: it registers a ``main(argv)`` under the ``roqsim.rebuild_formats`` entry-point group,
+and ``roqsim rebuild --format <name>`` hands it the command line without ``--format``, its options
+its own (``roqsim rebuild --format rosbag --help``). ``rosbag`` is ``roqsim_ros_messages``'.
 
 A run recorded with ``roqsim sim --record`` keeps the full MuJoCo state per sample, so a stream that
 is a function of that state -- a rendered frame, a ray cast -- need not be produced or stored while
@@ -31,7 +37,7 @@ buffers, as :meth:`roqsim.recording.Recording.range` re-poses one ``MjData``.
 
 **A frame is the sensor's payload**, in roqsim's own types (:mod:`roqsim.types`), stamped with the
 sim time it was drawn at. The ROS 2 message of a frame, the topic and frame id the run's bridge gave
-it and a ROS 2 bag of a whole recording are ``roqsim rosbag``'s (``roqsim_ros_messages``), which
+it and a ROS 2 bag of a whole recording are ``--format rosbag``'s (``roqsim_ros_messages``), which
 needs no ROS installed.
 
 **Which moments.** ``at`` takes sim times, each served by the sample nearest it (never interpolated:
@@ -113,7 +119,7 @@ class Stream:
     rate_hz: float
     #: What producing it costs (:meth:`roqsim.plugin.Plugin.output_cost`), ``None`` when cheap.
     cost: str | None
-    #: The endpoint itself, for a writer that needs its hints (``roqsim rosbag``).
+    #: The endpoint itself, for a writer that needs its hints (``--format rosbag``).
     endpoint: object = field(repr=False, compare=False, hash=False, default=None)
 
     def describe(self) -> dict:
@@ -541,7 +547,53 @@ def run_rebuild(
         }
 
 
+#: The entry-point group a package registers a ``--format`` in: a name and its ``main(argv)``.
+FORMATS_GROUP = "roqsim.rebuild_formats"
+#: The format this module writes itself.
+OWN_FORMAT = "roqsim"
+
+
+def formats() -> dict:
+    """Every ``--format`` installed: ``{name: entry point}``, this module's own left out."""
+    from .entry_points import entry_points
+
+    return {ep.name: ep for ep in entry_points(FORMATS_GROUP)}
+
+
+def _split_format(argv: list) -> tuple[str, list]:
+    """``--format NAME`` (or ``--format=NAME``) taken out of *argv*: the name and the rest."""
+    rest, name, it = [], OWN_FORMAT, iter(argv)
+    for arg in it:
+        if arg == "--format":
+            name = next(it, None)
+            if name is None:
+                raise SystemExit("roqsim rebuild: --format needs a name")
+        elif arg.startswith("--format="):
+            name = arg.split("=", 1)[1]
+        else:
+            rest.append(arg)
+    return name, rest
+
+
 def main(argv: list | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    name, rest = _split_format(argv)
+    if name != OWN_FORMAT:
+        installed = formats()
+        if name not in installed:
+            have = ", ".join([OWN_FORMAT, *sorted(installed)])
+            print(
+                f"roqsim rebuild: no format {name!r} is installed (installed: {have}). A format is "
+                f"a package's, registered under the {FORMATS_GROUP!r} entry-point group; "
+                "`rosbag` is roqsim_ros_messages'.",
+                file=sys.stderr,
+            )
+            return exit_status.BAD_INPUT
+        return installed[name].load()(rest)
+    return _main(rest)
+
+
+def _main(argv: list) -> int:
     parser = argparse.ArgumentParser(
         prog="roqsim rebuild",
         description=__doc__.split("\n")[0],
@@ -583,12 +635,18 @@ def main(argv: list | None = None) -> int:
         "--output",
         metavar="PATH",
         help="write the frames to this mcap file, as roqsim's own types (default: none kept); a "
-        "ROS 2 bag of a recording is `roqsim rosbag`",
+        "ROS 2 bag of a recording is `--format rosbag`",
     )
     parser.add_argument(
         "--list",
         action="store_true",
         help="print the streams and what would be rebuilt, rendering nothing",
+    )
+    parser.add_argument(
+        "--format",
+        metavar="NAME",
+        help=f"what to write: {OWN_FORMAT} (default, these options) or an installed format with "
+        f"options of its own, e.g. `--format rosbag --help` ({FORMATS_GROUP})",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)

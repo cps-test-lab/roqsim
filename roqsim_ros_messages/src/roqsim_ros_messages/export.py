@@ -1,9 +1,9 @@
 """Write a ROS 2 bag of what the simulator published in a run, from its recording; no ROS needed.
 
-    roqsim rosbag --state run.mcap --output run_rosbag            # every stream it can give exactly
-    roqsim rosbag --state run.mcap --list                         # what it would write, and why not
-    roqsim rosbag --state run.mcap --output scan_bag --stream /scan /odom
-    roqsim rosbag --state run.mcap --output bag --no-rebuild      # the stored streams; no GL needed
+    roqsim rebuild --state run.mcap --format rosbag --output run_rosbag   # every stream it gives exactly
+    roqsim rebuild --state run.mcap --format rosbag --list                # what it would write, and why not
+    roqsim rebuild --state run.mcap --format rosbag --output scan_bag --stream /scan /odom
+    roqsim rebuild --state run.mcap --format rosbag --output bag --no-rebuild   # stored only; no GL
 
 A recording (format 5) holds what crossed the simulator's boundary: every stored output as its
 endpoint gave it, the state at every tick of a rebuilt sensor, and what the run's ROS 2 bridge made
@@ -427,7 +427,7 @@ class Export:
         stop: float | None = None,
         rebuild: bool = True,
     ) -> dict:
-        """Write the bag to the directory *out*; returns the JSON record ``roqsim rosbag`` prints."""
+        """Write the bag to the directory *out*; returns the JSON record ``--format rosbag`` prints."""
         from mcap.writer import CompressionType, Writer
 
         plans = self.select(self.plan(rebuild=rebuild), patterns)
@@ -622,7 +622,7 @@ def run_export(
     transport: str | None = None,
     list_only: bool = False,
 ) -> dict:
-    """What ``roqsim rosbag`` does; returns the JSON record it prints."""
+    """What ``roqsim rebuild --format rosbag`` does; returns the JSON record it prints."""
     with Export(state, transport=transport) as export:
         if list_only:
             plans = export.select(export.plan(rebuild=rebuild), patterns)
@@ -639,9 +639,13 @@ def run_export(
         return export.write(output, patterns=patterns, start=start, stop=stop, rebuild=rebuild)
 
 
+#: How the command is typed: a format of ``roqsim rebuild`` (``roqsim.rebuild_formats``).
+PROG = "roqsim rebuild --format rosbag"
+
+
 def main(argv: list | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="roqsim rosbag",
+        prog=PROG,
         description=__doc__.split("\n")[0],
         epilog=exit_status.epilog(
             exit_status.BAD_INPUT,
@@ -687,12 +691,12 @@ def main(argv: list | None = None) -> int:
             list_only=args.list,
         )
     except RecordingError as err:
-        return exit_status.fail("roqsim rosbag", err)
+        return exit_status.fail(PROG, err)
     print(json.dumps(record))
     if record.get("refused") or any("refused" in t for t in record.get("topics", [])):
         for row in record.get("refused") or [t for t in record["topics"] if "refused" in t]:
             why = row.get("why") or row.get("refused")
-            print(f"roqsim rosbag: {row['topic']} refused: {why}", file=sys.stderr)
+            print(f"{PROG}: {row['topic']} refused: {why}", file=sys.stderr)
         return exit_status.RECORDING if not args.list else 0
     return 0
 

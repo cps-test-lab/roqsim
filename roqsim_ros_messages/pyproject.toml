@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "roqsim_ros_messages"
 version = "0.1.0"
-description = "roqsim's ROS 2 messages without ROS: the converters the ROS 2 bridge publishes with, CDR, and a ROS 2 bag written from a recording (roqsim rosbag)."
+description = "roqsim's ROS 2 messages without ROS: the converters the ROS 2 bridge publishes with, CDR, and a ROS 2 bag written from a recording (roqsim rebuild --format rosbag)."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
@@ -29,9 +29,9 @@ test = ["pytest>=7.0", "roqsim_sensors", "rosbags>=0.10"]
 [project.entry-points."roqsim.transports"]
 ros2 = "roqsim_ros_messages.typemap:describe"
 
-# `roqsim rosbag`.
-[project.entry-points."roqsim.commands"]
-rosbag = "roqsim_ros_messages.commands:rosbag"
+# `roqsim rebuild --format rosbag`.
+[project.entry-points."roqsim.rebuild_formats"]
+rosbag = "roqsim_ros_messages.export:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

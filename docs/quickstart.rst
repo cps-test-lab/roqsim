@@ -1132,7 +1132,7 @@ A camera's frames, its depth and a lidar's scans are a function of the recorded 
 not produce or keep them: ``roqsim rebuild`` produces them afterwards from ``roqsim sim --record``,
 through each sensor's own code -- its intrinsics, resolution, frame ids, depth encoding and its noise,
 drawn from the run's seed -- as the sensor's own payloads (``roqsim.types``). A ROS 2 bag of a whole
-recording, these streams converted to the messages the run's bridge published, is ``roqsim rosbag``
+recording, these streams converted to the messages the run's bridge published, is ``roqsim rebuild --format rosbag``
 (below):
 
 .. code-block:: bash
@@ -1174,10 +1174,10 @@ ROS installed (``roqsim_ros_messages``):
 
 .. code-block:: bash
 
-   roqsim rosbag --state run.mcap --output run_rosbag      # a rosbag2 directory: metadata.yaml + mcap
-   roqsim rosbag --state run.mcap --list                   # what it would write, and what it refuses
-   roqsim rosbag --state run.mcap --output odom_bag --stream /odom /tf --from 10 --to 20
-   roqsim rosbag --state run.mcap --output bag --no-rebuild   # the stored streams only; no GL
+   roqsim rebuild --state run.mcap --format rosbag --output run_rosbag   # rosbag2 dir: metadata.yaml + mcap
+   roqsim rebuild --state run.mcap --format rosbag --list                # what it would write and refuse
+   roqsim rebuild --state run.mcap --format rosbag --output odom_bag --stream /odom /tf --from 10 --to 20
+   roqsim rebuild --state run.mcap --format rosbag --output bag --no-rebuild   # stored only; no GL
 
 It writes what the run's ROS 2 bridge published, as the recording says the bridge bound it
 (``roqsim.transports``: its namespace, ``frame_prefix``, ``strip_namespace``, each topic): every
@@ -1201,7 +1201,7 @@ time zero; the bag is the first, up to the first reset, and the record says so (
 
 .. code-block:: text
 
-   $ roqsim rosbag --state run.mcap --output run_rosbag | jq '.topics[]'
+   $ roqsim rebuild --state run.mcap --format rosbag --output run_rosbag | jq '.topics[]'
    {"topic": "/odom", "type": "nav_msgs/msg/Odometry", "source": "stored",
     "endpoints": ["robot/diff_drive/odom"], "every_steps": 2, "messages": ...}
    {"topic": "/tf", "type": "tf2_msgs/msg/TFMessage", "source": "derived", ...}

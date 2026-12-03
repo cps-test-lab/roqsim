@@ -1,4 +1,4 @@
-"""roqsim rosbag: a ROS 2 bag of what the run's bridge published, from the run's recording.
+"""roqsim rebuild --format rosbag: a ROS 2 bag of what the run's bridge published, from the run's recording.
 
 The bridge here is a stand-in that binds and records as the ROS 2 bridge does -- the type table's
 own resolution, the frame prefix, the TF it derives, the clock -- without rclpy; the ROS 2 bridge's
@@ -22,6 +22,7 @@ from roqsim.config import load_config
 from roqsim.engine import Engine
 from roqsim.endpoint import path_of
 from roqsim.plugin import Plugin
+from roqsim.rebuild import main as rebuild_main
 from roqsim_ros_messages import fills, typemap
 from roqsim_ros_messages import msg as M
 from roqsim_ros_messages.export import main, run_export
@@ -261,7 +262,8 @@ def test_a_stored_only_export_needs_no_rebuild(tmp_path, capsys):
     assert "--no-rebuild" in sources["/rgbd_camera/image_raw"]["left_out"]
     assert "refused" not in sources["/rgbd_camera/image_raw"]
     bag = tmp_path / "stored_only"
-    assert main(["--state", str(state), "--output", str(bag), "--no-rebuild"]) == 0
+    # As typed: a format of `roqsim rebuild`, its options handed on.
+    assert rebuild_main(["--state", str(state), "--format", "rosbag", "--output", str(bag), "--no-rebuild"]) == 0
     record = json.loads(capsys.readouterr().out)
     assert not record["refused"] and "/odom" in {t["topic"] for t in record["topics"]}
     assert all("rebuilt" not in k for k in record["timing"]["sources_s"])
