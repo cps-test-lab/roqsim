@@ -196,7 +196,7 @@ for the slowest cell; `shutdown` still runs and files still flush.
 
 ## Extend it
 
-Among the entry-point groups, each read by the core and declared by the provider:
+Some of the entry-point groups, each read by the core and declared by the provider:
 
 | group | contributes |
 |-------|-------------|
