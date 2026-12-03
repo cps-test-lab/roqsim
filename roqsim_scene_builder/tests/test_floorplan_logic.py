@@ -433,6 +433,8 @@ def test_door_fits_takes_each_openings_own_width():
         ("1.0", "2.1", "2.1", "sill must be below the head"),
         ("4.5", "0.9", "2.1", "does not fit"),
         ("3.0", "0.9", "2.1", "overlap another opening"),
+        ("0.1", "0.9", "2.1", "more than 0.1 m wide and high"),
+        ("1.0", "2.05", "2.1", "more than 0.1 m wide and high"),
     ],
 )
 def test_window_dims_error_says_what_the_generator_would_refuse(width, sill, head, expect):

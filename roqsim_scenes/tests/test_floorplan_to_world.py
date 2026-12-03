@@ -719,3 +719,39 @@ def test_a_window_at_a_corner_stops_at_the_wall_at_any_angle(deg, reverse):
     # the wall it meets takes 5 cm (rounding to centimetres turns it by under a degree)
     assert entry["window"]["width"] == pytest.approx(1.15 - 0.002, abs=2e-3)
     assert length > 3.9
+
+
+@pytest.mark.parametrize("deg", [30, 45, 60, 80, 100, 120, 135, 150])
+def test_a_windows_frame_stays_out_of_the_wall_at_a_corner_of_any_angle(deg):
+    # Line 1 runs to the corner at (4, 0); line 2 leaves it at `deg` to line 1's way back.
+    a = math.radians(180 - deg)
+    far = (round(4 + 3 * math.cos(a), 2), round(3 * math.sin(a), 2))
+    lines = [_line(1, (0, 0), (4, 0)), _line(2, (4, 0), far)]
+    (entry,) = fw.opening_placements(lines, [_window(t=1.0)], {}, 2.5, 2.0, wall_thickness=0.1)
+    w = entry["window"]
+    cx, half_w, half_d = w["pose"]["position"]["x"], w["width"] / 2, w["depth"] / 2
+    frame = [(cx + sx * half_w, sy * half_d) for sx in (-1, 1) for sy in (-1, 1)]
+    # the other wall's box, as built: 0.1 m thick, run on past the corner as wall_pieces runs it
+    ux, uy = (far[0] - 4) / math.dist((4, 0), far), far[1] / math.dist((4, 0), far)
+    run_on = (0.05 * (1 - abs(ux)) - 0.001) / abs(uy)
+    for x, y in frame:
+        along = (x - 4) * ux + y * uy
+        across = abs(-(x - 4) * uy + y * ux)
+        assert across >= 0.05 - 1e-6 or along <= -run_on + 1e-6, (deg, (x, y))
+    assert w["width"] > 0.5  # and it is only shortened, not dropped
+
+
+@pytest.mark.parametrize(
+    ("opening", "expect"),
+    [
+        (_window(width_m=0.1), "leaves no glass inside its 0.05 m frame"),
+        (_window(sill_m=2.05), "leaves no glass inside its 0.05 m frame"),
+        (_window(width_m=0.1, t=1.0), "once the wall at the corner is taken off"),
+        (_window(width_m=0.0), "width_m 0 is not a width"),
+        (_window(width_m=-1.0), "width_m -1 is not a width"),
+        (_window(sill_m=float("nan")), "must be finite numbers"),
+    ],
+)
+def test_opening_placements_refuse_a_window_with_no_glass_or_no_width(opening, expect):
+    with pytest.raises(ValueError, match=re.escape(expect)):
+        fw.opening_placements(_ROOM, [opening], {}, 2.5, 2.0, wall_thickness=0.1)

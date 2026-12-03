@@ -132,7 +132,7 @@ def resolve_openings(
     nearest-wall guessing; the centre is clamped so the whole width stays on the wall. Its head is
     ``height_m`` if it sets one, else ``opening_h``; its sill is ``sill_m`` (default 0). A
     ``ValueError`` names the opening when it cannot be cut as stated: an unknown line or ``kind``, a
-    line shorter than the opening, a sill below the floor or not below the head, or two openings
+    value that is not a finite number, a width not above 0, a line shorter than the opening, a sill below the floor or not below the head, or two openings
     overlapping on one line by more than 1 mm. An opening that cannot be cut must not silently vanish or merge.
     """
     by_id = {int(x["id"]): i for i, x in enumerate(lines)}
@@ -145,6 +145,10 @@ def resolve_openings(
             sill = float(d.get("sill_m", 0.0))
         except (TypeError, ValueError) as err:
             raise ValueError(f"door {did}: {err}") from None
+        if not all(math.isfinite(v) for v in (t, width, head, sill)):
+            raise ValueError(f"door {did}: t, width_m, height_m and sill_m must be finite numbers")
+        if width <= 0:
+            raise ValueError(f"door {did}: width_m {width:g} is not a width")
         kind = d.get("kind", "door")
         if kind not in OPENING_KINDS:
             raise ValueError(f"door {did}: kind {kind!r} is not one of {', '.join(OPENING_KINDS)}")
@@ -331,63 +335,66 @@ def wall_pieces(
 
 
 def clear_span(
-    lines: list[dict], idx: int, span: tuple[float, float], thickness: float
+    lines: list[dict], idx: int, span: tuple[float, float], thickness: float, depth: float = 0.0
 ) -> tuple[float, float]:
     """``span`` (metres along line ``idx``) without the ends that lie inside another wall.
 
     An opening that reaches a corner runs on into the wall it meets, where nothing of it can be
-    seen. What fills the opening fits the part that is open: each end is drawn back to where the
-    line's centre leaves the other wall's box as :func:`wall_pieces` builds it, run on past a corner
-    included -- so the line's centre lies well inside it, at a corner of any angle.
+    seen. What fills the opening fits the part that is open: each end is drawn back until a box
+    ``depth`` deep, centred on the line, stays out of the other wall's box as :func:`wall_pieces`
+    builds it (``thickness`` wide, run on past a corner), at a corner of any angle. A wall that
+    meets the span nearer its upper end shortens that end, otherwise the lower one; a wall that
+    only touches the span within ``_JOINT_TOL_M`` leaves it as it is.
     """
     segs = line_segments(lines)
     reach = _corner_extensions(segs, thickness)
     (x0, y0), (x1, y1) = segs[idx]
     length = math.hypot(x1 - x0, y1 - y0)
     ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    nx, ny = -uy, ux
+    lo, hi = span
     t0, t1 = span
     for j, (p0, p1) in enumerate(segs):
         n = math.dist(p0, p1)
         if j == idx or n <= 0:
             continue
         vx, vy = (p1[0] - p0[0]) / n, (p1[1] - p0[1]) / n
-        built = (
+        built = _footprint(
             (p0[0] - vx * reach[j][0], p0[1] - vy * reach[j][0]),
             (p1[0] + vx * reach[j][1], p1[1] + vy * reach[j][1]),
+            thickness,
         )
-        inside = _clip_to_polygon(
-            (x0 + ux * t0, y0 + uy * t0), (ux, uy), t1 - t0, _footprint(*built, thickness)
-        )
-        if inside is None:
+        # The part of the other wall's box within the band the filling box sweeps along the line
+        # (its depth, or the line itself), in metres along the line.
+        local = [
+            ((px - x0) * ux + (py - y0) * uy, (px - x0) * nx + (py - y0) * ny) for px, py in built
+        ]
+        band = _clip_half(_clip_half(local, (0.0, 1.0), depth / 2), (0.0, -1.0), depth / 2)
+        if not band:
             continue
-        a, b = t0 + inside[0], t0 + inside[1]
-        if a <= t0 + _JOINT_TOL_M and b < t1:
-            t0 = b
-        elif b >= t1 - _JOINT_TOL_M and a > t0:
-            t1 = a
+        a, b = min(p[0] for p in band), max(p[0] for p in band)
+        if b <= lo + _JOINT_TOL_M or a >= hi - _JOINT_TOL_M:
+            continue  # beside the span, not in it
+        if (a + b) / 2 > (lo + hi) / 2:
+            t1 = min(t1, a)
+        else:
+            t0 = max(t0, b)
     return t0, t1
 
 
-def _clip_to_polygon(origin, direction, length, polygon):
-    """The ``(s0, s1)`` of ``origin + s * direction``, ``0 <= s <= length``, inside the convex
-    counter-clockwise ``polygon`` with some extent, or ``None`` (Cyrus-Beck)."""
-    s0, s1 = 0.0, length
+def _clip_half(polygon, normal, limit):
+    """The part of ``polygon`` where ``normal . p <= limit`` (Sutherland-Hodgman, one edge)."""
+    out = []
     for i in range(len(polygon)):
-        (ax, ay), (bx, by) = polygon[i], polygon[(i + 1) % len(polygon)]
-        # inward normal of a counter-clockwise edge
-        nx, ny = -(by - ay), bx - ax
-        num = nx * (origin[0] - ax) + ny * (origin[1] - ay)
-        den = nx * direction[0] + ny * direction[1]
-        if abs(den) < 1e-9:  # parallel to this edge: inside unless clearly beyond it
-            if num < -1e-9:
-                return None
-            continue
-        s = -num / den
-        if den > 0:
-            s0 = max(s0, s)
-        else:
-            s1 = min(s1, s)
-    return (s0, s1) if s1 - s0 > _JOINT_TOL_M else None
+        p, q = polygon[i], polygon[(i + 1) % len(polygon)]
+        dp = normal[0] * p[0] + normal[1] * p[1] - limit
+        dq = normal[0] * q[0] + normal[1] * q[1] - limit
+        if dp <= _JOINT_TOL_M:
+            out.append(p)
+        if (dp < -_JOINT_TOL_M and dq > _JOINT_TOL_M) or (dp > _JOINT_TOL_M and dq < -_JOINT_TOL_M):
+            f = dp / (dp - dq)
+            out.append((p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f))
+    return out
 
 
 #: m: how far apart two wall boxes keep their faces where they meet. A render cannot show 1 mm, and

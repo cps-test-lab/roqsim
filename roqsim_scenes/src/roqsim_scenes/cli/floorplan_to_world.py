@@ -126,6 +126,7 @@ _DOOR_MAP_KEYS = (
 #: size and place come from the opening itself, so they are not keys here.
 _WINDOW_FORWARDED_KEYS = ("frame", "glass", "color", "glass_color")
 _WINDOW_MAP_KEYS = ("skip", "name", "prefix", *_WINDOW_FORWARDED_KEYS)
+_WINDOW_FRAME_M = 0.05  # the window plugin's default frame border
 #: A doors-map key that stated a door's start state outside ``home:``, and what to write instead.
 _DOOR_START_KEYS = {"open": "home: {openness: <0..1>}"}
 
@@ -282,7 +283,8 @@ def opening_placements(
 
     A ``kind: window`` opening gets a ``window`` filling it: ``width_m`` wide (less what of it runs
     on into a wall it meets, :func:`clear_span`), from its ``sill_m`` to its head (``height_m``), as
-    deep as the wall -- each 1 mm short at both sides, so no frame face lies in a wall face. Its doors-map entry may set the look
+    deep as the wall -- each 1 mm short at both sides, so no frame face lies in a wall face. A
+    window that leaves no glass inside its frame raises ``ValueError``. Its doors-map entry may set the look
     (``frame``, ``glass``, ``color``, ``glass_color``), ``name`` and ``prefix``, or ``skip``.
 
     A door gets a swing leaf through the ``door`` plugin; ``hinge_side`` / ``swing`` / ``home`` /
@@ -319,18 +321,27 @@ def opening_placements(
             # the opening runs on into. It keeps JOINT_INSET_M off the reveals and the wall's faces,
             # so no face of its frame lies in a face of the wall, and is written precisely enough
             # that rounding does not eat that inset.
-            t0, t1 = clear_span(lines, idx, op.span, wall_thickness)
+            depth = wall_thickness - 2 * JOINT_INSET_M
+            t0, t1 = clear_span(lines, idx, op.span, wall_thickness, depth)
             t_m = (t0 + t1) / 2
+            width, height = t1 - t0 - 2 * JOINT_INSET_M, op.height_m - op.sill_m
+            frame = float(entry.get("frame", _WINDOW_FRAME_M))
+            if min(width, height) <= 2 * frame:
+                raise ValueError(
+                    f"door {did}: a window {width:.3f} m wide and {height:.3f} m high leaves no "
+                    f"glass inside its {frame:g} m frame"
+                    + (" once the wall at the corner is taken off" if t1 - t0 < op.width_m else "")
+                )
             window = {
                 "prefix": entry.get("prefix", f"window_{did}_"),
                 "pose": {
                     "position": {"x": round(x0 + ux * t_m, 6), "y": round(y0 + uy * t_m, 6)},
                     "orientation": yaw,
                 },
-                "width": round(t1 - t0 - 2 * JOINT_INSET_M, 6),
-                "height": round(op.height_m - op.sill_m, 6),
+                "width": round(width, 6),
+                "height": round(height, 6),
                 "sill": round(op.sill_m, 6),
-                "depth": round(wall_thickness - 2 * JOINT_INSET_M, 6),
+                "depth": round(depth, 6),
             }
             for key in _WINDOW_FORWARDED_KEYS:
                 if key in entry:

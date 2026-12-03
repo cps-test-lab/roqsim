@@ -73,6 +73,7 @@ _DOOR_WIDTH_M = 0.9  # standard door(-opening) width; fixed for now (used as a d
 _WINDOW_WIDTH_M = 1.2
 _WINDOW_SILL_M = 0.9
 _WINDOW_HEAD_M = 2.1
+_WINDOW_FRAME_M = 0.05  # the frame border of the window the generator fills it with
 _SPLIT_END_MARGIN_M = (
     0.1  # a wall end this close to a line's end snaps to it, not splits (method default)
 )
@@ -703,6 +704,9 @@ def window_dims_error(
         return "The sill cannot be below the floor."
     if head is not None and sill >= head:
         return "The sill must be below the head."
+    # the generator's window has a 5 cm frame, which must leave some glass
+    if width <= 2 * _WINDOW_FRAME_M or (head is not None and head - sill <= 2 * _WINDOW_FRAME_M):
+        return f"A window must be more than {2 * _WINDOW_FRAME_M:g} m wide and high."
     if width > length:
         return f"A {width:g} m window does not fit on a {length:.2f} m wall."
     if not door_fits([(o.t, o.width_m) for o in others if o is not door], length, door.t, width):
