@@ -143,7 +143,7 @@ def _world(tmp_path):
     return path
 
 
-def _run(tmp_path, *, steps=300, ticks=True):
+def _run(tmp_path, *, steps=300, ticks=True, then=0):
     world = _world(tmp_path)
     cfg = load_config(str(world))
     bridge = FakeRos2({"frame_prefix": "r1"}, name="ros2_bridge")
@@ -164,6 +164,13 @@ def _run(tmp_path, *, steps=300, ticks=True):
         engine.ctx.data.xfrc_applied[box, 1] = 30.0
         engine.step()
         rec.sample(engine.ctx)
+    if then:
+        # A scenario's reset of the world it has: the recorder is told and goes on in the same file.
+        engine.reset()
+        rec.on_reset()
+        for _ in range(then):
+            engine.step()
+            rec.sample(engine.ctx)
     rec.close()
     engine.shutdown()
     return tmp_path / "run.mcap", bridge.published
@@ -258,6 +265,19 @@ def test_a_stored_only_export_needs_no_rebuild(tmp_path, capsys):
     record = json.loads(capsys.readouterr().out)
     assert not record["refused"] and "/odom" in {t["topic"] for t in record["topics"]}
     assert all("rebuilt" not in k for k in record["timing"]["sources_s"])
+
+
+def test_a_bag_ends_at_the_first_reset(tmp_path):
+    state, _ = _run(tmp_path, steps=120, then=80)
+    record = run_export(state, tmp_path / "bag")
+    assert record["source"]["resets"] == 1 and record["source"]["until_reset"] is True
+    assert not record["refused"]
+    for topic, messages in _read(tmp_path / "bag").items():
+        stamps = [t for t, _, _ in messages]
+        assert stamps == sorted(stamps), topic
+        assert stamps[-1] <= 1_200_000_000, topic  # the first run's last step, 1.2 s
+    clock = _read(tmp_path / "bag")["/clock"]
+    assert len(clock) == 120
 
 
 def test_a_recording_with_no_ros_2_bridge_is_refused(tmp_path):

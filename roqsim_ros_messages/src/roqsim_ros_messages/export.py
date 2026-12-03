@@ -28,6 +28,11 @@ nearby sample: an output the recording did not keep, a rebuilt one without its t
 message type this package has no definition of, a bridge rate the recording's grid does not hold.
 The other streams are written, and the exit status says something was refused.
 
+**A bag is one run.** A recording written over a reset (a scenario that resets the world it has)
+holds several runs, each starting at time zero. The bag is the first, up to the first reset; the
+record says how many resets the recording holds (``source.resets``) and that the bag ends at the
+first (``source.until_reset``).
+
 The output is a rosbag2 directory: ``metadata.yaml`` and one mcap file (``ros2`` profile, ``cdr``,
 zstd-compressed chunks), the layout ``ros2 bag record -s mcap`` leaves.
 """
@@ -134,7 +139,8 @@ class Export:
     """A recording opened for export; see the module docstring."""
 
     def __init__(self, state: str | Path, *, transport: str | None = None) -> None:
-        self.recording = open_recording(state)
+        # The first run alone: a bag over a reset would hold two runs' messages at the same stamps.
+        self.recording = open_recording(state, until_reset=True)
         self.state = Path(state)
         rec = self.recording
         bridges = [t for t in rec.transports if t.get("backend") == "ros2"]
@@ -507,6 +513,8 @@ class Export:
                 "run": rec.meta.get("run"),
                 "seed": rec.meta.get("seed"),
                 "span": [lo, hi],
+                "resets": rec.resets,
+                "until_reset": bool(rec.resets),
             },
             "transport": {
                 "backend": "ros2",
@@ -620,6 +628,7 @@ def run_export(
             plans = export.select(export.plan(rebuild=rebuild), patterns)
             return {
                 "source": str(state),
+                "resets": export.recording.resets,
                 "transport": export.bridge.get("plugin"),
                 "topics": [
                     {k: v for k, v in p.describe().items() if k != "messages"} for p in plans

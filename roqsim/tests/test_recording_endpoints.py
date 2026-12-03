@@ -162,6 +162,52 @@ def test_a_recording_begun_mid_run_keeps_each_output_on_the_steps_counted_from_t
         assert all((step - 1) % every == 0 for step in steps), (name, steps)
 
 
+def _two_runs(tmp_path, *, told: bool):
+    """37 steps, a reset, 20 steps, in one file; ``told`` as the scenario adapter tells the
+    recorder, else as a reset the recorder only meets in the times."""
+    with _engine() as engine:
+        engine.reset()
+        rec = StateRecorder(engine.ctx, tmp_path / "run.mcap", snap_fps(25, 0.01), world="w")
+        for _ in range(37):
+            engine.step()
+            rec.sample(engine.ctx)
+        engine.reset()
+        if told:
+            rec.on_reset()
+        for _ in range(20):
+            engine.step()
+            rec.sample(engine.ctx)
+        rec.close()
+    return tmp_path / "run.mcap"
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_opened_until_the_reset_a_recording_is_its_first_run_alone(tmp_path, told):
+    path = _two_runs(tmp_path, told=told)
+    whole = open_recording(path)
+    assert whole.resets == 1
+    assert len(whole.output("producer/fast")) == 19 + 10
+
+    first = open_recording(path, until_reset=True)
+    assert first.resets == 1
+    for name, every in (("fast", 2), ("mid", 4), ("slow", 10)):
+        steps = [round(t / 0.01) for t, _ in first.output(f"producer/{name}")]
+        assert steps == list(range(1, 38, every)), name
+    assert len(first.output("producer/mount")) == 1
+    assert float(first.times[-1]) <= 0.37 + 1e-9 and np.all(np.diff(first.times) > 0)
+    last = first.meta["stepped"][1]
+    # Told of the reset, the recorder noted the run's last step; otherwise it is the last message.
+    assert last == pytest.approx(0.37)
+
+
+def test_a_recording_without_a_reset_says_none_and_opens_whole_either_way(tmp_path):
+    with _engine() as engine:
+        _run(tmp_path, engine, steps=30)
+    assert open_recording(tmp_path / "run.mcap").resets == 0
+    first = open_recording(tmp_path / "run.mcap", until_reset=True)
+    assert first.resets == 0 and len(first.output("producer/fast")) == 15
+
+
 def test_every_endpoint_says_how_it_is_kept_and_why(tmp_path):
     with _engine() as engine:
         rec, _ = _run(tmp_path, engine, steps=10)

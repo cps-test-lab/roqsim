@@ -40,17 +40,13 @@ from dataclasses import dataclass, field
 
 from . import payload as P
 from .endpoint import path_of
-from .mcap_format import json_bytes, ns
+from .mcap_format import INPUTS, OUTPUTS, json_bytes, ns
 from .rates import snap_rate
 
 log = logging.getLogger(__name__)
 
 #: The bytes per simulated second up to which an output costing a ray cast is stored, not rebuilt.
 STORE_BUDGET_BYTES_PER_S = 64 * 1024
-
-#: Channel prefixes.
-OUTPUTS = "outputs/"
-INPUTS = "inputs/"
 
 STORED = "stored"
 REBUILT = "rebuilt"

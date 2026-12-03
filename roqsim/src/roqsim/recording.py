@@ -104,9 +104,13 @@ class Recording:
         topics: dict | None = None,
         metadata: dict | None = None,
         ticks: np.ndarray | None = None,
+        resets: int = 0,
     ) -> None:
         self.path = path
         self.meta = meta
+        #: How often the run was reset while the file was written. Opened ``until_reset``, the
+        #: recording holds the run before the first of them.
+        self.resets = resets
         # Only READER_VERSION is read: a newer record and an older one are both refused, and a
         # provenance without a version is not a recording.
         if "format_version" not in meta:
@@ -797,8 +801,13 @@ def _reads_from(read, plugin) -> bool:
     return False
 
 
-def open_recording(path: str | Path) -> Recording:
+def open_recording(path: str | Path, *, until_reset: bool = False) -> Recording:
     """Open a recording, validating its shape before anything expensive happens.
+
+    A file written over a reset holds several runs (:func:`roqsim.mcap_format.read_contents`);
+    :attr:`Recording.resets` says how many resets it saw. With ``until_reset`` the recording is the
+    first run alone, up to the first reset: its samples, ticks, outputs and inputs, and
+    ``meta["stepped"]`` the steps that run took.
 
     Reads the file with :mod:`roqsim.mcap_format`'s own framing loop, so a file left by a killed run
     -- no summary, possibly a torn last chunk -- opens and yields every sample of the chunks that were
@@ -821,7 +830,7 @@ def open_recording(path: str | Path) -> Recording:
             f"{path} is {what}: a recording is an mcap file starting with its magic bytes."
         )
     try:
-        contents = read_contents(data)
+        contents = read_contents(data, until_reset=until_reset)
     except RecordingError as err:
         raise RecordingError(f"{path}: {err}") from err
     if contents.profile != PROFILE:
@@ -836,6 +845,8 @@ def open_recording(path: str | Path) -> Recording:
             "A run killed before its first sample leaves no recording at all; this file was written "
             "by something else."
         )
+    if until_reset and contents.resets:
+        meta = dict(meta, stepped=_first_run_steps(meta, contents))
     roster = contents.json_metadata(META_ENTITIES)
     entities = roster.get("entities") if isinstance(roster, dict) else None
     states = contents.messages.get(CHANNEL_STATE) or []
@@ -885,7 +896,23 @@ def open_recording(path: str | Path) -> Recording:
         topics=dict(contents.topics),
         metadata=metadata,
         ticks=ticks,
+        resets=contents.resets,
     )
+
+
+def _first_run_steps(meta: dict, contents) -> list[float] | None:
+    """The first and last step of the first run: as the recorder noted them where it was told of
+    the reset (``runs``), else the span of the state and output messages kept."""
+    runs = meta.get("runs")
+    if runs:
+        return list(runs[0])
+    times = [
+        m.log_time / 1e9
+        for topic, messages in contents.messages.items()
+        if topic == CHANNEL_STATE or topic.startswith(OUTPUTS)
+        for m in messages
+    ]
+    return [min(times), max(times)] if times else None
 
 
 def _payload_class(name: str | None):

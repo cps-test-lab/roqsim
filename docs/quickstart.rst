@@ -1195,6 +1195,10 @@ a rebuilt one whose tick states were left out (``--no-record-ticks``), a type ``
 has no definition of, a bridge rate the recording's grid does not hold. The rest is written and the
 exit status is ``4``.
 
+A bag is one run. A recording a scenario went on writing over a reset holds several runs, each from
+time zero; the bag is the first, up to the first reset, and the record says so (``source.resets``,
+``source.until_reset``). ``open_recording(path, until_reset=True)`` reads a recording the same way.
+
 .. code-block:: text
 
    $ roqsim rosbag --state run.mcap --output run_rosbag | jq '.topics[]'

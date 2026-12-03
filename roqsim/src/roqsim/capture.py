@@ -1115,6 +1115,10 @@ class StateRecorder:
         that took 4 s of rebuilding is exactly the kind of thing this column exists to show.
         """
         self._next_due = 0.0
+        if self._stepped is not None:
+            # The steps the run that just ended took, so a reader of that run alone knows its end.
+            self._provenance.setdefault("runs", []).append(self._stepped)
+            self._stepped = None
 
     def replay(self, ctx):
         """Yield ``(sim_time, data)`` for every sample taken, posed on ``ctx``'s **live** model.
@@ -1176,7 +1180,11 @@ class StateRecorder:
         self._provenance["endpoint_rates"] = _endpoint_rate_record(self._ctx)
         self._provenance["samples"] = self._count
         self._provenance["tick_samples"] = self._tick_count
-        self._provenance["stepped"] = self._stepped
+        runs = self._provenance.get("runs")
+        if runs and self._stepped is not None:
+            runs.append(self._stepped)
+        # The steps the file spans: from the first run's first to the last run's last.
+        self._provenance["stepped"] = [runs[0][0], runs[-1][1]] if runs else self._stepped
         self._provenance["span"] = [self._first_t, self._last_t]
         try:
             # Events after the last sample are still the run's, and so are inputs.

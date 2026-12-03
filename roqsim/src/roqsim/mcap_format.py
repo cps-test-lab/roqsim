@@ -60,6 +60,10 @@ CHANNEL_CLOCK = "clock"
 #: The extra state samples: at every tick of a rebuilt sensor, the state the step received (after
 #: every ``pre_step``, before ``mj_step``), in float64. The ``state`` channel stays evenly spaced.
 CHANNEL_STATE_TICKS = "state_ticks"
+#: Channel prefixes of the stored outputs and the applied inputs, one channel per endpoint path
+#: (:mod:`roqsim.endpoint_record`).
+OUTPUTS = "outputs/"
+INPUTS = "inputs/"
 #: Its message encoding: little-endian ``f64 t, f64 w, f64[state_size]``.
 STATE64_ENCODING = "roqsim.state64"
 #: What plugins reported as it happened (:mod:`roqsim.events`), one message per event, its log time
@@ -480,6 +484,8 @@ class Contents:
     topics: dict[str, Channel] = field(default_factory=dict)
     finished: bool = False
     unknown_channel: int = 0
+    #: How often the run was reset while the file was written: a channel whose time did not advance.
+    resets: int = 0
 
     def json_metadata(self, name: str):
         """The JSON document of the last metadata record called ``name``, or ``None``."""
@@ -492,15 +498,38 @@ class Contents:
             raise RecordingError(f"metadata {name!r} is not JSON ({err})") from err
 
 
-def read_contents(buf) -> Contents:
-    """Read a whole recording's bytes into :class:`Contents`."""
+def _advances(topic: str) -> bool:
+    """Whether *topic*'s messages are stamped with the step that wrote them, each later than the
+    one before within a run: the states and the stored outputs. An input is stamped where it
+    applied and an event where it happened, so neither says where a run ends."""
+    return topic in (CHANNEL_STATE, CHANNEL_STATE_TICKS) or topic.startswith(OUTPUTS)
+
+
+def read_contents(buf, *, until_reset: bool = False) -> Contents:
+    """Read a whole recording's bytes into :class:`Contents`.
+
+    A file written over a reset holds several runs one after the other, each starting at time
+    zero. Where a run ends is read from the file's order: the first message of a state or output
+    channel whose time is not later than that channel's last. ``resets`` counts them; with
+    ``until_reset`` the messages from the first one on are left out, so the contents are the first
+    run's alone. Metadata is read to the end either way.
+    """
     out = Contents(finished=is_finished_bytes(buf))
+    latest: dict[int, int] = {}
     for opcode, body in iter_records(buf):
         if opcode == Opcode.MESSAGE:
             message = parse_message(body)
             channel = out.channels.get(message.channel_id)
             if channel is None:
                 out.unknown_channel += 1
+                continue
+            if _advances(channel.topic):
+                last = latest.get(message.channel_id)
+                if last is not None and message.log_time <= last:
+                    out.resets += 1
+                    latest.clear()
+                latest[message.channel_id] = message.log_time
+            if until_reset and out.resets:
                 continue
             out.messages.setdefault(channel.topic, []).append(message)
         elif opcode == Opcode.CHANNEL:
