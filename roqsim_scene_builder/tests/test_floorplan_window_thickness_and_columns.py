@@ -173,3 +173,13 @@ def test_a_bad_thickness_keeps_the_window_open(app):
     window._submit()
     assert window.exit_code == 3 and not out.exists()
     assert "thicker than 0" in window.status.cget("text")
+
+
+def test_a_refused_column_size_shows_the_kept_values_again(app):
+    window, _ = app
+    col, fields = window._column_fields[0]
+    fields["width"].delete(0, "end")
+    fields["width"].insert(0, "-1")
+    assert window._apply_column_dims(col, fields) is False
+    assert "C1" in window.status.cget("text")
+    assert fields["width"].get() == "0.3" and col.width_m == 0.3

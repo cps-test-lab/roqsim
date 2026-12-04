@@ -2077,6 +2077,16 @@ class _SketchApp:
         error = column_dims_error(values["width"], values["depth"], values["yaw"], values["ø"])
         if error is not None:
             self.status.config(text=f"C{col.id}: {error}")
+            round_ = col.diameter_m is not None
+            kept = {
+                "width": None if round_ else col.width_m,
+                "depth": None if round_ else col.depth_m,
+                "yaw": None if round_ else col.yaw_deg,
+                "ø": col.diameter_m,
+            }
+            for key, entry in fields.items():
+                entry.delete(0, "end")
+                entry.insert(0, "" if kept[key] is None else f"{kept[key]:g}")
             return False
         if values["ø"]:
             new = (col.width_m, col.depth_m, col.yaw_deg, float(values["ø"]))
