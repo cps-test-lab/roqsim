@@ -619,6 +619,13 @@ class SimContext:
         #: copies the state the step is about to take (:mod:`roqsim.capture`).
         self.before_physics: list[Callable[[SimContext], None]] = []
 
+        #: The state the last step started from (:mod:`roqsim.step_start`): the instant every output
+        #: of the step describes. An output reads joint state here, never from ``data.qpos``,
+        #: ``data.qvel`` or ``data.act``, which after ``mj_step`` are the step's end.
+        from .step_start import StepStart
+
+        self.step_start = StepStart()
+
         # Run-control (play/pause/step/reset); consulted by the standalone driver.
         from .control import RunControl
 
