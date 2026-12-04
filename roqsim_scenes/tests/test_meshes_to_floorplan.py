@@ -385,3 +385,53 @@ def test_every_door_says_what_fills_it(tmp_path):
     leaf = _box("Leaf", (0.04, 0.9, 2.0), (8.0, 2.5, 1.0))
     result = _convert(_scene(tmp_path, plan, [leaf]))
     assert result.doors_map == {"1": {}}  # a leaf door: the generator's default door, no guess
+
+
+ROOM_02 = [
+    _line(1, (0, 0), (8, 0), thickness_m=0.2),
+    _line(2, (8, 0), (8, 5), thickness_m=0.2),
+    _line(3, (8, 5), (0, 5), thickness_m=0.2),
+    _line(4, (0, 5), (0, 0), thickness_m=0.2),
+]
+
+
+@pytest.mark.parametrize(("length", "thick"), [(0.35, 0.1), (0.45, 0.12), (0.55, 0.1)])
+def test_a_short_return_off_a_wall_is_one_line_along_its_length(tmp_path, length, thick):
+    # a stub of wall no longer than the wall maximum: its end faces face each other too
+    stub = _box("Return", (thick, length, 2.5), (4.0, 0.1 + length / 2, 1.25))
+    result = _convert(_scene(tmp_path, {"lines": ROOM_02}, [stub]))
+    (rec,) = [r for r in result.report["lines"] if "Return" in r["from"]]
+    line = result.floorplan["lines"][rec["id"] - 1]
+    assert rec["thickness_m"] == pytest.approx(thick, abs=0.005)
+    assert abs(line["x0_m"] - 4.0) < 0.01 and abs(line["x1_m"] - 4.0) < 0.01  # along y
+    assert result.report["not_mapped"] == []
+
+
+@pytest.mark.parametrize("one_mesh", [True, False])
+def test_a_faceted_arc_gets_no_crosswise_line_at_its_free_end(tmp_path, one_mesh):
+    # 12 facets of 0.58 m: each facet built as its own piece, or the whole arc as one mesh
+    if one_mesh:
+        result = _convert(
+            _scene(tmp_path, {"lines": ROOM}, [_curved_wall("Arc", 10.0, 0.2, 40.0, 12, 0)])
+        )
+        arc = [r for r in result.report["lines"] if "Arc" in r["from"]]
+    else:
+        pts = [
+            (round(10 * math.cos(math.radians(a)), 6), round(10 * math.sin(math.radians(a)), 6))
+            for a in np.linspace(0, 40, 13)
+        ]
+        lines = [_line(i + 1, pts[i], pts[i + 1], thickness_m=0.2) for i in range(12)]
+        result = _convert(_scene(tmp_path, {"lines": lines}))
+        arc = result.report["lines"]
+    assert len(arc) >= 12
+    assert all(r["thickness_m"] == pytest.approx(0.2, abs=0.01) for r in arc)
+
+
+@pytest.mark.parametrize("yaw", [45, 90, 135])
+def test_a_column_at_the_aspect_threshold_is_kept_and_told(tmp_path, yaw):
+    col = _box("Pillar", (0.6, 0.3, 2.5), (4.0, 2.5, 1.25), yaw_deg=yaw)
+    result = _convert(_scene(tmp_path, {"lines": ROOM}, [col]))
+    (c,) = result.floorplan["columns"]
+    assert {round(c["width_m"], 3), round(c["depth_m"], 3)} == {0.6, 0.3}
+    why = next(o["why"] for o in result.report["objects"] if o["name"] == "Pillar")
+    assert "aspect" in why

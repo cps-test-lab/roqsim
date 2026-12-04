@@ -190,13 +190,29 @@ def _role_by_shape(shape: dict, ground: float, storey: float, tol: Tolerances) -
         and on_floor
         and rect["long"] <= tol.max_column_side
         and rect["short"] >= 0.1
-        and rect["long"] <= tol.column_aspect * rect["short"]
+        and rect["long"] <= tol.column_aspect * rect["short"] * (1 + 1e-6)
     ):
-        return "column", (
+        why = (
             f"an upright prism {rect['long']:.2f} x {rect['short']:.2f} m from the floor to the top"
         )
+        if rect["long"] >= 0.9 * tol.column_aspect * rect["short"]:
+            why += (
+                f"; at the column/wall aspect threshold ({tol.column_aspect:g}:1), a wall piece "
+                "if longer"
+            )
+        return "column", why
     if reaches_top and shape["height"] >= 0.1:
-        return "wall", f"solid up to the walls' top ({hi[2]:.2f} m)"
+        why = f"solid up to the walls' top ({hi[2]:.2f} m)"
+        if (
+            on_floor
+            and rect["long"] <= tol.max_column_side
+            and rect["long"] <= 1.1 * tol.column_aspect * rect["short"]
+        ):
+            why += (
+                f"; {rect['long']:.2f} x {rect['short']:.2f} m, just past the column/wall aspect "
+                f"threshold ({tol.column_aspect:g}:1)"
+            )
+        return "wall", why
     return "", "fits no role by its shape"
 
 
@@ -367,6 +383,43 @@ def _drop_overlapping(lines: list[_Line]) -> list[_Line]:
     return keep
 
 
+def _drop_crosswise(lines: list[_Line]) -> list[_Line]:
+    """Of a wall piece no longer than the wall maximum, the end faces face each other too: their
+    midline is shorter than its thickness and crosses the piece's own midline. Keep the pairing
+    along the piece, the one with the longer midline."""
+    keep = []
+    for ln in lines:
+        crossing = ln.length < ln.thickness and any(
+            o is not ln
+            and o.length > ln.length
+            and abs(ln.u[0] * o.u[1] - ln.u[1] * o.u[0]) > 0.7  # across it, not along it
+            and _crosses(ln.p0, ln.p1, o.p0, o.p1, ln.thickness / 2)
+            for o in lines
+        )
+        if not crossing:
+            keep.append(ln)
+    return keep
+
+
+def _crosses(p0, p1, q0, q1, slack: float) -> bool:
+    """Whether segment ``q0-q1`` passes within ``slack`` of segment ``p0-p1`` across it."""
+    u = p1 - p0
+    n = float(np.linalg.norm(u))
+    if n == 0:
+        return False
+    u = u / n
+    w = np.array([-u[1], u[0]])
+    a, b = float((q0 - p0) @ w), float((q1 - p0) @ w)
+    if a * b > 0 and min(abs(a), abs(b)) > slack:
+        return False  # q lies to one side of p's line
+    if abs(a - b) < 1e-12:
+        return False
+    s = a / (a - b)
+    hit = q0 + s * (q1 - q0)
+    t = float((hit - p0) @ u)
+    return -slack <= t <= n + slack
+
+
 def _merge_in_line(lines: list[_Line], tol: Tolerances) -> list[_Line]:
     """Join midlines that continue one another in a straight line at one thickness."""
     sin_tol = math.sin(math.radians(tol.merge_deg))
@@ -498,7 +551,7 @@ def wall_lines(walls: list[SceneObject], tol: Tolerances) -> tuple[list[_Line], 
         segs = section(obj.verts, obj.faces, z)
         edges = _merge_collinear(segs)
         found, loose = _midlines(edges, tol, obj.name, segs)
-        lines += [ln for ln in _drop_overlapping(found) if ln.length >= 0.02]
+        lines += [ln for ln in _drop_crosswise(_drop_overlapping(found)) if ln.length >= 0.02]
         unpaired += loose
     # a wall built of pieces (beside and over its openings) is one line again
     lines = _merge_in_line(lines, tol)
