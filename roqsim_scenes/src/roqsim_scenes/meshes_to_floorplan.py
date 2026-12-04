@@ -214,6 +214,16 @@ def _role_by_shape(shape: dict, ground: float, storey: float, tol: Tolerances) -
         if (
             on_floor
             and rect["long"] <= tol.max_column_side
+            and rect["long"] <= tol.column_aspect * rect["short"] * (1 + 1e-6)
+            and rect["short"] < 0.1
+        ):
+            why += (
+                f"; {rect['long']:.2f} x {rect['short']:.2f} m, thinner than a column's least "
+                "side of 0.1 m"
+            )
+        elif (
+            on_floor
+            and rect["long"] <= tol.max_column_side
             and rect["long"] <= 1.1 * tol.column_aspect * rect["short"]
         ):
             why += (
@@ -812,6 +822,14 @@ def fill_holes(
                             )
                             d.notes.append(obj.name)
                 if hi_ - lo_ < 2 * border + 0.02:
+                    report["residuals"].append(
+                        {
+                            "what": f"bay of {obj.name} on line {h['line'] + 1} at "
+                            f"{lo_:.2f}-{hi_:.2f} m, {hi_ - lo_:.2f} m wide",
+                            "why": f"too narrow for a window inside the window plugin's "
+                            f"{border:g} m frame: the wall closes it",
+                        }
+                    )
                     continue
                 windows.append(_Opening(h["line"], lo_, hi_, sill, head, "window", [obj.name]))
         found = sorted(doors + windows, key=lambda o: o.t0)
@@ -1074,6 +1092,13 @@ def convert(
         ln = lines[o.line]
         width = o.t1 - o.t0
         if width < 0.1:
+            report["residuals"].append(
+                {
+                    "what": f"{o.kind} on line {o.line + 1} at {o.t0:.2f}-{o.t1:.2f} m, "
+                    f"{width:.2f} m wide" + (f", from {', '.join(o.sources)}" if o.sources else ""),
+                    "why": "too narrow to be an opening (under 0.1 m): the wall closes it",
+                }
+            )
             continue
         did = len(doors) + 1
         entry = {

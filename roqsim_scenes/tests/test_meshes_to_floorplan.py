@@ -550,3 +550,33 @@ def test_the_storey_comes_from_the_walls_not_from_door_leaves(tmp_path):
     doors = _doors(result)
     assert len(doors) == 2 and all("kind" not in d for d in doors)
     assert result.report["not_mapped"] == []
+
+
+def test_a_bay_too_narrow_for_a_window_is_reported(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(1, 0.5, 3.0, 2.4, sill=0.0)]}
+    pane = _box("Pane", (3.0, 0.01, 2.0), (4.0, 0.0, 1.3))
+    mullions = [
+        _box(f"Mullion_{k}", (0.03, 0.08, 2.4), (x, 0, 1.2)) for k, x in ((1, 3.5), (2, 3.6))
+    ]
+    result = _convert(_scene(tmp_path, plan, [pane, *mullions]))
+    assert len(_doors(result)) == 2
+    assert any("bay" in r["what"] and "too narrow" in r["why"] for r in result.report["residuals"])
+
+
+def test_an_opening_too_narrow_to_write_is_reported(tmp_path):
+    # one wall mesh with a slot 9 cm wide under a lintel: a hole, but no opening worth writing
+    parts = [
+        _box("a", (2.0, 0.2, 2.5), (2.0, 2.5, 1.25)),
+        _box("b", (2.0, 0.2, 2.5), (4.09, 2.5, 1.25)),
+        _box("l", (0.09, 0.2, 0.5), (3.045, 2.5, 2.25)),
+    ]
+    result = _convert(_scene(tmp_path, {"lines": ROOM}, [_merged("Slotted", parts)]))
+    assert _doors(result) == []
+    assert any("too narrow" in r["why"] for r in result.report["residuals"])
+
+
+def test_a_post_thinner_than_a_column_says_so(tmp_path):
+    post = _box("Post", (0.08, 0.08, 2.5), (4.0, 2.5, 1.25))
+    result = _convert(_scene(tmp_path, {"lines": ROOM}, [post]))
+    why = next(o["why"] for o in result.report["objects"] if o["name"] == "Post")
+    assert "0.1 m" in why and "aspect" not in why
