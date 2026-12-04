@@ -12,13 +12,14 @@ from pathlib import Path
 import pytest
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def virtual_display():
     """Run the GUI tests on a throwaway Xvfb display.
 
     Not on the real one: a window has to be MAPPED for its geometry to be measurable, and mapping it
-    on the developer's display flashes windows across their screen mid-run. Module-scoped because the
-    fixture boots a real X server -- one per test class would start (and leak) several.
+    on the developer's display flashes windows across their screen mid-run. One for the whole session:
+    a Tk interpreter keeps its display connection until it is collected, and one still alive when an
+    earlier module's server goes away takes the whole test process down with an X I/O error.
     """
     # Tk is the other half of the same prerequisite: without this guard a machine with Xvfb but
     # without python3-tk gets past this fixture and dies on `import tkinter` inside each test.

@@ -20,15 +20,30 @@ _LINE = {"id": 1, "x0_m": 0, "y0_m": 0, "x1_m": 4, "y1_m": 0}
 
 
 def test_the_grid_writer_stamps_the_version():
+    # no thickness and no column: the first version, which every roqsim reads
     plan = to_floorplan([("h", 0, 0, 3)], 1, 1.0)
-    assert plan["version"] == SKETCH_VERSION
+    assert plan["version"] == 1
 
 
 def test_the_dxf_writer_stamps_the_version(tmp_path):
     path = tmp_path / "plan.dxf"
     path.write_text(_DXF, encoding="utf-8")
     sketch, _ = d2f.dxf_to_sketch(str(path))
-    assert sketch["version"] == SKETCH_VERSION
+    assert sketch["version"] == 1
+
+
+@pytest.mark.parametrize(
+    ("extra", "version"),
+    [
+        ({}, 1),
+        ({"columns": [{"id": 1, "x_m": 2, "y_m": 1, "width_m": 0.3, "depth_m": 0.3}]}, 2),
+    ],
+)
+def test_the_generator_writes_the_floorplan_at_the_version_it_needs(tmp_path, extra, version):
+    plan = {"lines": [_LINE], **extra}
+    _generate(tmp_path, plan)
+    written = json.loads((tmp_path / "scene" / "floorplan.json").read_text())
+    assert written["version"] == version
 
 
 def _generate(tmp_path, plan):
