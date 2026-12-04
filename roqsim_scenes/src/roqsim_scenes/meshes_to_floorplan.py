@@ -153,18 +153,25 @@ def _min_area_rect(points: np.ndarray) -> dict:
     }
 
 
-def _storey(shapes: dict, ground: float, tol: Tolerances) -> float:
-    """The walls' common top: the most frequent top (to the centimetre) of the tall objects that are
-    not thin upright slabs. Door leaves and panes are tall too, and in a building whose walls are one
-    mesh, two leaves of one height would otherwise outnumber it."""
+def _storey(shapes: dict, given: dict, tol: Tolerances) -> float:
+    """The walls' common top: the most frequent top (to the centimetre) of the tall objects that may
+    be wall. An object the caller or the scene gives a role other than wall or column takes no part
+    (what is left out cannot set the walls' height); of the rest, neither do thin upright slabs:
+    door leaves and panes are tall too, and in a building whose walls are one mesh, two leaves of
+    one height would otherwise outnumber it. A slab the caller says is a wall counts."""
     tops = [
         round(float(s["hi"][2]), 2)
-        for s in shapes.values()
-        if s["height"] > 1.5 and not (s["upright"] and s["thin"] <= tol.max_slab_thickness)
+        for name, s in shapes.items()
+        if s["height"] > 1.5
+        and (
+            given.get(name) in ("wall", "column")
+            or (name not in given and not (s["upright"] and s["thin"] <= tol.max_slab_thickness))
+        )
     ]
     if not tops:
         raise ValueError(
-            "no object but thin slabs is taller than 1.5 m: the scene has no walls to read"
+            "no object but thin slabs and objects given another role is taller than 1.5 m: the "
+            "scene has no walls to read"
         )
     values, counts = np.unique(tops, return_counts=True)
     return float(values[np.argmax(counts)])
@@ -242,7 +249,6 @@ def assign_roles(
         if role not in ROLES:
             raise ValueError(f"roles: {pattern!r} -> {role!r} is not one of {', '.join(ROLES)}")
     shapes = {o.name: _shape(o) for o in objects}
-    storey = _storey(shapes, ground, tol)
     role, why = {}, {}
     for o in objects:
         given = next((r for pat, r in roles.items() if fnmatch.fnmatchcase(o.name, pat)), None)
@@ -255,7 +261,10 @@ def assign_roles(
                     f"{', '.join(ROLES)}"
                 )
             role[o.name], why[o.name] = o.entry["role"], "the scene's own role"
-        else:
+    # the storey after the given roles, which the shape rules need: what is left out sets no height
+    storey = _storey(shapes, role, tol)
+    for o in objects:
+        if o.name not in role:
             role[o.name], why[o.name] = _role_by_shape(shapes[o.name], ground, storey, tol)
     return role, why, storey, shapes
 

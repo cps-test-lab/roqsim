@@ -600,3 +600,23 @@ def test_two_panes_in_one_bay_are_one_window(tmp_path, second):
     (rec,) = result.report["openings"]
     assert sorted(rec["from"]) == sorted(["Pane", second[0]])
     assert result.report["not_mapped"] == []
+
+
+@pytest.mark.parametrize("said_by", ["caller", "scene"])
+def test_the_storey_is_not_set_by_what_is_left_out(tmp_path, said_by):
+    # five tall crates 3 m high, more than the room's four walls of 2.5 m, are none of the building
+    crates = [_box(f"Crate_{k}", (0.5, 0.5, 3.0), (1 + k, 2.5, 1.5)) for k in range(5)]
+    scene = _scene(tmp_path, {"lines": ROOM}, crates)
+    roles = {}
+    if said_by == "caller":
+        roles = {"Crate_*": "ignore"}
+    else:
+        manifest = json.loads((scene / "scene.json").read_text())
+        for entry in manifest["objects"]:
+            if entry["name"].startswith("Crate_"):
+                entry["role"] = "ignore"
+        (scene / "scene.json").write_text(json.dumps(manifest))
+    result = _convert(scene, roles)
+    assert result.report["storey_m"] == 2.5
+    assert not any("tops out" in r["what"] for r in result.report["residuals"])
+    assert result.report["not_mapped"] == []
