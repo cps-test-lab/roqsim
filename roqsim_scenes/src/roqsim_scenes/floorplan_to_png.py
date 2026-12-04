@@ -626,13 +626,15 @@ _ARC_SEGMENTS = 24
 def _leaf_geometry(wall: WallPlan, op: Opening, entry: dict, swing_deg: float):
     """``(hinge, leaf_tip, arc_points)`` for a door leaf swung ``swing_deg`` open, in world metres.
 
-    Mirrors how the world actually hangs the leaf -- ``floorplan_to_world.opening_placements`` places the
+    Mirrors which way the world hangs the leaf -- ``floorplan_to_world.opening_placements`` places the
     ``door`` plugin at the opening centre with the wall direction as the leaf's local +x, and that pair's
     defaults are ``hinge_side: left`` (hinge at the opening's first end, leaf reaching along the wall) and
     ``swing: 1``. The leaf sweeps toward ``leaf_dir * swing`` along the wall normal, so the arc shows the
-    side the door really opens to, not a guessed one. The *angle* is the drafting convention rather than
-    the door's initial ``open`` fraction: a plan is read for which way a door opens and how much floor it
-    needs, not for the state the simulation happens to start in.
+    side the door really opens to, not a guessed one. The hinge is drawn on the wall's centreline, as
+    a plan draws it; the world hangs the leaf 1 cm proud of the wall's face on its swing side
+    (``mount_offset``), half the wall's thickness and 1 cm further out. The *angle* is the drafting
+    convention rather than the door's initial ``open`` fraction: a plan is read for which way a door
+    opens and how much floor it needs, not for the state the simulation happens to start in.
     """
     ux, uy = wall.direction
     nx, ny = -uy, ux
