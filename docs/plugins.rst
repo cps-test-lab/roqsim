@@ -2371,7 +2371,8 @@ exists for the consumer that needs a passive joint -- a suspension travel, a cas
 the **same** message as the wheels: the core ``joint_state_publisher`` publishes every hinge and
 slide joint of the entity in one message, the way ``ros2_control``'s ``joint_state_broadcaster``
 does, and the base's own two-joint message is then switched off rather than left to interleave
-with it::
+with it. Either message carries the joints as the step started (``ctx.step_start``), the instant
+of the step's odometry, poses and scan::
 
    - spawn_robot: {model: turtlebot4}
      name: robot
@@ -3238,7 +3239,10 @@ What a program has:
   each actuator is held where its joint stands (its servo's standing offset under load kept), and
   each setpoint keeps its value;
 - ``self.value(name)``, ``self.goal(name)``, ``self.position(name)``, ``self.reached(name)``,
-  ``self.at_home(*names)``.
+  ``self.at_home(*names)``. A program runs in ``post_step``, so ``position``, ``reached`` and
+  ``at_home`` -- and every wait built on them -- judge the state the step just taken started from
+  (``ctx.step_start``), the instant that step's outputs describe; a program reading a joint itself
+  reads ``ctx.step_start.qpos``/``qvel`` too (architecture §2, "One instant per step").
 
 ``SETPOINTS = {"speed": "m/s"}`` declares a quantity the plugin applies itself -- read
 ``self.value("speed")`` in its ``pre_step`` after ``super().pre_step(ctx)`` -- that ramps, homes and
