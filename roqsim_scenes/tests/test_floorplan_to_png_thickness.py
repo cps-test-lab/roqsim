@@ -102,3 +102,22 @@ def test_an_underlay_that_is_not_a_scene_is_refused(tmp_path):
         [str(path), "-o", str(tmp_path / "p.png"), "--underlay", str(tmp_path / "nope")]
     )
     assert code == 2
+
+
+def _covers(quads, point):
+    from roqsim_scenes.floorplan_geometry import point_in_polygon
+
+    return any(point_in_polygon(q, *point) for q in quads)
+
+
+def test_a_plan_closes_its_corners_as_the_world_builds_them():
+    from roqsim_scenes.floorplan_geometry import plan_walls
+
+    lines = [
+        _line(1, (0, 0), (5, 0), thickness_m=0.6),
+        _line(2, (0, 0), (0, 4), thickness_m=0.3),
+    ]
+    quads = [q for wall in plan_walls(lines, [], thickness=0.1) for q in f2p.solid_quads(wall)]
+    # the outside of the corner, a thickness out from either line, is wall in the plan too
+    assert _covers(quads, (-0.14, -0.29))
+    assert not _covers(quads, (-0.16, -0.31))  # and nothing beyond the walls' outer faces

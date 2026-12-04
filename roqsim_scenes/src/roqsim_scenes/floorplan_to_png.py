@@ -576,13 +576,24 @@ def _wall_quad(wall: WallPlan, t0: float, t1: float, thickness: float):
     ]
 
 
+def solid_quads(wall: WallPlan) -> list:
+    """The wall's solid pieces as drawn: each a quad as thick as the wall, and a piece ending at the
+    wall's end running on past it as far as the world closes the corner there."""
+    out = []
+    for t0, t1 in wall.solid:
+        a = -wall.reach[0] if t0 <= 0.0 else t0
+        b = wall.length + wall.reach[1] if t1 >= wall.length else t1
+        out.append(_wall_quad(wall, a, b, wall.thickness))
+    return out
+
+
 def _draw_walls(ax, Polygon, walls, ids: bool, style: Style):
     for wall in walls:
         thickness = wall.thickness
-        for t0, t1 in wall.solid:
+        for quad in solid_quads(wall):
             ax.add_patch(
                 Polygon(
-                    _wall_quad(wall, t0, t1, thickness),
+                    quad,
                     closed=True,
                     facecolor=_INK["wall"],
                     edgecolor=_INK["wall_edge"],

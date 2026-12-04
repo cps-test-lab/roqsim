@@ -315,6 +315,9 @@ class WallPlan:
     solid: list[tuple[float, float]] = field(default_factory=list)  # (t0, t1) metres along the wall
     openings: list[Opening] = field(default_factory=list)
     thickness: float = 0.1  # the line's own thickness_m, else the caller's default
+    #: How far the wall runs on past its start and its end where it closes a corner, as
+    #: :func:`wall_pieces` builds it.
+    reach: tuple[float, float] = (0.0, 0.0)
 
     def point_at(self, t: float) -> tuple[float, float]:
         """The world point ``t`` metres along the wall from ``p0``."""
@@ -336,14 +339,17 @@ def plan_walls(
     reduced to 2D: no lintels, no z. Every opening, a window above a sill included, is a gap in the
     plan. ``opening_h`` is only the fallback head for an opening that does not set ``height_m``, and
     is carried so a caller can tell a door-height opening from a full-height one. Each wall carries
-    its thickness: the line's ``thickness_m``, else ``thickness``.
+    its thickness (the line's ``thickness_m``, else ``thickness``) and how far it runs on past each
+    end to close a corner, so a plan closes its corners as the world does.
     """
     per_seg: dict[int, list[Opening]] = {}
     for idx, op in resolve_openings(lines, doors, opening_h):
         per_seg.setdefault(idx, []).append(op)
 
     out: list[WallPlan] = []
-    for idx, ((x0, y0), (x1, y1)) in enumerate(line_segments(lines)):
+    segs = line_segments(lines)
+    reach = _corner_extensions(segs, [line_thickness(line, thickness) for line in lines])
+    for idx, ((x0, y0), (x1, y1)) in enumerate(segs):
         length = math.hypot(x1 - x0, y1 - y0)
         if length <= 0:
             raise ValueError(f"degenerate wall line {lines[idx].get('id', '?')} (zero length)")
@@ -357,6 +363,7 @@ def plan_walls(
                 solid=cut_openings(length, [(o.t_m, o.width_m) for o in openings]),
                 openings=openings,
                 thickness=line_thickness(lines[idx], thickness),
+                reach=reach[idx],
             )
         )
     return out
