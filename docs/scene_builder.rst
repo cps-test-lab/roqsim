@@ -190,14 +190,18 @@ direction to also set its heading), **delete** a wall/opening/marker — plus pe
 boxes. The canvas is an unbounded
 plane (wheel zooms, right-drag pans, a scale-bar legend shows the current scale; the view auto-zooms
 to a seeded floorplan) — there is no overall room size. It returns a **finished, structured** sketch
-(no raw-stroke step to post-process)::
+(no raw-stroke step to post-process), at sketch ``version`` 2 (version 2 added a line's
+``thickness_m`` and the ``columns``; a version-1 sketch still reads)::
 
     {"comment": str,
      "rooms":  [{"id": 1, "name": "room 1", "line_ids": [1, 2, 3, 4]}],
-     "lines":  [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 8.0, "y1_m": 0.0}],
+     "lines":  [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 8.0, "y1_m": 0.0,
+                 "thickness_m": 0.38}],                # thickness_m optional
      "doors":  [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9},
                 {"id": 2, "line_id": 1, "t": 0.8, "width_m": 1.2, "kind": "window",
                  "sill_m": 0.9, "height_m": 2.1}],
+     "columns": [{"id": 1, "x_m": 4.0, "y_m": 2.0, "width_m": 0.3, "depth_m": 0.4, "yaw_deg": 0},
+                 {"id": 2, "x_m": 6.0, "y_m": 2.0, "diameter_m": 0.35}],
      "markers": [{"id": 1, "x_m": 2.5, "y_m": 3.0, "comment": "office table", "in_room": 1,
                   "yaw_deg": 90}]}   # yaw_deg only present when a heading was dragged
 
@@ -208,7 +212,13 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   in every render): at a corner of two walls each runs on past the corner point until its end lies
   1 mm inside the other wall, closing the corner's outside at a right angle and narrowing it at others,
   and of two boxes that overlap one stands 1 mm lower. Two lines drawn over each other along their
-  length still show their sides in one plane.
+  length still show their sides in one plane. A line's ``thickness_m`` is its wall's thickness;
+  a line without one takes the generator's ``--wall-thickness``. Walls of different thickness close
+  their corners too: each runs on by the other's half-thickness.
+* **columns** — free-standing pillars, each a rectangle (``width_m`` along its own x, ``depth_m``,
+  turned by ``yaw_deg``) or round (``diameter_m``), centred on ``x_m``, ``y_m`` and standing from the
+  floor to the wall top. A column in a wall stands 1 mm lower than the wall, as two overlapping walls
+  do.
 * **rooms** — the closed loops the walls enclose, auto-detected (planar faces), listed biggest-first
   and **nameable** (default ``room N``). Metadata for naming/lookup; the bake builds geometry from
   ``lines``.

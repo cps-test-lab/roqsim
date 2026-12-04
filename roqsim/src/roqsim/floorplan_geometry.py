@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The 2D geometry of a floorplan sketch -- one answer, for everything that reads one.
 
-A floorplan JSON (metres, y-up: ``{version, comment, description, rooms, lines, doors, markers}``,
-checked by :func:`check_sketch`) is read by several things that must agree about it: what builds the walls, what draws the plan view, what bakes
+A floorplan JSON (metres, y-up: ``{version, comment, description, rooms, lines, doors, columns,
+markers}``, checked by :func:`check_sketch`) is read by several things that must agree about it: what builds the walls, what draws the plan view, what bakes
 a mesh. Where a doorway is has one answer, so the arithmetic lives here rather than in any of them
 -- an opening one cuts and another draws differently would make a preview lie about the world it
 claims to show, and neither would look wrong on its own.
@@ -26,16 +26,21 @@ from .document import check_version, refuse_unknown_keys
 # --- the document ------------------------------------------------------------------------------
 
 #: The sketch version this code reads, stated with a top-level ``version:`` (absent is 1). Bumped
-#: when a key is renamed or changes meaning.
-SKETCH_VERSION = 1
+#: when a key is added, renamed or changes meaning, so a reader that predates it refuses the sketch by
+#: its version rather than by a key it has never heard of. Version 2 added a line's ``thickness_m``
+#: and the ``columns`` list; a version-1 sketch is still read.
+SKETCH_VERSION = 2
 
 #: Every key a sketch carries, by level. A key outside these is refused: nothing reads it, so a
 #: misspelt ``width_m`` would otherwise build the default door.
-SKETCH_KEYS = frozenset({"version", "comment", "description", "rooms", "lines", "doors", "markers"})
+SKETCH_KEYS = frozenset(
+    {"version", "comment", "description", "rooms", "lines", "doors", "columns", "markers"}
+)
 SKETCH_ITEM_KEYS = {
     "rooms": frozenset({"id", "name", "line_ids", "description"}),
-    "lines": frozenset({"id", "x0_m", "y0_m", "x1_m", "y1_m"}),
+    "lines": frozenset({"id", "x0_m", "y0_m", "x1_m", "y1_m", "thickness_m"}),
     "doors": frozenset({"id", "line_id", "t", "width_m", "height_m", "sill_m", "kind"}),
+    "columns": frozenset({"id", "x_m", "y_m", "width_m", "depth_m", "yaw_deg", "diameter_m"}),
     "markers": frozenset({"id", "x_m", "y_m", "comment", "in_room", "yaw_deg"}),
 }
 
@@ -57,7 +62,83 @@ def check_sketch(sketch: dict, where: str) -> int:
     for level, known in SKETCH_ITEM_KEYS.items():
         for i, item in enumerate(sketch.get(level) or []):
             refuse_unknown_keys(item, known, f"{where}: {level}[{i}]")
+    for i, line in enumerate(sketch.get("lines") or []):
+        if "thickness_m" in line:
+            _positive(line["thickness_m"], f"{where}: lines[{i}]: thickness_m")
+    for i, col in enumerate(sketch.get("columns") or []):
+        _check_column(col, f"{where}: columns[{i}]")
     return version
+
+
+def _positive(value, where: str) -> float:
+    """``value`` as a finite number above 0, or a ``ValueError`` naming ``where``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{where} is {value!r}, not a number")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{where} is {value!r}; it must be a finite number above 0")
+    return float(value)
+
+
+def _check_column(col: dict, where: str) -> None:
+    """A column is a rectangle (``width_m`` and ``depth_m``, optional ``yaw_deg``) or round
+    (``diameter_m``), never both and never neither, placed at ``x_m``, ``y_m`` with an ``id``."""
+    for key in ("id", "x_m", "y_m"):
+        if key not in col:
+            raise ValueError(f"{where}: a column needs '{key}'")
+    for key in ("x_m", "y_m", "yaw_deg"):
+        if key in col and (
+            isinstance(col[key], bool)
+            or not isinstance(col[key], (int, float))
+            or not math.isfinite(col[key])
+        ):
+            raise ValueError(f"{where}: {key} is {col[key]!r}, not a finite number")
+    rect = [k for k in ("width_m", "depth_m") if k in col]
+    if "diameter_m" in col:
+        if rect or "yaw_deg" in col:
+            raise ValueError(
+                f"{where}: a round column (diameter_m) takes no "
+                f"{', '.join(rect + (['yaw_deg'] if 'yaw_deg' in col else []))}; a column is round "
+                f"or a rectangle, not both"
+            )
+        _positive(col["diameter_m"], f"{where}: diameter_m")
+        return
+    if len(rect) != 2:
+        raise ValueError(
+            f"{where}: a column is a rectangle (width_m and depth_m) or round (diameter_m); "
+            f"it states {', '.join(rect) or 'neither'}"
+        )
+    for key in rect:
+        _positive(col[key], f"{where}: {key}")
+
+
+def line_thickness(line: dict, default: float) -> float:
+    """A wall line's thickness: its own ``thickness_m``, else ``default`` (the caller's
+    ``--wall-thickness``)."""
+    return float(line.get("thickness_m", default))
+
+
+#: Sides of the prism a round column is built and drawn as.
+ROUND_COLUMN_SIDES = 24
+
+
+def column_footprint(col: dict) -> list[tuple[float, float]]:
+    """A column's footprint, counter-clockwise: its rectangle turned by ``yaw_deg`` (``width_m``
+    along its own x), or a round column as a ``ROUND_COLUMN_SIDES``-gon inscribed in its circle."""
+    x, y = float(col["x_m"]), float(col["y_m"])
+    if "diameter_m" in col:
+        r = float(col["diameter_m"]) / 2
+        n = ROUND_COLUMN_SIDES
+        return [
+            (x + r * math.cos(2 * math.pi * k / n), y + r * math.sin(2 * math.pi * k / n))
+            for k in range(n)
+        ]
+    hw, hd = float(col["width_m"]) / 2, float(col["depth_m"]) / 2
+    yaw = math.radians(float(col.get("yaw_deg", 0.0)))
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [
+        (x + c * u - s * v, y + s * u + c * v)
+        for u, v in ((-hw, -hd), (hw, -hd), (hw, hd), (-hw, hd))
+    ]
 
 
 # --- walls and openings --------------------------------------------------------------------------
@@ -233,6 +314,7 @@ class WallPlan:
     length: float
     solid: list[tuple[float, float]] = field(default_factory=list)  # (t0, t1) metres along the wall
     openings: list[Opening] = field(default_factory=list)
+    thickness: float = 0.1  # the line's own thickness_m, else the caller's default
 
     def point_at(self, t: float) -> tuple[float, float]:
         """The world point ``t`` metres along the wall from ``p0``."""
@@ -245,13 +327,16 @@ class WallPlan:
         return ((x1 - x0) / self.length, (y1 - y0) / self.length)
 
 
-def plan_walls(lines: list[dict], doors: list[dict], opening_h: float = 2.0) -> list[WallPlan]:
+def plan_walls(
+    lines: list[dict], doors: list[dict], opening_h: float = 2.0, thickness: float = 0.1
+) -> list[WallPlan]:
     """Every wall line with its openings cut out -- the plan-view counterpart of ``wall_pieces``.
 
     Same arithmetic the world generator bakes (:func:`resolve_openings` + :func:`cut_openings`),
     reduced to 2D: no lintels, no z. Every opening, a window above a sill included, is a gap in the
     plan. ``opening_h`` is only the fallback head for an opening that does not set ``height_m``, and
-    is carried so a caller can tell a door-height opening from a full-height one.
+    is carried so a caller can tell a door-height opening from a full-height one. Each wall carries
+    its thickness: the line's ``thickness_m``, else ``thickness``.
     """
     per_seg: dict[int, list[Opening]] = {}
     for idx, op in resolve_openings(lines, doors, opening_h):
@@ -271,6 +356,7 @@ def plan_walls(lines: list[dict], doors: list[dict], opening_h: float = 2.0) -> 
                 length=length,
                 solid=cut_openings(length, [(o.t_m, o.width_m) for o in openings]),
                 openings=openings,
+                thickness=line_thickness(lines[idx], thickness),
             )
         )
     return out
@@ -295,7 +381,8 @@ def wall_pieces(
     each opening's width, a piece below its sill ``(0, sill)`` when the sill is above the floor and a
     lintel above its head ``(head, ceiling_h)`` when the head is below the wall top. So a door is a
     hole up to its head with a beam above it, and a window is a hole between a parapet and a lintel.
-    Each box is its own convex collider, ``thickness`` wide and centred on the segment ``p0``->``p1``.
+    Each box is its own convex collider, as wide as its line (its ``thickness_m``, else
+    ``thickness``) and centred on the segment ``p0``->``p1``.
     An opening whose stated head (``height_m``) is above ``ceiling_h`` raises ``ValueError``, as
     does any opening :func:`resolve_openings` refuses; one whose head is ``opening_h`` by default
     reaches the wall top as a full-height opening, as on a wall lower than a door.
@@ -305,6 +392,38 @@ def wall_pieces(
     (and a lintel's underside that much higher) per step, and at a corner of two walls each runs on
     past the corner point until its end face lies ``JOINT_INSET_M`` inside the other wall.
     """
+    return [p[:4] for p in wall_boxes(lines, doors, ceiling_h, opening_h, thickness=thickness)]
+
+
+def wall_boxes(
+    lines: list[dict], doors: list[dict], ceiling_h: float, opening_h: float, *, thickness: float
+):
+    """:func:`wall_pieces` with each box's width: ``(p0, p1, z0, z1, thickness)``, the thickness of
+    the line it was cut from (its ``thickness_m``, else ``thickness``). What a builder of walls of
+    several thicknesses reads."""
+    return _pieces(lines, doors, [], ceiling_h, opening_h, thickness)[0]
+
+
+def column_pieces(
+    columns: list[dict],
+    lines: list[dict],
+    doors: list[dict],
+    ceiling_h: float,
+    opening_h: float,
+    *,
+    thickness: float,
+):
+    """The columns to build as ``(footprint, z0, z1)``: each from the floor to the wall top.
+
+    A column standing in a wall, or in another column, keeps its top ``JOINT_INSET_M`` lower per step,
+    as two walls that overlap do (:func:`wall_pieces`), so no two tops show in one plane. The walls
+    keep their heights: a column is stepped against them, never they against it.
+    """
+    return _pieces(lines, doors, columns, ceiling_h, opening_h, thickness)[1]
+
+
+def _pieces(lines, doors, columns, ceiling_h, opening_h, thickness):
+    """Wall boxes and column prisms, stepped together: walls first, so a column never moves one."""
     if thickness <= 0:
         raise ValueError(f"wall thickness must be positive, not {thickness:g}")
     per_seg: dict[int, list[Opening]] = {}
@@ -323,7 +442,8 @@ def wall_pieces(
             )
         per_seg.setdefault(idx, []).append(op)
     segs = line_segments(lines)
-    reach = _corner_extensions(segs, thickness)
+    widths = [line_thickness(line, thickness) for line in lines]
+    reach = _corner_extensions(segs, widths)
     pieces = []
     for i, ((x0, y0), (x1, y1)) in enumerate(segs):
         length = math.hypot(x1 - x0, y1 - y0)
@@ -336,15 +456,28 @@ def wall_pieces(
             return (x0 + ux * t, y0 + uy * t)
 
         openings = per_seg.get(i, [])
+        w = widths[i]
         for t0, t1 in cut_openings(length, [(o.t_m, o.width_m) for o in openings]):
-            pieces.append((at(t0), at(t1), 0.0, ceiling_h))
+            pieces.append((at(t0), at(t1), 0.0, ceiling_h, w))
         for op in openings:
             g0, g1 = max(0.0, op.t_m - op.width_m / 2), min(length, op.t_m + op.width_m / 2)
             if op.sill_m > 0.0:
-                pieces.append((at(g0), at(g1), 0.0, op.sill_m))
+                pieces.append((at(g0), at(g1), 0.0, op.sill_m, w))
             if op.height_m < ceiling_h:  # a full-height opening has no lintel above it
-                pieces.append((at(g0), at(g1), op.height_m, ceiling_h))
-    return _wall_joints(pieces, thickness)
+                pieces.append((at(g0), at(g1), op.height_m, ceiling_h, w))
+    feet = [_footprint(p0, p1, w) for p0, p1, _, _, w in pieces]
+    feet += [column_footprint(c) for c in columns]
+    heights = [(z0, z1) for _, _, z0, z1, _ in pieces] + [(0.0, ceiling_h)] * len(columns)
+    stepped = _wall_joints(feet, heights)
+    walls = [
+        (p0, p1, z0, z1, w)
+        for (p0, p1, _, _, w), (z0, z1) in zip(pieces, stepped[: len(pieces)], strict=True)
+    ]
+    cols = [
+        (foot, z0, z1)
+        for foot, (z0, z1) in zip(feet[len(pieces) :], stepped[len(pieces) :], strict=True)
+    ]
+    return walls, cols
 
 
 def clear_span(
@@ -355,13 +488,14 @@ def clear_span(
     An opening that reaches a corner runs on into the wall it meets, where nothing of it can be
     seen. What fills the opening fits the part that is open: each end is drawn back until a box
     ``depth`` deep, centred on the line, stays out of the other wall's box as :func:`wall_pieces`
-    builds it (``thickness`` wide, run on past a corner), at a corner of any angle. A wall that
+    builds it (its own thickness, else ``thickness``, run on past a corner), at a corner of any angle. A wall that
     meets the span nearer its upper end shortens that end, otherwise the lower one; a wall that
     only touches the span within ``_JOINT_TOL_M`` leaves it as it is, and one standing in it away
     from both ends raises ``ValueError``.
     """
     segs = line_segments(lines)
-    reach = _corner_extensions(segs, thickness)
+    widths = [line_thickness(line, thickness) for line in lines]
+    reach = _corner_extensions(segs, widths)
     (x0, y0), (x1, y1) = segs[idx]
     length = math.hypot(x1 - x0, y1 - y0)
     ux, uy = (x1 - x0) / length, (y1 - y0) / length
@@ -376,7 +510,7 @@ def clear_span(
         built = _footprint(
             (p0[0] - vx * reach[j][0], p0[1] - vy * reach[j][0]),
             (p1[0] + vx * reach[j][1], p1[1] + vy * reach[j][1]),
-            thickness,
+            widths[j],
         )
         # The part of the other wall's box within the band the filling box sweeps along the line
         # (its depth, or the line itself), in metres along the line.
@@ -426,21 +560,21 @@ _OVERLAP_M2 = 1e-9
 
 
 def _corner_extensions(
-    segs: list[tuple[tuple[float, float], tuple[float, float]]], thickness: float
+    segs: list[tuple[tuple[float, float], tuple[float, float]]], widths: list[float]
 ) -> list[tuple[float, float]]:
     """How far each wall runs on past its start and its end, in metres: ``[(before, after)]``.
 
     A box ending at the corner point leaves the outside of the corner open, a notch half the
     thickness square at a right angle. Where exactly two walls end at one point and no other wall
     passes through it, each runs on past that point as far as its end face stays ``JOINT_INSET_M``
-    inside the other wall's sides: ``((t/2)(1 - |cos a|) - inset) / sin a`` for the angle ``a``
-    between them, ``t/2 - inset`` at a right angle. The corner is closed but for a sliver of that
+    inside the other wall's sides: ``(t_o/2 - (t/2)|cos a| - inset) / sin a`` for the angle ``a``
+    between them, its own thickness ``t`` and the other's ``t_o``; ``t_o/2 - inset`` at a right angle,
+    so two walls of different thickness close their corner too. The corner is closed but for a sliver of that
     inset, the inner faces end where they did and nothing reaches past the other wall's outer face.
     Walls in line (``a`` = 180 degrees) meet end to end and run on by nothing; so does any end at a
     point three or more walls share, or on another wall's length (a T), which already lies inside
     a wall.
     """
-    half = thickness / 2
     ends = [(i, k, seg[k]) for i, seg in enumerate(segs) for k in (0, 1)]
     near = _near_pairs([(p, p) for _, _, p in ends] + [_aabb(seg) for seg in segs])
     meets: dict[int, list[int]] = {}  # end -> the other ends at its point
@@ -464,7 +598,8 @@ def _corner_extensions(
         sin_a = abs(a[0] * b[1] - a[1] * b[0])
         if sin_a <= 1e-9:
             continue
-        out[i][k] = max(0.0, (half * (1.0 - abs(cos_a)) - JOINT_INSET_M) / sin_a)
+        reach = widths[j] / 2 - widths[i] / 2 * abs(cos_a) - JOINT_INSET_M
+        out[i][k] = max(0.0, reach / sin_a)
     return [(before, after) for before, after in out]
 
 
@@ -523,8 +658,9 @@ def _on_interior(p, seg) -> bool:
     return abs((p[0] - x0) * dy - (p[1] - y0) * dx) / length <= _JOINT_TOL_M
 
 
-def _wall_joints(pieces: list, thickness: float) -> list:
-    """``pieces`` with no two overlapping boxes at one height: each steps ``JOINT_INSET_M`` down.
+def _wall_joints(feet: list, heights: list) -> list:
+    """The ``(z0, z1)`` of each part, its footprint in ``feet``, so that no two overlapping parts
+    stand at one height: each steps ``JOINT_INSET_M`` down.
 
     Two boxes whose footprints overlap and whose heights overlap show their tops in one plane where
     they overlap (and two lintels their undersides). Taken in order, each box takes the lowest step
@@ -532,20 +668,19 @@ def _wall_joints(pieces: list, thickness: float) -> list:
     stands 1 mm lower -- and a step lowers its top and raises a floating box's underside by
     ``JOINT_INSET_M`` each. Boxes that only touch, end to end or side to side, keep their heights.
     """
-    feet = [_footprint(p0, p1, thickness) for p0, p1, _, _ in pieces]
-    overlaps: dict[int, list[int]] = {}  # piece -> the earlier pieces it overlaps
+    overlaps: dict[int, list[int]] = {}  # part -> the earlier parts it overlaps
     for i, j in _near_pairs([_aabb(f) for f in feet]):
-        (_, _, zi0, zi1), (_, _, zj0, zj1) = pieces[i], pieces[j]
+        (zi0, zi1), (zj0, zj1) = heights[i], heights[j]
         if zi0 < zj1 and zj0 < zi1 and _overlap_area(feet[i], feet[j]) > _OVERLAP_M2:
             overlaps.setdefault(j, []).append(i)
     steps: list[int] = []
-    for i in range(len(pieces)):
+    for i in range(len(feet)):
         taken = {steps[j] for j in overlaps.get(i, [])}
         steps.append(next(k for k in range(len(taken) + 1) if k not in taken))
     out = []
-    for (p0, p1, z0, z1), k in zip(pieces, steps, strict=True):
+    for (z0, z1), k in zip(heights, steps, strict=True):
         lift = k * JOINT_INSET_M
-        out.append((p0, p1, z0 + lift if z0 > 0.0 else z0, z1 - lift))
+        out.append((z0 + lift if z0 > 0.0 else z0, z1 - lift))
     return out
 
 
