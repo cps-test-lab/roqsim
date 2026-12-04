@@ -14,7 +14,8 @@ Usage::
     roqsim scenes scene-to-floorplan --scene <scene_dir> --out floorplan.json
 
 Fails loudly if the scene was not authored from a floorplan -- there is no lossy fallback that would
-silently hand back an approximate, room-less floorplan.
+silently hand back an approximate, room-less floorplan. Reading a floorplan out of a scene's meshes is
+the reconstruction ``roqsim scenes meshes-to-floorplan`` does, with its report; the refusal names it.
 """
 
 from __future__ import annotations
@@ -45,7 +46,8 @@ def floorplan_of(scene_dir: Path) -> dict:
     if not isinstance(ref, str):
         raise ValueError(
             f"{manifest_path} has no 'floorplan' reference; the scene was not authored from a "
-            f"floorplan, so it cannot be round-tripped to a floorplan JSON."
+            f"floorplan, so it cannot be round-tripped to a floorplan JSON. To read a floorplan "
+            f"out of its meshes, run `roqsim scenes meshes-to-floorplan --scene {scene_dir}`."
         )
 
     floorplan_path = scene_dir / ref

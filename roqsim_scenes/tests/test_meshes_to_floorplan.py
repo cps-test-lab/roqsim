@@ -1,0 +1,339 @@
+"""A building given as meshes is read back as a floorplan: walls, openings, columns, and a report.
+
+Every scene here is synthetic and neutral. The walls are built by ``floorplan-to-world`` from a known
+floorplan (so the answer is known) and the fills a 3D source carries -- door leaves, glass, frame
+members, a shell of thin walls, something that is no part of a building -- are added as meshes.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import math
+
+import numpy as np
+import pytest
+
+from roqsim_scenes import scene_mesh_io as mio
+from roqsim_scenes.cli import floorplan_to_world as fw
+from roqsim_scenes.cli import meshes_to_floorplan as cli
+from roqsim_scenes.mesh_section import read_scene
+from roqsim_scenes.meshes_to_floorplan import convert
+
+
+def _line(i, a, b, **extra):
+    return {"id": i, "x0_m": a[0], "y0_m": a[1], "x1_m": b[0], "y1_m": b[1], **extra}
+
+
+def _scene(tmp_path, floorplan, extra=(), ceiling_h=2.5):
+    """The scene ``floorplan-to-world`` builds of ``floorplan``, plus ``extra`` meshes:
+    ``(name, verts, faces)``. Returns the scene dir."""
+    scene = tmp_path / "scene"
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        fw.generate(floorplan, scene, "s", tmp_path / "w" / "s.yaml", {}, ceiling_h, 0.1, 2.0)
+    manifest = json.loads((scene / "scene.json").read_text())
+    manifest.pop("floorplan", None)  # a scene from elsewhere: no floorplan behind it
+    for name, verts, faces in extra:
+        mio.write_obj(scene / "meshes" / f"{name}.obj", verts, faces)
+        manifest["objects"].append({"name": name, "mesh": f"meshes/{name}.obj", "collide": True})
+    (scene / "scene.json").write_text(json.dumps(manifest))
+    return scene
+
+
+def _box(name, size, centre, yaw_deg=0.0):
+    v, f = mio.box(" ".join(str(s) for s in size))
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    v = v @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) + np.array(centre)
+    return name, v, f
+
+
+def _convert(scene, roles=None):
+    manifest, objects = read_scene(scene)
+    return convert(manifest, objects, roles or {})
+
+
+def _segments(fp):
+    return [((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])) for ln in fp["lines"]]
+
+
+def _role(result, name):
+    return next(o["role"] for o in result.report["objects"] if o["name"] == name)
+
+
+def test_a_rotated_room_of_two_thicknesses_comes_back(tmp_path):
+    ang = math.radians(30)
+    c, s = math.cos(ang), math.sin(ang)
+
+    def rot(x, y):
+        return (round(3 + c * x - s * y, 6), round(1 + s * x + c * y, 6))
+
+    corners = [rot(0, 0), rot(6, 0), rot(6, 4), rot(0, 4)]
+    lines = [
+        _line(i + 1, corners[i], corners[(i + 1) % 4], thickness_m=0.3 if i % 2 == 0 else 0.15)
+        for i in range(4)
+    ]
+    result = _convert(_scene(tmp_path, {"lines": lines}))
+    fp = result.floorplan
+    assert sorted(ln["thickness_m"] for ln in fp["lines"]) == [0.15, 0.15, 0.3, 0.3]
+    ends = [p for seg in _segments(fp) for p in seg]
+    for corner in corners:  # every corner is one shared point, where it was drawn
+        near = [p for p in ends if math.dist(p, corner) < 0.01]
+        assert len(near) == 2 and math.dist(near[0], near[1]) < 1e-6
+    assert result.report["not_mapped"] == []
+    assert _role(result, "Floor") == "floor"
+
+
+def test_a_faceted_curve_is_one_line_per_facet_and_a_straight_run_one_line(tmp_path):
+    # a 40 deg arc of 12 facets, radius 10 m, continued by a straight wall drawn as two lines
+    pts = [
+        (round(10 * math.cos(math.radians(a)), 6), round(10 * math.sin(math.radians(a)), 6))
+        for a in np.linspace(0, 40, 13)
+    ]
+    lines = [_line(i + 1, pts[i], pts[i + 1], thickness_m=0.2) for i in range(12)]
+    lines += [
+        _line(13, (10, 0), (10, -2), thickness_m=0.2),
+        _line(14, (10, -2), (10, -5), thickness_m=0.2),
+    ]
+    fp = _convert(_scene(tmp_path, {"lines": lines})).floorplan
+    assert len(fp["lines"]) == 13
+    segs = _segments(fp)
+    straight = [s for s in segs if abs(s[0][0] - 10) < 0.01 and abs(s[1][0] - 10) < 0.01]
+    assert len(straight) == 1 and math.dist(*straight[0]) == pytest.approx(5.0, abs=0.01)
+    for p in pts[1:-1]:  # every facet joint is one shared point on the arc
+        near = [q for seg in segs for q in seg if math.dist(q, p) < 0.01]
+        assert len(near) == 2 and math.dist(near[0], near[1]) < 1e-6
+
+
+ROOM = [
+    _line(1, (0, 0), (8, 0), thickness_m=0.25),
+    _line(2, (8, 0), (8, 5), thickness_m=0.25),
+    _line(3, (8, 5), (0, 5), thickness_m=0.25),
+    _line(4, (0, 5), (0, 0), thickness_m=0.25),
+]
+
+
+def _hole(line_id, t, width, head, sill=0.0, kind="window", did=1):
+    d = {"id": did, "line_id": line_id, "t": t, "width_m": width, "height_m": head}
+    return d | ({"sill_m": sill} if sill else {}) | ({"kind": kind} if kind == "window" else {})
+
+
+def _doors(result):
+    return result.floorplan["doors"]
+
+
+def test_a_window_with_a_sill_is_read_from_its_hole_and_its_glass(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(1, 0.5, 1.2, 2.1, sill=0.9)]}
+    pane = _box("Pane", (1.2, 0.01, 1.1), (4.0, 0.0, 1.5))  # glass 0.95..2.05
+    result = _convert(_scene(tmp_path, plan, [pane]))
+    (w,) = _doors(result)
+    assert w["kind"] == "window"
+    assert (w["sill_m"], w["height_m"], w["width_m"]) == (0.9, 2.1, pytest.approx(1.2, abs=0.02))
+    assert w["t"] == pytest.approx(0.5, abs=0.003)
+    assert _role(result, "Pane") == "window"
+
+
+def test_one_pane_across_two_holes_is_two_windows(tmp_path):
+    plan = {
+        "lines": ROOM,
+        "doors": [
+            _hole(1, 0.3, 1.0, 2.1, sill=0.9, did=1),
+            _hole(1, 0.6, 1.0, 2.1, sill=0.9, did=2),
+        ],
+    }
+    pane = _box("Pane", (4.0, 0.01, 1.2), (3.6, 0.0, 1.5))
+    windows = _doors(_convert(_scene(tmp_path, plan, [pane])))
+    assert [w["kind"] for w in windows] == ["window", "window"]
+    assert [w["t"] for w in windows] == [
+        pytest.approx(0.3, abs=0.003),
+        pytest.approx(0.6, abs=0.003),
+    ]
+
+
+def test_a_glazed_hole_splits_into_bays_at_the_frame_s_mullions(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(1, 0.5, 3.0, 2.4, sill=0.0)]}
+    pane = _box("Pane", (3.0, 0.01, 2.0), (4.0, 0.0, 1.3))  # 0.3..2.3: a floor-to-head glazing
+    mullions = [
+        _box(f"Mullion_{k}", (0.06, 0.08, 2.4), (x, 0, 1.2)) for k, x in ((1, 3.5), (2, 4.5))
+    ]
+    result = _convert(_scene(tmp_path, plan, [pane, *mullions]))
+    windows = _doors(result)
+    assert len(windows) == 3
+    # the glass's bottom less the window plugin's frame border, under a header of wall
+    assert {w["sill_m"] for w in windows} == {0.25}
+    assert sum(w["width_m"] for w in windows) == pytest.approx(3.0, abs=0.03)
+    assert {_role(result, "Mullion_1"), _role(result, "Mullion_2")} == {"frame"}
+    rebuilt = {r["object"] for r in result.report["rebuilt"]}
+    assert {"Mullion_1", "Mullion_2"} <= rebuilt
+
+
+def test_a_door_leaf_makes_a_door_and_the_strip_beside_it_is_told(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(2, 0.5, 1.1, 2.1, kind="door")]}
+    leaf = _box("Leaf", (0.04, 0.9, 2.0), (8.0, 2.5, 1.0))
+    pane = _box("Panel", (0.01, 0.3, 0.6), (8.0, 2.5, 1.3))  # a vision panel in the leaf
+    result = _convert(_scene(tmp_path, plan, [leaf, pane]))
+    (d,) = _doors(result)
+    assert "kind" not in d and d["line_id"] == 2
+    assert (d["width_m"], d["height_m"]) == (pytest.approx(0.9, abs=0.01), 2.0)
+    (rec,) = result.report["openings"]
+    assert rec["from"] == ["Leaf", "Panel"] and "Panel is glass in its leaf" in rec["notes"][0]
+    assert any("beside its fills" in r["what"] for r in result.report["residuals"])
+
+
+def test_two_leaves_in_one_hole_are_one_opening(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(3, 0.5, 1.9, 2.1, kind="door")]}
+    leaves = [_box(f"Leaf_{k}", (0.9, 0.04, 2.0), (x, 5, 1.0)) for k, x in ((1, 3.55), (2, 4.45))]
+    result = _convert(_scene(tmp_path, plan, leaves))
+    (d,) = _doors(result)
+    assert d["width_m"] == pytest.approx(1.8, abs=0.01)
+    assert result.report["openings"][0]["leaves"] == 2
+    assert any("2 leaves" in r["what"] for r in result.report["residuals"])
+
+
+def test_glass_at_door_height_with_no_leaf_is_ambiguous_until_the_caller_says(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(4, 0.5, 1.0, 2.1)]}
+    pane = _box("Glass", (0.01, 0.9, 1.95), (0, 2.5, 1.06))  # 0.085..2.035
+    scene = _scene(tmp_path, plan, [pane])
+    plain = _convert(scene)
+    assert _doors(plain)[0]["kind"] == "window"
+    assert plain.report["ambiguous"][0]["opening"] == ["Glass"]
+    said = _convert(scene, {"Gl*": "door"})
+    (d,) = _doors(said)
+    assert "kind" not in d and said.doors_map == {"1": {"model": "door_glass"}}
+    assert said.report["ambiguous"] == []
+    assert _role(said, "Glass") == "door"
+
+
+def test_columns_come_back_rectangular_turned_or_round(tmp_path):
+    plan = {
+        "lines": ROOM,
+        "columns": [
+            {"id": 1, "x_m": 2, "y_m": 2.5, "width_m": 0.4, "depth_m": 0.3, "yaw_deg": 20},
+            {"id": 2, "x_m": 5, "y_m": 2.5, "diameter_m": 0.4},
+            {"id": 3, "x_m": 6.5, "y_m": 0.275, "width_m": 0.3, "depth_m": 0.3},  # by the wall
+        ],
+    }
+    result = _convert(_scene(tmp_path, plan))
+    cols = sorted(result.floorplan["columns"], key=lambda c: c["x_m"])
+    a, b, c = cols
+    assert (a["x_m"], a["y_m"]) == (pytest.approx(2, abs=1e-3), pytest.approx(2.5, abs=1e-3))
+    assert (a["width_m"], a["depth_m"], a["yaw_deg"]) == (
+        pytest.approx(0.4, abs=1e-3),
+        pytest.approx(0.3, abs=1e-3),
+        pytest.approx(20, abs=0.1),
+    )
+    assert b["diameter_m"] == pytest.approx(0.4, abs=0.01) and "width_m" not in b
+    assert (c["width_m"], c["depth_m"]) == (
+        pytest.approx(0.3, abs=1e-3),
+        pytest.approx(0.3, abs=1e-3),
+    )
+    assert "yaw_deg" not in c
+    assert result.report["not_mapped"] == []
+
+
+def test_a_shell_of_thin_walls_without_a_roof_is_its_walls(tmp_path):
+    # one mesh, three walls of 0.12 m standing against a room's wall: a small room inside a room
+    parts = [
+        _box("w", (0.12, 3.0, 2.5), (2.06, 1.5 + 0.125, 1.25)),
+        _box("e", (0.12, 3.0, 2.5), (4.94, 1.5 + 0.125, 1.25)),
+        _box("n", (3.0, 0.12, 2.5), (3.5, 3.065, 1.25)),
+    ]
+    verts, faces, base = [], [], 0
+    for _, v, f in parts:
+        verts.append(v)
+        faces.append(f + base)
+        base += len(v)
+    shell = ("Shell", np.vstack(verts), np.vstack(faces))
+    result = _convert(_scene(tmp_path, {"lines": ROOM}, [shell]))
+    shell_lines = [r for r in result.report["lines"] if "Shell" in r["from"]]
+    assert len(shell_lines) == 3 and {r["thickness_m"] for r in shell_lines} == {0.12}
+    assert _role(result, "Shell") == "wall"
+
+
+def test_something_that_is_no_part_of_a_building_is_reported_not_dropped(tmp_path):
+    v, f = mio.sphere(0.3)
+    scene = _scene(tmp_path, {"lines": ROOM}, [("Ball", v + np.array([4, 2.5, 1.0]), f)])
+    result = _convert(scene)
+    assert [x["object"] for x in result.not_mapped] == ["Ball"]
+    out = tmp_path / "out"
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()) as err,
+    ):
+        code = cli.main(["--scene", str(scene), "--out-dir", str(out)])
+    assert code == 5 and "NOT MAPPED: Ball" in err.getvalue()
+    assert {p.name for p in out.iterdir()} == {"floorplan.json", "doors_map.json", "report.json"}
+    # the caller can say it is none of the building's
+    code = cli.main(["--scene", str(scene), "--out-dir", str(out), "--roles", '{"Ball": "ignore"}'])
+    assert code == 0
+
+
+def test_the_floorplan_builds_a_world(tmp_path):
+    plan = {
+        "lines": ROOM,
+        "doors": [_hole(1, 0.5, 1.2, 2.1, sill=0.9), _hole(2, 0.5, 1.1, 2.1, kind="door", did=2)],
+        "columns": [{"id": 1, "x_m": 4, "y_m": 2.5, "width_m": 0.3, "depth_m": 0.3}],
+    }
+    extra = [
+        _box("Pane", (1.2, 0.01, 1.1), (4.0, 0.0, 1.5)),
+        _box("Leaf", (0.04, 0.9, 2.0), (8.0, 2.5, 1.0)),
+    ]
+    scene = _scene(tmp_path, plan, extra)
+    out = tmp_path / "out"
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert cli.main(["--scene", str(scene), "--out-dir", str(out)]) == 0
+    fp = json.loads((out / "floorplan.json").read_text())
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        world = fw.generate(
+            fp,
+            tmp_path / "again",
+            "again",
+            tmp_path / "w2" / "again.yaml",
+            {},
+            2.5,
+            0.1,
+            2.0,
+            doors_map=json.loads((out / "doors_map.json").read_text()),
+        )
+    assert world.is_file()
+
+
+@pytest.mark.parametrize(
+    ("args", "match"),
+    [
+        (["--scene", "/nonexistent"], "no scene.json"),
+        (["--roles", "{nope"], "--roles"),
+        (["--roles", '{"*": "pillar"}'], "pillar"),
+    ],
+)
+def test_a_wrong_input_is_one_line_and_exit_2(tmp_path, args, match):
+    scene = _scene(tmp_path, {"lines": ROOM})
+    argv = ["--scene", str(scene), "--out-dir", str(tmp_path / "o")]
+    for k in range(0, len(args), 2):
+        i = argv.index(args[k]) if args[k] in argv else None
+        if i is None:
+            argv += args[k : k + 2]
+        else:
+            argv[i + 1] = args[k + 1]
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert cli.main(argv) == 2
+    assert match in err.getvalue()
+
+
+def test_a_scene_without_walls_is_refused(tmp_path):
+    scene = tmp_path / "s"
+    v, f = mio.box("1 1 1")
+    mio.write_obj(scene / "meshes" / "B.obj", v + 0.5, f)
+    (scene / "scene.json").write_text(
+        json.dumps({"name": "s", "objects": [{"name": "B", "mesh": "meshes/B.obj"}]})
+    )
+    with pytest.raises(ValueError, match="no object is taller|no object of the scene is a wall"):
+        _convert(scene)
+
+
+def test_scene_to_floorplan_refuses_a_mesh_scene_and_names_this_tool(tmp_path):
+    from roqsim_scenes.cli.scene_to_floorplan import floorplan_of
+
+    scene = _scene(tmp_path, {"lines": ROOM})
+    with pytest.raises(ValueError, match="meshes-to-floorplan --scene"):
+        floorplan_of(scene)

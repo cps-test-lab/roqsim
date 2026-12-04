@@ -34,7 +34,9 @@ scene_to_mjcf.py  (scene.json + scene.yaml → <name>.xml)   ← venv (has mujoc
 Every importer stamps its `scene.json` with `"format": "roqsim_scenes.scene_manifest"` and a
 `"version"` (`roqsim_scenes.scene_manifest`); an unstamped one is version 1. Every reader (the bake,
 `scene-to-map`, `scene-to-floorplan`) refuses another format by name — `scene.json` is a common
-file name — and a version newer than it reads.
+file name — and a version newer than it reads. An object may state its `role` (`wall`, `column`,
+`door`, `window`, `frame`, `floor`, `ignore`) where its importer knows it; `meshes-to-floorplan` reads
+it, and nothing else depends on it.
 
 A world that is **generated rather than authored** takes a different route. Its input is a 2D
 occupancy grid — no source file, no meshes to convert, pin or hull — and there are two ways down from
@@ -129,6 +131,7 @@ behind it.
 | `scene-to-map` | a scene → Nav2 occupancy grid (`map.pgm` + `map.yaml`) | its `--help` |
 | `fuel-fetch` | resolve, download and pin the Fuel models an SDF world includes | below |
 | `cad-to-png`, `dxf-to-floorplan` | look at, then convert, a 2D CAD floorplan | [From a 2D CAD drawing](#from-a-2d-cad-drawing-dxf) |
+| `meshes-to-floorplan` | a building's meshes (any importer's `scene.json`) → floorplan JSON, doors map and a report | [From a building's meshes](#from-a-buildings-meshes-meshes-to-floorplan) |
 | `floorplan-to-png` | a floorplan JSON → PNG plan view with a scale bar | [Look at a floorplan](#look-at-a-floorplan-roqsim-floorplan-to-png) |
 | `mapimage-to-floorplan`, `gridmap-to-floorplan`, `gridmap-to-world` | a map picture or occupancy grid → floorplan JSON, or a grid → world + map | `docs/scene_builder.rst` |
 | `floorplan-to-world`, `scene-to-floorplan` | floorplan JSON → world, and back | `docs/scene_builder.rst` |
@@ -343,6 +346,44 @@ the 2D window (the marker's own `yaw_deg`) is honoured too; a `--markers-map` `y
 An unmapped marker is a hard error — props are never silently dropped. So is a map entry for a
 marker or door the floorplan does not have, or a key the generator does not read (`--doors-map`
 lists its keys in `--help`): nothing would read it, so it would be ignored.
+
+## From a building's meshes: `meshes-to-floorplan`
+
+A building imported as meshes — walls with holes cut in them, door leaves, glass, frames, columns —
+bakes to a world whose doors do not open and whose windows are meshes in the wall. `meshes-to-floorplan`
+reads the floorplan back out of the meshes, so `floorplan-to-world` can build it again with what a
+generated world has: doors on the `door` plugin, windows on the `window` plugin, walls of their own
+thickness, columns, a ceiling.
+
+```
+roqsim scenes meshes-to-floorplan --scene scenes/<name> --out-dir converted/
+roqsim-floorplan-to-png converted/floorplan.json --doors-map converted/doors_map.json \
+    --underlay scenes/<name> --ids --grid 1            # the plan over the building it came from
+```
+
+- **Walls** become lines with their `thickness_m`: the midline between two facing sides of the wall's
+  footprint (sides parallel within 0.6°, or within 6° for a wedge, reported as such). A curved wall
+  faceted in its mesh gives one line per facet; lines that continue one another merge; walls that meet
+  share a corner point, and a wall ending on another's side ends on its midline.
+- **Holes** — what is open at a wall's midline under solid wall — become openings with their width,
+  sill and head. Door leaves standing in a hole make a door (two leaves are one opening, reported, as
+  the `door` plugin hangs one leaf). Glass makes windows, one per bay between the frame's full-height
+  mullions, with sill and head where the glass is less the `window` plugin's 5 cm frame. A pane inside
+  a leaf is that door's glazing. What of a hole its fills leave, and glass over a door, is closed by
+  the wall and reported.
+- **Columns** become column elements: a rectangle with its yaw, or round.
+- **Frames and the floor** are rebuilt by the plugins and the generator; the report lists them.
+
+Which mesh is which comes from the shapes, never from names: a thin upright slab on the floor of door
+size is a leaf, a thinner one a pane, a squarish prism to the top a column, a strip to the top a wall,
+whatever stands in a hole its frame. What the shapes cannot tell — glass at door height in a hole
+without a leaf: a glazed door or fixed glazing? — is listed as `ambiguous`; `--roles` (a JSON object
+of name glob → role, inline or a file) says it, and wins over everything, as a `role` in `scene.json`
+does over the shapes. `report.json` holds every object with its role and why, every line, opening and
+column with the objects it came from, and `not_mapped` with why; the command exits 5 when anything is
+not mapped, with the files written. Review the result in the sketch window
+(`roqsim-scene-builder sketch-floorplan --initial-json converted/floorplan.json`); hinge side and
+swing are not in the meshes, so they go in the doors map.
 
 ## Better light: baked lighting
 

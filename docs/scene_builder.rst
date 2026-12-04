@@ -29,7 +29,7 @@ MCP server exposes two native-window tools a *human* answers in —
   ``roqsim sim --record``, rendered headless. It is how an *agent* looks at a scene, where the two
   tools above are how it asks a *human* to. See :ref:`render-scene-tool` below.
 
-The sketch window is not the only source of that JSON. Three tools in ``roqsim_scenes`` produce the
+The sketch window is not the only source of that JSON. Four tools in ``roqsim_scenes`` produce the
 same schema from something that already exists, leaving the generator downstream unchanged:
 
 * ``roqsim scenes mapimage-to-floorplan`` — when the layout exists only as a *picture* (an
@@ -41,12 +41,18 @@ same schema from something that already exists, leaving the generator downstream
   the cells *are*, obstacles or architecture, and the floorplan tool refuses grids that turn out to
   be the former rather than inventing walls through them.
 * ``roqsim scenes dxf-to-floorplan`` — when the layout exists as a CAD drawing.
+* ``roqsim scenes meshes-to-floorplan`` — when the building exists as meshes: a scene any importer
+  wrote (USD, SDF). It reads walls with their thickness (one line per facet of a faceted curve),
+  openings with width, sill and head (doors from the leaves standing in a hole, windows per glazed
+  bay), and columns, from the shapes and never from names; ``--roles`` says what the shapes cannot,
+  and its ``report.json`` names every object with what became of it and why. The human reviews the
+  result in this window, seeded with it.
 
 Every ``roqsim scenes`` tool, including the SDF/USD/json-ld importers and ``fuel-fetch``, is listed
 with where it is covered in ``roqsim_scenes/README.md`` (*Commands*).
 
 The image and grid tools emit axis-aligned walls only; the DXF tool keeps each drawn LINE/LWPOLYLINE
-segment at its own angle. A hand-drawn plan still belongs in the sketch window — the generator itself
+segment at its own angle, and the mesh tool each wall's own angle and thickness. A hand-drawn plan still belongs in the sketch window — the generator itself
 places a wall at any angle.
 
 To *look* at a floorplan without opening a window — a review of what a sketch produced, or the layout an
