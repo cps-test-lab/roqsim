@@ -580,3 +580,23 @@ def test_a_post_thinner_than_a_column_says_so(tmp_path):
     result = _convert(_scene(tmp_path, {"lines": ROOM}, [post]))
     why = next(o["why"] for o in result.report["objects"] if o["name"] == "Post")
     assert "0.1 m" in why and "aspect" not in why
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        _box("Pane_Inner", (1.2, 0.01, 1.1), (4.0, 0.05, 1.5)),  # double glazing
+        _box("Mullion", (0.025, 0.08, 1.2), (4.0, 0.0, 1.5)),  # a thin mullion read as glass
+    ],
+    ids=["double-glazing", "thin-mullion"],
+)
+def test_two_panes_in_one_bay_are_one_window(tmp_path, second):
+    plan = {"lines": ROOM, "doors": [_hole(1, 0.5, 1.2, 2.1, sill=0.9)]}
+    pane = _box("Pane", (1.2, 0.01, 1.1), (4.0, -0.05, 1.5))
+    result = _convert(_scene(tmp_path, plan, [pane, second]))
+    (w,) = _doors(result)
+    assert w["kind"] == "window" and w["width_m"] == pytest.approx(1.2, abs=0.02)
+    assert (w["sill_m"], w["height_m"]) == (0.9, 2.1)
+    (rec,) = result.report["openings"]
+    assert sorted(rec["from"]) == sorted(["Pane", second[0]])
+    assert result.report["not_mapped"] == []

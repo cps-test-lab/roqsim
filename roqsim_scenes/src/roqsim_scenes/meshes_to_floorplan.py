@@ -832,7 +832,7 @@ def fill_holes(
                     )
                     continue
                 windows.append(_Opening(h["line"], lo_, hi_, sill, head, "window", [obj.name]))
-        found = sorted(doors + windows, key=lambda o: o.t0)
+        found = sorted(doors + _one_window_per_bay(windows), key=lambda o: o.t0)
         if not found and not panes and h["sill"] > 0.05:
             # above the floor no door can stand: an empty opening with a sill is a window opening
             openings.append(
@@ -874,6 +874,26 @@ def fill_holes(
             )
         openings += found
     return openings
+
+
+#: m: two windows of one hole overlapping by more than this fill one bay
+_BAY_OVERLAP_M = 0.001
+
+
+def _one_window_per_bay(windows: list[_Opening]) -> list[_Opening]:
+    """Windows of one hole that overlap along its line made one: two panes in one bay (double
+    glazing, or a thin mullion read as glass) are one window over the bay, from the lowest sill to
+    the highest head."""
+    out: list[_Opening] = []
+    for w in sorted(windows, key=lambda o: o.t0):
+        if out and w.t0 < out[-1].t1 - _BAY_OVERLAP_M:
+            m = out[-1]
+            m.t1, m.sill, m.head = max(m.t1, w.t1), min(m.sill, w.sill), max(m.head, w.head)
+            m.sources += [s for s in w.sources if s not in m.sources]
+            m.notes.append(f"{', '.join(w.sources)} is glass in the same bay as {m.sources[0]}")
+            continue
+        out.append(w)
+    return out
 
 
 def _wall_pieces_in_holes(objects, role, shapes, lines, hole_list, ground, storey):
