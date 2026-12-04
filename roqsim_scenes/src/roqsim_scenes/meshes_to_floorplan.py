@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from roqsim.floorplan_geometry import SKETCH_VERSION, check_sketch, resolve_openings, wall_pieces
+from roqsim.floorplan_geometry import check_sketch, resolve_openings, stamp_sketch, wall_pieces
 from roqsim_scenes.mesh_section import SceneObject, section
 
 #: What an object can be. ``frame`` and ``floor`` are rebuilt by the plugins and the generator;
@@ -1217,16 +1217,17 @@ def convert(
             report["not_mapped"].append({"object": o.name, "why": "a frame in no hole of a wall"})
         elif r == "":
             report["not_mapped"].append({"object": o.name, "why": why[o.name]})
-    floorplan = {
-        "version": SKETCH_VERSION,
-        "comment": "",
-        "description": f"converted from the meshes of scene {manifest.get('name', '')!r}",
-        "rooms": [],
-        "lines": fp_lines,
-        "doors": doors,
-        **({"columns": columns} if columns else {}),
-        "markers": [],
-    }
+    floorplan = stamp_sketch(
+        {
+            "comment": "",
+            "description": f"converted from the meshes of scene {manifest.get('name', '')!r}",
+            "rooms": [],
+            "lines": fp_lines,
+            "doors": doors,
+            **({"columns": columns} if columns else {}),
+            "markers": [],
+        }
+    )
     check_sketch(floorplan, "converted floorplan")
     # what the generator would refuse is a converter fault, not the caller's: fail loud
     resolve_openings(fp_lines, doors, 2.0)

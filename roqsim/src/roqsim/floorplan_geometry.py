@@ -28,8 +28,12 @@ from .document import check_version, refuse_unknown_keys
 #: The sketch version this code reads, stated with a top-level ``version:`` (absent is 1). Bumped
 #: when a key is added, renamed or changes meaning, so a reader that predates it refuses the sketch by
 #: its version rather than by a key it has never heard of. Version 2 added a line's ``thickness_m``
-#: and the ``columns`` list; a version-1 sketch is still read.
+#: and the ``columns`` list; a version-1 sketch is still read. A sketch is written at the least
+#: version that states it (:func:`sketch_version`).
 SKETCH_VERSION = 2
+
+#: The keys each version after the first added: ``(level, key)``, the level ``None`` for the top.
+_ADDED_IN = {2: ((None, "columns"), ("lines", "thickness_m"))}
 
 #: Every key a sketch carries, by level. A key outside these is refused: nothing reads it, so a
 #: misspelt ``width_m`` would otherwise build the default door.
@@ -45,9 +49,23 @@ SKETCH_ITEM_KEYS = {
 }
 
 
+def sketch_version(sketch: dict) -> int:
+    """The least version that states *sketch*: the newest whose keys it uses, else 1. A floorplan
+    that uses no key a later version added stays readable by a roqsim that predates that version."""
+    for version in sorted(_ADDED_IN, reverse=True):
+        for level, key in _ADDED_IN[version]:
+            if level is None and key in sketch:
+                return version
+            if level is not None and any(key in item for item in sketch.get(level) or []):
+                return version
+    return 1
+
+
 def stamp_sketch(sketch: dict) -> dict:
-    """*sketch* with ``version`` first, as every writer emits it."""
-    return {"version": SKETCH_VERSION, **{k: v for k, v in sketch.items() if k != "version"}}
+    """*sketch* with ``version`` first, at the least version that states it
+    (:func:`sketch_version`), as every writer emits it."""
+    rest = {k: v for k, v in sketch.items() if k != "version"}
+    return {"version": sketch_version(rest), **rest}
 
 
 def check_sketch(sketch: dict, where: str) -> int:

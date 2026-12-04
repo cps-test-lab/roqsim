@@ -53,7 +53,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from roqsim.floorplan_geometry import SKETCH_VERSION, check_sketch
+from roqsim.floorplan_geometry import check_sketch, stamp_sketch
 from roqsim_scene_builder.annotate_ui import (
     BG,
     BORDER,
@@ -1016,7 +1016,6 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
         return sketch.room_descriptions.get(frozenset(line_ids), "").strip()
 
     result = {
-        "version": SKETCH_VERSION,
         "comment": comment,
         # floorplan-level placement intent -- omitted when empty so sketches without one stay
         # unchanged
@@ -1074,6 +1073,9 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
             for m in sketch.markers
         ],
     }
+    # at the least version that states it: a sketch with no thickness and no column stays readable
+    # by a roqsim that predates them
+    result = stamp_sketch(result)
     if json_out:
         Path(json_out).write_text(json.dumps(result), encoding="utf-8")
     return result

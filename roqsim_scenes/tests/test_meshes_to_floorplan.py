@@ -639,3 +639,9 @@ def test_an_opening_narrower_than_its_wall_is_thick_is_kept(tmp_path, kind):
     assert d["t"] == pytest.approx(0.5, abs=0.003)
     assert d.get("sill_m", 0.0) == sill
     assert result.report["not_mapped"] == []
+
+
+def test_the_floorplan_is_written_at_version_2_for_its_thicknesses(tmp_path):
+    # every wall read from meshes has its thickness: what version 2 added
+    fp = _convert(_scene(tmp_path, {"lines": ROOM})).floorplan
+    assert list(fp)[0] == "version" and fp["version"] == 2

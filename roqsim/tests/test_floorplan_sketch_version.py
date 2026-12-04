@@ -20,13 +20,32 @@ def test_absent_means_the_first_version():
 
 
 def test_the_current_version_reads():
-    assert check_sketch(stamp_sketch({"lines": [LINE]}), "plan") == SKETCH_VERSION
+    sketch = stamp_sketch({"lines": [{**LINE, "thickness_m": 0.3}]})
+    assert check_sketch(sketch, "plan") == SKETCH_VERSION
 
 
 def test_stamp_puts_the_version_first_and_keeps_the_rest():
     stamped = stamp_sketch({"lines": [LINE], "version": 99})
-    assert list(stamped)[0] == "version" and stamped["version"] == SKETCH_VERSION
+    assert list(stamped)[0] == "version" and stamped["version"] == 1
     assert stamped["lines"] == [LINE]
+
+
+def test_a_sketch_using_no_version_2_key_is_stamped_version_1():
+    # an older roqsim, which reads up to version 1, still reads a floorplan that did not change
+    sketch = {"comment": "", "rooms": [], "lines": [LINE], "doors": [], "markers": []}
+    assert stamp_sketch(sketch)["version"] == 1
+
+
+@pytest.mark.parametrize(
+    "sketch",
+    [
+        {"lines": [LINE, {**LINE, "id": 2, "thickness_m": 0.3}]},
+        {"lines": [LINE], "columns": [{"id": 1, "x_m": 1, "y_m": 1, "diameter_m": 0.3}]},
+    ],
+    ids=["thickness", "columns"],
+)
+def test_a_sketch_using_a_version_2_key_is_stamped_version_2(sketch):
+    assert stamp_sketch(sketch)["version"] == 2
 
 
 def test_a_newer_version_is_refused_naming_both():

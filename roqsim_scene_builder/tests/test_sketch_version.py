@@ -13,7 +13,14 @@ from roqsim.floorplan_geometry import SKETCH_VERSION
 
 
 def test_the_result_is_stamped():
-    assert write_result(None, "", SketchModel())["version"] == SKETCH_VERSION
+    # nothing version 2 added: version 1, which a roqsim that predates version 2 still reads
+    assert write_result(None, "", SketchModel())["version"] == 1
+
+
+def test_a_result_with_a_thickness_is_stamped_version_2():
+    model = SketchModel()
+    model.add_line(0, 0, 4, 0, thickness_m=0.3)
+    assert write_result(None, "", model)["version"] == SKETCH_VERSION == 2
 
 
 def test_a_newer_seed_is_refused():

@@ -111,9 +111,10 @@ def sketch_floorplan_by_human(
         size: the canvas size in pixels, ``WxH`` (default ``760x760``), as the CLI's ``--size``.
 
     Returns:
-        ``{"version": 2, "comment": str, "description"?: str, "rooms": [...], "lines": [...],
-        "doors": [...], "columns"?: [...], "markers": [...]}`` -- ``version`` is the sketch version
-        (``roqsim.floorplan_geometry.SKETCH_VERSION``); keep it when the sketch is stored, since
+        ``{"version": 1 | 2, "comment": str, "description"?: str, "rooms": [...], "lines": [...],
+        "doors": [...], "columns"?: [...], "markers": [...]}`` -- ``version`` is the least sketch
+        version that holds it (``roqsim.floorplan_geometry.sketch_version``: 2 where a line has a
+        ``thickness_m`` or there are ``columns``, else 1); keep it when the sketch is stored, since
         every reader refuses a newer one and any key it does not read. ``comment`` is the
         human's free-text feedback typed in the window
         (their reply to you; may be empty); ``description`` is the floorplan-level object-placement

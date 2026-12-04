@@ -18,8 +18,11 @@ MCP server exposes two native-window tools a *human* answers in —
   ``floorplan.json``, never an embedded copy), so ``roqsim scenes scene-to-floorplan``
   round-trips a scene back to its floorplan JSON by following that reference. The floorplan-level and
   per-room ``description``\ s ride in ``floorplan.json`` and can be edited there later with no re-bake.
-  The sketch states its ``version`` (``2``; absent means 1), and every reader refuses a newer one, or
+  The sketch states its ``version`` (absent means 1), and every reader refuses a newer one, or
   a key it does not read at any level, naming the nearest known key, before it builds anything.
+  Every writer states the least version that holds what the sketch uses: ``2`` where a line has a
+  ``thickness_m`` or the sketch has ``columns``, else ``1``, so a floorplan that uses neither still
+  reads in a roqsim that predates them.
   See :ref:`sketch-floorplan-tool` below. The authoring loop is sketch, ``roqsim scenes
   floorplan-to-world``, then ``review_scene_by_human``, repeated until the review passes.
 
@@ -197,8 +200,8 @@ direction to also set its heading), **delete** a wall/opening/marker — plus pe
 boxes. The canvas is an unbounded
 plane (wheel zooms, right-drag pans, a scale-bar legend shows the current scale; the view auto-zooms
 to a seeded floorplan) — there is no overall room size. It returns a **finished, structured** sketch
-(no raw-stroke step to post-process), at sketch ``version`` 2 (version 2 added a line's
-``thickness_m`` and the ``columns``; a version-1 sketch still reads)::
+(no raw-stroke step to post-process), at sketch ``version`` 2 where it has a line's ``thickness_m``
+or ``columns`` (what version 2 added), else at ``version`` 1; a version-1 sketch still reads::
 
     {"comment": str,
      "rooms":  [{"id": 1, "name": "room 1", "line_ids": [1, 2, 3, 4]}],
