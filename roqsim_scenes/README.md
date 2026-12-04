@@ -335,7 +335,9 @@ building its own `scene.yaml` beside its `floorplan.json` when its surfaces diff
 — carpet instead of plaster underfoot, a raw concrete soffit — instead of repainting the look every
 other generated room inherits. It is authored, so a rebake reads it and never overwrites it. A
 `materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (the last is
-what keeps a soffit, which faces away from every lamp below it, from rendering near-black). The bake
+what keeps a soffit, which faces away from every lamp below it, from rendering near-black). The
+`light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
+round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with
 the nearest known one named: a misspelt key would otherwise bake the default in its place.
 

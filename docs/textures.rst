@@ -74,8 +74,6 @@ of the walls through the optional ``floor`` / ``wall`` blocks:
                                        #   top when it would be at it (their tops then flicker)
        diffuse: [0.35, 0.35, 0.35]     # light intensity
        cutoff: 90.0                    # spot half-angle (deg); 90 = hemisphere, no visible cone edge
-       castshadow: true                # false: no shadows from this lamp, whose shadows of the props
-                                       #   stand metres wide on the floor when it hangs low
        fill: [0.3, 0.3, 0.3]           # uniform global ambient so shadowed corners aren't black
 
 **Lighting** is one downward spotlight over the centre of the floor, flat across its cone
