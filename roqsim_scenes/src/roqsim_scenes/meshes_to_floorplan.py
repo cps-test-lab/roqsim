@@ -9,7 +9,7 @@ This turns the one into the other, for any building given as meshes:
 * each **wall** becomes line segments with their thickness: the midlines between opposite faces of its
   footprint, one line per facet where a curved wall is faceted, joined where they meet;
 * each **hole** in a wall becomes openings on the line it cuts, with width, sill and head: a door where
-  door leaves stand in it (two leaves are one opening), windows where glass fills it, one per bay
+  door leaves stand in it (two leaves are one double door), windows where glass fills it, one per bay
   between the frame's mullions;
 * each **column** becomes a column element, a rectangle or round;
 * frames and the floor are what the door and window plugins and the generator rebuild.
@@ -1176,20 +1176,23 @@ def convert(
             entry["kind"] = "window"
         elif o.leaves == 0:
             doors_map[str(did)] = {"leaf": False}
-        elif o.glazed_leaf:
-            doors_map[str(did)] = {"model": "door_glass"}
         else:  # a leaf door, said so: the generator's default door (its hinge is not in a mesh)
-            doors_map[str(did)] = {}
+            doors_map[str(did)] = {
+                **({"model": "door_glass"} if o.glazed_leaf else {}),
+                **({"leaves": 2} if o.leaves == 2 else {}),
+            }
         doors.append(entry)
         rec = {"id": did, "kind": o.kind, "from": o.sources}
         if o.leaves > 1:
             rec["leaves"] = o.leaves
+        if o.leaves > 2:
             report["residuals"].append(
                 {
                     "what": f"door {did}: {o.leaves} leaves in one opening",
-                    "why": "the door plugin hangs one leaf per opening; it hangs one as wide",
+                    "why": "the door plugin hangs one or two leaves; it hangs two as wide",
                 }
             )
+            doors_map[str(did)]["leaves"] = 2
         if o.notes:
             rec["notes"] = list(o.notes)
         report["openings"].append(rec)

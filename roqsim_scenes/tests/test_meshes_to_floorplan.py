@@ -187,7 +187,8 @@ def test_two_leaves_in_one_hole_are_one_opening(tmp_path):
     (d,) = _doors(result)
     assert d["width_m"] == pytest.approx(1.8, abs=0.01)
     assert result.report["openings"][0]["leaves"] == 2
-    assert any("2 leaves" in r["what"] for r in result.report["residuals"])
+    assert result.doors_map == {"1": {"leaves": 2}}  # hung as a double door, nothing left out
+    assert not any("leaves" in r["what"] for r in result.report["residuals"])
 
 
 def test_glass_at_door_height_with_no_leaf_is_ambiguous_until_the_caller_says(tmp_path):
