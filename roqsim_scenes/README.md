@@ -323,10 +323,14 @@ back off at run time with the core `ceiling` plugin, which deletes by height rat
 - ceiling: {keep: true, above_z: 2.6}   # --set components.ceiling.keep=false opens the roof
 ```
 
-By default the floor and the ceiling cover the walls' bounding rectangle. `--floor outline` makes
-both cover only what the walls enclose, ending a cell (5 cm) past their outer faces, so an L-shaped
-or a faceted building does not stand on a floor reaching out round it; walls that enclose nothing
-are refused for it.
+The floor and the ceiling cover what the walls enclose, ending a cell (5 cm) past their outer faces,
+so an L-shaped or a faceted building does not stand on a floor reaching out round it, and the bake
+draws no ground plane round them (the ground plane under the scene still collides). The outline is
+traced over whole walls, doorways closed, and a wall thinner than a cell still closes it. Walls
+that enclose nothing keep the bounding rectangle, and the generator says so; walls that would
+enclose a room but for a gap of up to 1 m are refused, naming where the outline is open. `--floor
+rect` or `--floor outline` states it, and a stated floor is kept in the scene's `floorplan.json`
+(`"floor"`), so a rebuild keeps it.
 
 List that plugin **last**: it can only remove what the plugins before it built, and what hangs under
 a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built by them.

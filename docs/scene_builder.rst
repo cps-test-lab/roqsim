@@ -227,6 +227,9 @@ or ``columns`` (what version 2 added), else at ``version`` 1; a version-1 sketch
   of its thickness, edits it in the wall's row (empty: the default), and gives new walls the
   *Wall thickness* typed above the lists. Walls of different thickness close
   their corners too: each runs on by the other's half-thickness.
+* **floor** — optional, ``rect`` or ``outline``: what the generator's floor and ceiling cover. Absent,
+  the outline where the walls enclose their rooms, else the walls' bounding rectangle. The window
+  carries it through unedited.
 * **columns** — pillars (*Col* places one 0.3 x 0.3 m; its row under *Columns* edits width, depth and
   yaw, or a diameter for a round one; **move** drags it, **delete** removes it), built as colliding prisms named ``Column_NN`` (the shared look gives them
   the wall plaster), each a rectangle (``width_m`` along its own x, ``depth_m``,

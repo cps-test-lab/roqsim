@@ -71,14 +71,79 @@ def test_the_ceiling_follows_the_floor(tmp_path):
     assert _covers(ceiling, 2, 8) and not _covers(ceiling, 8, 8)
 
 
-def test_the_rectangle_stays_the_default(tmp_path):
+def test_the_outline_is_the_default_where_the_walls_enclose_their_rooms(tmp_path):
     _generate(tmp_path, {"lines": L_ROOM})
-    assert _covers(tmp_path / "scene" / "meshes" / "Floor.obj", 8, 8)
+    assert not _covers(tmp_path / "scene" / "meshes" / "Floor.obj", 8, 8)
+    manifest = json.loads((tmp_path / "scene" / "scene.json").read_text())
+    assert manifest["floor"] == "outline"
 
 
-def test_walls_that_enclose_nothing_are_refused(tmp_path):
+def test_walls_that_enclose_nothing_keep_the_rectangle_and_say_so(tmp_path):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        fw.generate(
+            {"lines": L_ROOM[:3]},
+            tmp_path / "scene",
+            "s",
+            tmp_path / "w" / "s.yaml",
+            {},
+            2.5,
+            0.1,
+            2.0,
+        )
+    assert "enclose no room" in out.getvalue()
+    manifest = json.loads((tmp_path / "scene" / "scene.json").read_text())
+    assert "floor" not in manifest
+
+
+def test_an_outline_asked_of_walls_that_enclose_nothing_is_refused(tmp_path):
     with pytest.raises(ValueError, match="enclose no floor"):
         _generate(tmp_path, {"lines": L_ROOM[:3]}, floor="outline")
+
+
+def test_an_outline_left_open_is_refused_naming_where(tmp_path):
+    # the west wall stops 0.8 m short of the south-west corner
+    lines = [*L_ROOM[:5], _line(6, (0, 10), (0, 0.8), thickness_m=0.3)]
+    with pytest.raises(ValueError, match=r"outline is open.*line 6's end \(0.00, 0.80\)"):
+        _generate(tmp_path, {"lines": lines})
+
+
+def test_a_doorway_without_a_lintel_keeps_the_outline_closed(tmp_path):
+    plan = {
+        "lines": L_ROOM,
+        "doors": [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 1.2, "height_m": 2.5}],
+    }
+    _generate(tmp_path, plan)
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert _covers(floor, 2, 2) and not _covers(floor, 5, -1.0) and not _covers(floor, 8, 8)
+
+
+def test_walls_thinner_than_a_cell_close_the_trace(tmp_path):
+    thin = [dict(line, thickness_m=0.02) for line in L_ROOM]
+    _generate(tmp_path, {"lines": thin})
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert _covers(floor, 2, 2) and not _covers(floor, 8, 8)
+
+
+def test_a_stated_floor_is_kept_in_the_floorplan_for_a_rebuild(tmp_path):
+    _generate(tmp_path, {"lines": L_ROOM}, floor="rect")
+    kept = json.loads((tmp_path / "scene" / "floorplan.json").read_text())
+    assert kept["floor"] == "rect"
+    again = tmp_path / "again"
+    again.mkdir()
+    _generate(again, kept)
+    assert _covers(again / "scene" / "meshes" / "Floor.obj", 8, 8)
+
+
+@pytest.mark.parametrize(("floor", "drawn"), [("outline", False), ("rect", True)])
+def test_the_baked_world_draws_no_ground_round_an_outline(tmp_path, floor, drawn):
+    import mujoco
+
+    _generate(tmp_path, {"lines": L_ROOM}, floor=floor)
+    model = mujoco.MjModel.from_xml_path(str(tmp_path / "w" / "s" / "s.xml"))
+    names = {model.geom(g).name for g in range(model.ngeom)}
+    assert ("floor_visual" in names) is drawn
+    assert "floor" in names  # the ground plane still collides either way
 
 
 def test_the_option_is_on_the_command_line(tmp_path):

@@ -71,7 +71,7 @@ import numpy as np
 
 from roqsim import exit_status
 from roqsim.document import refuse_unknown_keys
-from roqsim.floorplan_geometry import JOINT_INSET_M, check_sketch, stamp_sketch
+from roqsim.floorplan_geometry import FLOOR_KINDS, JOINT_INSET_M, check_sketch, stamp_sketch
 from roqsim_scenes import scene_manifest as scene_manifest_format
 from roqsim_scenes import scene_mesh_io as mio
 
@@ -238,6 +238,7 @@ def scene_manifest(
     floorplan_ref: str | None = None,
     ceiling: bool = False,
     n_columns: int = 0,
+    floor: str = "rect",
 ) -> dict:
     """The ``scene.json`` for the floor + N walls + M columns (object names match floorplan.scene.yaml
     globs: ``Floor``, ``Wall_NN``, ``Column_NN``, ``Ceiling``).
@@ -276,6 +277,9 @@ def scene_manifest(
     }
     if floorplan_ref is not None:
         manifest["floorplan"] = floorplan_ref
+    if floor != "rect":
+        # the scene's own floor follows its outline: the bake draws no ground plane round it
+        manifest["floor"] = floor
     return scene_manifest_format.stamp(manifest)
 
 
@@ -562,28 +566,24 @@ def _box_corners(p0, p1, thickness: float) -> list[tuple[float, float]]:
 
 #: m: the cell an outline floor is traced on, and how far it reaches past the walls' outer faces.
 _OUTLINE_CELL_M = 0.05
-#: What the floor (and a ceiling) covers: the walls' bounding rectangle, or what they enclose.
-FLOOR_KINDS = ("rect", "outline")
 
 
-def outline_rects(pieces, columns, bbox, cell: float = _OUTLINE_CELL_M) -> list:
-    """The building's footprint as rectangles ``(x0, y0, x1, y1)``: what the wall boxes and columns
-    enclose, the walls themselves and one cell more, traced on a ``cell`` grid over ``bbox``.
+#: m: the widest gap in the outer walls that still counts as part of an outline left open
+_OPEN_GAP_M = 1.0
 
-    The walls are taken whole, their openings closed, so a door to the outside does not let the
-    outside in. A plan whose walls enclose nothing -- an open plan, a single wall -- raises
-    ``ValueError``: its floor is the rectangle.
-    """
+
+class NoOutline(ValueError):
+    """The walls enclose no floor at all: the plan is open, and its floor is the rectangle."""
+
+
+def _trace(feet, bbox, cell):
+    """The footprints ``feet`` rasterised on a ``cell`` grid over ``bbox``: ``(solid, origin)``."""
     import numpy as np
-    from scipy import ndimage
 
     x0, y0, x1, y1 = bbox
     nx, ny = int(math.ceil((x1 - x0) / cell)) + 2, int(math.ceil((y1 - y0) / cell)) + 2
     ox, oy = x0 - cell, y0 - cell
     solid = np.zeros((ny, nx), dtype=bool)
-    feet = [_box_corners(p0, p1, t) for p0, p1, _, _, t in pieces]
-    feet = [[f[0], f[2], f[3], f[1]] for f in feet]  # the corners in order round the box
-    feet += [list(foot) for foot, _, _ in columns]
     for foot in feet:
         xs, ys = [p[0] for p in foot], [p[1] for p in foot]
         i0, i1 = int((min(ys) - oy) / cell), int((max(ys) - oy) / cell) + 1
@@ -595,28 +595,78 @@ def outline_rects(pieces, columns, bbox, cell: float = _OUTLINE_CELL_M) -> list:
             ox + (np.arange(j0, j1) + 0.5) * cell, oy + (np.arange(i0, i1) + 0.5) * cell
         )
         # a convex footprint: inside every edge, whichever way round it runs
-        signs = []
-        for (ax, ay), (bx, by) in zip(foot, foot[1:] + foot[:1], strict=True):
-            signs.append((bx - ax) * (gy - ay) - (by - ay) * (gx - ax))
-        signs = np.stack(signs)
-        inside = (signs >= -1e-12).all(axis=0) | (signs <= 1e-12).all(axis=0)
-        solid[i0:i1, j0:j1] |= inside
-    # cells a wall's thin diagonal passes between are closed by one cell's growth, so the outside
-    # cannot seep through the gaps of the trace
-    walls = ndimage.binary_dilation(solid)
-    labels, _ = ndimage.label(~walls)
-    outside = np.isin(
-        labels, np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
-    )
-    inside = ~outside & ~walls
-    if inside.sum() * cell * cell < 1.0:
-        raise ValueError(
-            "--floor outline: the walls enclose no floor (an open plan or a gap in the outer "
-            "walls); use --floor rect"
+        signs = np.stack(
+            [
+                (bx - ax) * (gy - ay) - (by - ay) * (gx - ax)
+                for (ax, ay), (bx, by) in zip(foot, foot[1:] + foot[:1], strict=True)
+            ]
         )
-    # the walls' cells, grown by one, and what they enclose: the floor ends a cell past their faces
+        solid[i0:i1, j0:j1] |= (signs >= -1e-12).all(axis=0) | (signs <= 1e-12).all(axis=0)
+    return solid, (ox, oy)
+
+
+def _outside(walls):
+    """The cells reached from the grid's border without crossing ``walls``."""
+    import numpy as np
+    from scipy import ndimage
+
+    labels, _ = ndimage.label(~walls)
+    border = np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]])
+    return np.isin(labels, np.unique(border[border > 0]))
+
+
+def outline_rects(
+    lines, whole, columns, bbox, cell: float = _OUTLINE_CELL_M, gap: float = _OPEN_GAP_M
+) -> list:
+    """The building's footprint as rectangles ``(x0, y0, x1, y1)``: what the walls and columns
+    enclose, the walls themselves and a cell more, traced on a ``cell`` grid over ``bbox``.
+
+    ``whole`` are the wall boxes with no opening cut, so neither a door to the outside nor a doorway
+    without a lintel lets the outside in; a wall thinner than a cell is traced a cell and a half
+    thick, so it still closes the trace. Walls that enclose nothing raise :class:`NoOutline`. Walls
+    that would enclose a room but for a gap of up to ``gap`` metres -- an outline left open --
+    raise ``ValueError`` naming where it is open.
+    """
+    import numpy as np
+    from scipy import ndimage
+
+    feet = []
+    for p0, p1, _, _, t in whole:
+        f = _box_corners(p0, p1, max(t, 1.5 * cell))
+        feet.append([f[0], f[2], f[3], f[1]])  # the corners in order round the box
+    feet += [list(foot) for foot, _, _ in columns]
+    solid, (ox, oy) = _trace(feet, bbox, cell)
+    # cells a thin diagonal passes between are closed by a cell's growth, so nothing seeps through
+    walls = ndimage.binary_dilation(solid)
+    outside = _outside(walls)
+    enclosed = (~outside & ~walls).sum() * cell * cell
+    # the same walls with every gap up to `gap` bridged: a room they then close is one left open
+    reach = max(1, int(math.ceil(gap / cell / 2)))
+    bridged = ndimage.binary_dilation(walls, iterations=reach)
+    leaking = _outside(bridged) | bridged
+    open_room = ~leaking & outside
+    if open_room.sum() * cell * cell >= 1.0:
+        ii, jj = np.nonzero(open_room)
+        xs, ys = ox + (jj + 0.5) * cell, oy + (ii + 0.5) * cell
+        where = f"x {xs.min():.1f}..{xs.max():.1f}, y {ys.min():.1f}..{ys.max():.1f} m"
+        ends = _loose_ends(lines)
+        near = sorted(
+            ends,
+            key=lambda e: min(
+                math.hypot(e[1][0] - x, e[1][1] - y) for x, y in ((xs.mean(), ys.mean()),)
+            ),
+        )[:2]
+        named = " and ".join(f"line {lid}'s end ({p[0]:.2f}, {p[1]:.2f})" for lid, p in near)
+        raise ValueError(
+            f"the outline is open: the walls round {where} leave a gap"
+            + (f", between {named}" if named else "")
+            + "; close it, or say --floor rect"
+        )
+    if enclosed < 1.0:
+        raise NoOutline("the walls enclose no floor")
     covered = ~outside
     rects, runs_above = [], {}
+    ny, nx = covered.shape
     for i in range(ny):
         row = covered[i]
         runs, j = [], 0
@@ -631,14 +681,38 @@ def outline_rects(pieces, columns, bbox, cell: float = _OUTLINE_CELL_M) -> list:
                 j += 1
         open_now = {}
         for run in runs:
-            start = runs_above.pop(run, i)
-            open_now[run] = start
+            open_now[run] = runs_above.pop(run, i)
         for (j0, j1), start in runs_above.items():
             rects.append((ox + j0 * cell, oy + start * cell, ox + j1 * cell, oy + i * cell))
         runs_above = open_now
     for (j0, j1), start in runs_above.items():
         rects.append((ox + j0 * cell, oy + start * cell, ox + j1 * cell, oy + ny * cell))
     return rects
+
+
+def _loose_ends(lines) -> list:
+    """``(line id, point)`` of each wall end no other wall meets: not shared, not on another wall."""
+    out = []
+    pts = [((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])) for ln in lines]
+    for i, ln in enumerate(lines):
+        for p in pts[i]:
+            met = False
+            for j, (a, b) in enumerate(pts):
+                if j == i:
+                    continue
+                if math.dist(p, a) < 1e-3 or math.dist(p, b) < 1e-3:
+                    met = True
+                    break
+                n = math.dist(a, b)
+                if n > 0:
+                    t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / n / n
+                    d = abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / n
+                    if 0 <= t <= 1 and d < 1e-3:
+                        met = True
+                        break
+            if not met:
+                out.append((ln.get("id"), p))
+    return out
 
 
 def _slabs(rects, make) -> tuple:
@@ -730,12 +804,15 @@ def generate(
     doors_map: dict[str, dict] | None = None,
     ceiling: bool = False,
     bake_config: Path | None = None,
-    floor: str = "rect",
+    floor: str | None = None,
 ) -> Path:
     """Emit floorplan.json + scene.json + OBJs, bake the MJCF, write the world YAML. Returns it.
 
     ``floor`` is what the floor and a ceiling cover: ``rect``, the walls' bounding rectangle, or
-    ``outline``, what the walls enclose and a cell past their outer faces."""
+    ``outline``, what the walls enclose and a cell past their outer faces. Unset, it is the
+    floorplan's own ``floor``, else the outline where the walls enclose their rooms and the
+    rectangle where they enclose nothing, which is reported. A stated ``floor`` is written into
+    the scene's floorplan.json, so a rebuild keeps it; the floor built is in scene.json."""
     import tempfile
 
     import yaml
@@ -769,9 +846,23 @@ def generate(
     opening_plugins = opening_placements(
         lines, floorplan.get("doors") or [], doors_map or {}, ceiling_h, opening_h, wall_thickness
     )
-    if floor not in FLOOR_KINDS:
+    if floor is not None and floor not in FLOOR_KINDS:
         raise ValueError(f"--floor {floor!r} is not one of {', '.join(FLOOR_KINDS)}")
-    rects = outline_rects(pieces, columns, bbox) if floor == "outline" else None
+    stated = floor or floorplan.get("floor")
+    if floor is not None:
+        floorplan = {**floorplan, "floor": floor}
+    rects, kind = None, stated or "rect"
+    if stated != "rect":
+        # whole walls: a doorway, with a lintel or without, does not open the outline
+        whole = wall_boxes(lines, [], ceiling_h, opening_h, thickness=wall_thickness)
+        try:
+            rects, kind = outline_rects(lines, whole, columns, bbox), "outline"
+        except NoOutline:
+            if stated == "outline":
+                raise ValueError(
+                    "--floor outline: the walls enclose no floor (an open plan); use --floor rect"
+                ) from None
+            print("  floor: the walls' bounding rectangle -- they enclose no room to follow")
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_geometry(out_dir, bbox, pieces, columns, ceiling_h if ceiling else None, rects)
     # The floorplan is the single source of truth: write it verbatim beside scene.json and reference
@@ -789,6 +880,7 @@ def generate(
                 _FLOORPLAN_NAME,
                 ceiling=ceiling,
                 n_columns=len(columns),
+                floor=kind,
             ),
             indent=2,
         ),
@@ -890,10 +982,12 @@ def main(argv: list | None = None) -> int:
     ap.add_argument(
         "--floor",
         choices=FLOOR_KINDS,
-        default="rect",
-        help="what the floor, and a --ceiling, cover: 'rect', the walls' bounding rectangle "
-        "(default), or 'outline', what the walls enclose and 5 cm past their outer faces -- for a "
-        "building whose floor should not reach out round it",
+        default=None,
+        help="what the floor, and a --ceiling, cover: 'outline', what the walls enclose and 5 cm "
+        "past their outer faces, or 'rect', the walls' bounding rectangle. Default: the "
+        "floorplan's own 'floor', else the outline where the walls enclose their rooms and the "
+        "rectangle where they enclose nothing (reported); an outline left open by a gap is "
+        "refused, naming where. Stated, it is kept in the scene's floorplan.json",
     )
     ap.add_argument(
         "--bake-config",

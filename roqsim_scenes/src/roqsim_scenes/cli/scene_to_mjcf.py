@@ -258,6 +258,11 @@ def _add_ground_plane(
         )
         return
 
+    if manifest.get("floor") == "outline":
+        # The scene's own floor follows its outline and ends just past its outer walls; a plane
+        # drawn under it would carry the floor on round the building.
+        return
+
     visual = spec.worldbody.add_geom()
     visual.name = "floor_visual"
     visual.type = mujoco.mjtGeom.mjGEOM_PLANE

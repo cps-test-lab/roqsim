@@ -183,3 +183,10 @@ def test_a_refused_column_size_shows_the_kept_values_again(app):
     assert window._apply_column_dims(col, fields) is False
     assert "C1" in window.status.cget("text")
     assert fields["width"].get() == "0.3" and col.width_m == 0.3
+
+
+def test_a_seeded_floor_comes_back_untouched():
+    model, _ = load_sketch({**SEED, "floor": "rect"})
+    assert write_result(None, "", model)["floor"] == "rect"
+    model, _ = load_sketch(SEED)
+    assert "floor" not in write_result(None, "", model)

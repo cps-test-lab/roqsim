@@ -33,12 +33,16 @@ from .document import check_version, refuse_unknown_keys
 SKETCH_VERSION = 2
 
 #: The keys each version after the first added: ``(level, key)``, the level ``None`` for the top.
-_ADDED_IN = {2: ((None, "columns"), ("lines", "thickness_m"))}
+_ADDED_IN = {2: ((None, "columns"), ("lines", "thickness_m"), (None, "floor"))}
+
+#: What a sketch's ``floor`` says the floor (and a ceiling) covers: the walls' bounding rectangle, or
+#: what they enclose. Absent, the generator takes the outline where the walls enclose their rooms.
+FLOOR_KINDS = ("rect", "outline")
 
 #: Every key a sketch carries, by level. A key outside these is refused: nothing reads it, so a
 #: misspelt ``width_m`` would otherwise build the default door.
 SKETCH_KEYS = frozenset(
-    {"version", "comment", "description", "rooms", "lines", "doors", "columns", "markers"}
+    {"version", "comment", "description", "floor", "rooms", "lines", "doors", "columns", "markers"}
 )
 SKETCH_ITEM_KEYS = {
     "rooms": frozenset({"id", "name", "line_ids", "description"}),
@@ -85,6 +89,10 @@ def check_sketch(sketch: dict, where: str) -> int:
             _positive(line["thickness_m"], f"{where}: lines[{i}]: thickness_m")
     for i, col in enumerate(sketch.get("columns") or []):
         _check_column(col, f"{where}: columns[{i}]")
+    if "floor" in sketch and sketch["floor"] not in FLOOR_KINDS:
+        raise ValueError(
+            f"{where}: floor is {sketch['floor']!r}; it is one of {', '.join(FLOOR_KINDS)}"
+        )
     return version
 
 

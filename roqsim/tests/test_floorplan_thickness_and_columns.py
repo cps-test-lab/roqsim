@@ -248,3 +248,13 @@ def test_a_column_beside_a_wall_keeps_its_sides():
     col = {"id": 1, "x_m": 2, "y_m": 0.25, "width_m": 0.3, "depth_m": 0.3}
     ((foot, _, _),) = column_pieces([col], lines, [], 3.5, 2.0, thickness=0.1)
     assert foot == column_footprint(col)
+
+
+def test_a_sketch_may_state_what_its_floor_covers():
+    from roqsim.floorplan_geometry import stamp_sketch
+
+    line = _line(1, (0, 0), (4, 0))
+    assert check_sketch({"version": 2, "lines": [line], "floor": "outline"}, "plan") == 2
+    assert stamp_sketch({"lines": [line], "floor": "rect"})["version"] == 2
+    with pytest.raises(ValueError, match="floor is 'all'"):
+        check_sketch({"lines": [line], "floor": "all"}, "plan")
