@@ -410,22 +410,45 @@ def _drop_overlapping(lines: list[_Line]) -> list[_Line]:
     return keep
 
 
-def _drop_crosswise(lines: list[_Line]) -> list[_Line]:
-    """Of a wall piece no longer than the wall maximum, the end faces face each other too: their
-    midline is shorter than its thickness and crosses the piece's own midline. Keep the pairing
-    along the piece, the one with the longer midline."""
-    keep = []
+def _drop_crosswise(lines: list[_Line], others: list[_Line], tol: Tolerances) -> list[_Line]:
+    """Of a wall piece no longer than the wall maximum, the end faces face each other too: one
+    midline is shorter than its thickness and crosses the other. Keep the pairing along the piece:
+    the one in line with another object's wall at its thickness (a lintel over an opening narrower
+    than its wall is thick runs on in the wall beside it), else the one with the longer midline."""
+    drop: set[int] = set()
     for ln in lines:
-        crossing = ln.length < ln.thickness and any(
-            o is not ln
-            and o.length > ln.length
-            and abs(ln.u[0] * o.u[1] - ln.u[1] * o.u[0]) > 0.7  # across it, not along it
-            and _crosses(ln.p0, ln.p1, o.p0, o.p1, ln.thickness / 2)
-            for o in lines
-        )
-        if not crossing:
-            keep.append(ln)
-    return keep
+        if ln.length >= ln.thickness:
+            continue
+        for o in lines:
+            if (
+                o is ln
+                or o.length <= ln.length
+                or abs(ln.u[0] * o.u[1] - ln.u[1] * o.u[0]) <= 0.7  # along it, not across it
+                or not _crosses(ln.p0, ln.p1, o.p0, o.p1, ln.thickness / 2)
+            ):
+                continue
+            if _continues(ln, others, tol) and not _continues(o, others, tol):
+                drop.add(id(o))
+            else:
+                drop.add(id(ln))
+    return [ln for ln in lines if id(ln) not in drop]
+
+
+def _continues(ln: _Line, others: list[_Line], tol: Tolerances) -> bool:
+    """Whether ``ln`` runs on in line with one of ``others`` at its thickness, end to end."""
+    sin_tol = math.sin(math.radians(tol.merge_deg))
+    n = np.array([-ln.u[1], ln.u[0]])
+    for o in others:
+        if abs(ln.u[0] * o.u[1] - ln.u[1] * o.u[0]) > sin_tol:
+            continue
+        if abs(ln.thickness - o.thickness) > 0.01:
+            continue
+        if abs(float((o.p0 - ln.p0) @ n)) > 0.01 or abs(float((o.p1 - ln.p0) @ n)) > 0.01:
+            continue
+        t = sorted([float((o.p0 - ln.p0) @ ln.u), float((o.p1 - ln.p0) @ ln.u)])
+        if t[0] <= ln.length + 0.02 and t[1] >= -0.02:
+            return True
+    return False
 
 
 def _crosses(p0, p1, q0, q1, slack: float) -> bool:
@@ -572,15 +595,20 @@ def _join(lines: list[_Line]) -> None:
 
 def wall_lines(walls: list[SceneObject], tol: Tolerances) -> tuple[list[_Line], list[dict]]:
     """Every wall object's footprint as midlines with their thickness, joined where they meet."""
-    lines: list[_Line] = []
+    per_object: list[list[_Line]] = []
     unpaired: list[dict] = []
     for obj in walls:
         z = float(obj.hi[2]) - min(0.05, (float(obj.hi[2]) - float(obj.lo[2])) / 2)
         segs = section(obj.verts, obj.faces, z)
         edges = _merge_collinear(segs)
         found, loose = _midlines(edges, tol, obj.name, segs)
-        lines += [ln for ln in _drop_crosswise(_drop_overlapping(found)) if ln.length >= 0.02]
+        per_object.append([ln for ln in _drop_overlapping(found) if ln.length >= 0.02])
         unpaired += loose
+    # which of a short piece's two pairings is along it can depend on the walls beside it
+    lines: list[_Line] = []
+    for k, found in enumerate(per_object):
+        others = [ln for j, f in enumerate(per_object) if j != k for ln in f]
+        lines += _drop_crosswise(found, others, tol)
     # a wall built of pieces (beside and over its openings) is one line again
     lines = _merge_in_line(lines, tol)
     _join(lines)
@@ -905,15 +933,16 @@ def _one_window_per_bay(windows: list[_Opening]) -> list[_Opening]:
     return out
 
 
-def _wall_pieces_in_holes(objects, role, shapes, lines, hole_list, ground, storey):
-    """``(name, line, what)`` of each object no rule fit that is wall in a hole: as thick as the
-    hole's wall (within a third), across most of its width, from the floor (a parapet) or from the
-    walls' top (a lintel)."""
+def _wall_pieces_in_holes(objects, role, lines, hole_list, ground, storey):
+    """``(name, line, what)`` of each object no rule fit that is wall in a hole: as deep across the
+    line as the hole's wall is thick (within a third), across most of its width, from the floor (a
+    parapet) or from the walls' top (a lintel). Its depth is read across the line, not as its
+    footprint's short side: under an opening narrower than the wall is thick, that side is along
+    the line."""
     out = []
     for o in objects:
         if role[o.name] != "":
             continue
-        rect = shapes[o.name]["rect"]
         lo, hi = float(o.lo[2]) - ground, float(o.hi[2]) - ground
         for h in hole_list:
             ln = lines[h["line"]]
@@ -921,7 +950,8 @@ def _wall_pieces_in_holes(objects, role, shapes, lines, hole_list, ground, store
             span = min(t1, h["t1"]) - max(t0, h["t0"])
             if lat > ln.thickness / 2 + 0.02 or span < 0.9 * (h["t1"] - h["t0"]):
                 continue
-            if abs(rect["short"] - ln.thickness) > ln.thickness / 3:
+            depth = float(np.ptp((o.verts[:, :2] - ln.p0[None, :]) @ np.array([-ln.u[1], ln.u[0]])))
+            if abs(depth - ln.thickness) > ln.thickness / 3:
                 continue
             if lo <= 0.02 and hi < h["head"]:
                 out.append((o.name, h["line"], "a parapet under an opening"))
@@ -1042,7 +1072,7 @@ def convert(
         h["ground"] = ground
     # an object no rule fit that fills a hole's width at the wall's thickness, standing on the floor
     # (a parapet) or hanging from the top (a lintel), is part of the wall: the hole ends at it
-    pieces = _wall_pieces_in_holes(objects, role, shapes, lines, hole_list, ground, storey)
+    pieces = _wall_pieces_in_holes(objects, role, lines, hole_list, ground, storey)
     if pieces:
         for name, li, what in pieces:
             role[name] = "wall"

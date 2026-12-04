@@ -620,3 +620,18 @@ def test_the_storey_is_not_set_by_what_is_left_out(tmp_path, said_by):
     assert result.report["storey_m"] == 2.5
     assert not any("tops out" in r["what"] for r in result.report["residuals"])
     assert result.report["not_mapped"] == []
+
+
+@pytest.mark.parametrize("kind", ["door", "window"])
+def test_an_opening_narrower_than_its_wall_is_thick_is_kept(tmp_path, kind):
+    # a 0.2 m opening in a 0.3 m wall: the lintel over it is shorter along the wall than it is thick
+    room = [dict(ln, thickness_m=0.3) for ln in ROOM]
+    sill = 0.9 if kind == "window" else 0.0
+    plan = {"lines": room, "doors": [_hole(1, 0.5, 0.2, 2.1, sill=sill, kind=kind)]}
+    result = _convert(_scene(tmp_path, plan))
+    assert len(result.floorplan["lines"]) == 4
+    (d,) = _doors(result)
+    assert (d["line_id"], d["width_m"], d["height_m"]) == (1, pytest.approx(0.2, abs=0.01), 2.1)
+    assert d["t"] == pytest.approx(0.5, abs=0.003)
+    assert d.get("sill_m", 0.0) == sill
+    assert result.report["not_mapped"] == []
