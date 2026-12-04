@@ -327,7 +327,7 @@ def test_a_scene_without_walls_is_refused(tmp_path):
     (scene / "scene.json").write_text(
         json.dumps({"name": "s", "objects": [{"name": "B", "mesh": "meshes/B.obj"}]})
     )
-    with pytest.raises(ValueError, match="no object is taller|no object of the scene is a wall"):
+    with pytest.raises(ValueError, match="is taller than 1.5 m|no object of the scene is a wall"):
         _convert(scene)
 
 
@@ -510,3 +510,43 @@ def test_a_parapet_under_a_glazed_window_is_not_a_frame(tmp_path):
     assert (w["kind"], w["sill_m"]) == ("window", 0.9)
     rebuilt = {r["object"] for r in result.report["rebuilt"]}
     assert all(not name.startswith("Wall_") for name in rebuilt)
+
+
+def _merged(name, parts):
+    verts, faces, base = [], [], 0
+    for _, v, f in parts:
+        verts.append(v)
+        faces.append(f + base)
+        base += len(v)
+    return name, np.vstack(verts), np.vstack(faces)
+
+
+def test_the_storey_comes_from_the_walls_not_from_door_leaves(tmp_path):
+    # one wall mesh, 2.5 m, with two door holes 2.1 m high; two leaves of 2.08 m stand in them
+    parts = [
+        _box("a", (2.0, 0.2, 2.5), (1.0, 0, 1.25)),
+        _box("b", (2.0, 0.2, 2.5), (4.0, 0, 1.25)),
+        _box("c", (2.0, 0.2, 2.5), (7.0, 0, 1.25)),
+        _box("l1", (1.0, 0.2, 0.4), (2.5, 0, 2.3)),
+        _box("l2", (1.0, 0.2, 0.4), (5.5, 0, 2.3)),
+    ]
+    wall = _merged("Wall", parts)
+    leaves = [_box(f"Leaf_{k}", (0.98, 0.04, 2.08), (x, 0, 1.04)) for k, x in ((1, 2.5), (2, 5.5))]
+    scene = tmp_path / "s"
+    for name, v, f in [wall, *leaves]:
+        mio.write_obj(scene / "meshes" / f"{name}.obj", v, f)
+    (scene / "scene.json").write_text(
+        json.dumps(
+            {
+                "name": "s",
+                "objects": [
+                    {"name": n, "mesh": f"meshes/{n}.obj"} for n in ("Wall", "Leaf_1", "Leaf_2")
+                ],
+            }
+        )
+    )
+    result = _convert(scene)
+    assert result.report["storey_m"] == 2.5
+    doors = _doors(result)
+    assert len(doors) == 2 and all("kind" not in d for d in doors)
+    assert result.report["not_mapped"] == []
