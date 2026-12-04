@@ -275,7 +275,7 @@ def _midlines(edges, tol: Tolerances, source: str, segs) -> tuple[list[_Line], l
             la = float(np.linalg.norm(b - a))
             u = (b - a) / la
             n = np.array([-u[1], u[0]])
-            best = None
+            cands = []
             for j, (c, d) in enumerate(edges):
                 if j == i:
                     continue
@@ -294,23 +294,27 @@ def _midlines(edges, tol: Tolerances, source: str, segs) -> tuple[list[_Line], l
                 # the two must face each other across the wall, not lie side by side
                 if not _inside(segs, ((pm + qm) / 2)[None, :])[0]:
                     continue
-                if best is None or abs(off) < abs(best[0]):
-                    best = (off, j, lo_, hi_)
-            if best is None:
+                cands.append((abs(off), j, lo_, hi_))
+            if not cands:
                 continue
-            off, j, lo_, hi_ = best
-            paired.update({i, j})
-            c, d = edges[j]
-            v = (d - c) / np.linalg.norm(d - c)
-            p0, p1 = a + lo_ * u, a + hi_ * u
-            q0 = c + float((p0 - c) @ v) * v
-            q1 = c + float((p1 - c) @ v) * v
-            m0, m1 = (p0 + q0) / 2, (p1 + q1) / 2
-            thick = float((np.linalg.norm(p0 - q0) + np.linalg.norm(p1 - q1)) / 2)
-            ln = _Line(m0, m1, thick, [source])
-            if not strict:
-                ln.tapered = True
-            found.append(ln)
+            # every edge facing this one across the wall, not only the nearest: where a faceted
+            # wall's two sides do not line up, one facet faces parts of two on the other side
+            nearest = min(c[0] for c in cands)
+            for off, j, lo_, hi_ in cands:
+                if off > nearest * 1.25 + 0.005:
+                    continue
+                paired.update({i, j})
+                c, d = edges[j]
+                v = (d - c) / np.linalg.norm(d - c)
+                p0, p1 = a + lo_ * u, a + hi_ * u
+                q0 = c + float((p0 - c) @ v) * v
+                q1 = c + float((p1 - c) @ v) * v
+                m0, m1 = (p0 + q0) / 2, (p1 + q1) / 2
+                thick = float((np.linalg.norm(p0 - q0) + np.linalg.norm(p1 - q1)) / 2)
+                ln = _Line(m0, m1, thick, [source])
+                if not strict:
+                    ln.tapered = True
+                found.append(ln)
     unique: list[_Line] = []
     for ln in found:
         if any(
@@ -408,6 +412,10 @@ def _intersect(p, u, q, v):
     return p + s * u
 
 
+#: m: how far apart two wall ends may lie and still be one corner, whatever the walls' thickness
+_JOIN_REACH_M = 0.4
+
+
 def _join(lines: list[_Line]) -> None:
     """Make walls that meet share a point: two ends near each other become one corner where their
     midlines cross, and an end near another wall's side ends on that wall's midline (a T)."""
@@ -430,7 +438,9 @@ def _join(lines: list[_Line]) -> None:
             (i, k), (j, m) = ends[a], ends[b]
             if i == j:
                 continue
-            reach = (lines[i].thickness + lines[j].thickness) / 2 + 0.02
+            # ends of two walls meeting lie within their thickness of each other; facets of a
+            # curve whose sides do not line up stop short of one another by up to a facet's skew
+            reach = max((lines[i].thickness + lines[j].thickness) / 2 + 0.02, _JOIN_REACH_M)
             d = float(np.linalg.norm(end(i, k) - end(j, m)))
             if d <= reach:
                 pairs.append((d, (i, k), (j, m)))
@@ -446,11 +456,11 @@ def _join(lines: list[_Line]) -> None:
             p = (end(i, k) + end(j, m)) / 2
         else:
             p = _intersect(a.p0, a.u, b.p0, b.u)
-            reach = (a.thickness + b.thickness) / 2 + 0.05
+            reach = max((a.thickness + b.thickness) / 2 + 0.05, _JOIN_REACH_M)
             if (
                 p is None
-                or np.linalg.norm(p - end(i, k)) > reach * 2
-                or np.linalg.norm(p - end(j, m)) > reach * 2
+                or np.linalg.norm(p - end(i, k)) > reach
+                or np.linalg.norm(p - end(j, m)) > reach
             ):
                 continue
         set_end(i, k, p)
@@ -952,6 +962,8 @@ def convert(
             doors_map[str(did)] = {"leaf": False}
         elif o.glazed_leaf:
             doors_map[str(did)] = {"model": "door_glass"}
+        else:  # a leaf door, said so: the generator's default door (its hinge is not in a mesh)
+            doors_map[str(did)] = {}
         doors.append(entry)
         rec = {"id": did, "kind": o.kind, "from": o.sources}
         if o.leaves > 1:

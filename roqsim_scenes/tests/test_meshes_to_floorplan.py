@@ -337,3 +337,51 @@ def test_scene_to_floorplan_refuses_a_mesh_scene_and_names_this_tool(tmp_path):
     scene = _scene(tmp_path, {"lines": ROOM})
     with pytest.raises(ValueError, match="meshes-to-floorplan --scene"):
         floorplan_of(scene)
+
+
+def _curved_wall(name, radius, thickness, degrees, facets, skew, height=2.5):
+    """One mesh: a wall faceted along an arc whose inner facets do not line up with its outer ones
+    (``skew`` of a facet), as a curved wall drawn by hand often is."""
+    step = math.radians(degrees) / facets
+    outer = [(radius * math.cos(k * step), radius * math.sin(k * step)) for k in range(facets + 1)]
+    r_in = radius - thickness
+    inner = [
+        (
+            r_in * math.cos(min(max(k + skew, 0), facets) * step),
+            r_in * math.sin(min(max(k + skew, 0), facets) * step),
+        )
+        for k in range(facets + 1)
+    ]
+    inner[0] = (r_in, 0.0)
+    ring = outer + inner[::-1]  # the footprint, counter-clockwise
+    n = len(ring)
+    verts = [(x, y, 0.0) for x, y in ring] + [(x, y, height) for x, y in ring]
+    faces = []
+    for a in range(n):
+        b = (a + 1) % n
+        faces += [[a, b, n + b], [a, n + b, n + a]]
+    for k in range(facets):  # the caps, quad by quad between the outer and the inner side
+        o0, o1 = k, k + 1
+        i1, i0 = n - 1 - (k + 1), n - 1 - k
+        for tri in ([o0, o1, i1], [o0, i1, i0]):
+            faces.append(tri[::-1])
+            faces.append([t + n for t in tri])
+    return name, np.array(verts), np.array(faces)
+
+
+def test_a_curve_whose_inner_facets_are_skewed_is_still_one_band(tmp_path):
+    wall = _curved_wall("Curve", 10.0, 0.16, 30.0, 6, skew=0.3)
+    fp = _convert(_scene(tmp_path, {"lines": ROOM}, [wall])).floorplan
+    curve = [s for s in _segments(fp) if min(math.hypot(*s[0]), math.hypot(*s[1])) > 9]
+    assert len(curve) >= 6
+    ends = [p for seg in curve for p in seg]
+    # every facet joint is shared: only the two ends of the arc stand alone
+    alone = [p for p in ends if sum(math.dist(p, q) < 1e-6 for q in ends) == 1]
+    assert len(alone) == 2
+
+
+def test_every_door_says_what_fills_it(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(2, 0.5, 1.1, 2.1, kind="door")]}
+    leaf = _box("Leaf", (0.04, 0.9, 2.0), (8.0, 2.5, 1.0))
+    result = _convert(_scene(tmp_path, plan, [leaf]))
+    assert result.doors_map == {"1": {}}  # a leaf door: the generator's default door, no guess
