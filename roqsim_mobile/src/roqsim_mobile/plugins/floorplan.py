@@ -56,8 +56,9 @@ Config::
         - {id: 0, x0_m: 0.0, y0_m: 0.0, x1_m: 6.0, y1_m: 0.0}
       doors: [{line_id: 0, t: 0.5, width_m: 0.9}]   # t is 0..1 along that wall; sill_m and
                                                     # height_m set an opening's bottom and top
+      columns: [{id: 1, x_m: 3.0, y_m: 2.0, width_m: 0.3, depth_m: 0.3}]  # or diameter_m: round
       height: 2.5          # segments only: ceiling height (m)
-      thickness: 0.12      # segments only: wall thickness (m)
+      thickness: 0.12      # segments only: thickness (m) of a wall whose line has no thickness_m
       opening_height: 2.0  # segments only: door height; the wall above one becomes a lintel
       # --- the rest applies to both ---
       floor:               # ground-plane appearance + physics (all keys optional; default = light gray)
@@ -155,6 +156,14 @@ _LIGHT_DEFAULTS = {
 #: light hangs when the default height would be there (see ``_add_lights``).
 _LIGHT_CLEAR_OF_WALL_TOP = 0.05
 _LIGHT_BELOW_WALL_TOP = 0.15
+
+
+def _column_as_box(column) -> tuple:
+    """A column as a ``(centre, half_size, yaw)`` box enclosing it, for the floor's extent."""
+    shape, centre, size, yaw = column
+    if shape == "cylinder":
+        return centre, (size[0], size[0], size[1]), 0.0
+    return centre, size, yaw
 
 
 def _boxes_as_points(boxes: list) -> list:
@@ -381,19 +390,22 @@ class FloorplanPlugin(Plugin):
                 errors.append(f"'{prefix}.texture' {exc}")
         return errors
 
-    def _wall_boxes(self) -> list:
-        """``(centre, half_size, yaw)`` per wall box, from the segments this entry states.
+    def _wall_boxes(self) -> tuple[list, list]:
+        """``(walls, columns)`` from the segments this entry states: ``(centre, half_size, yaw)``
+        per wall box, and ``(shape, centre, size, yaw)`` per column, ``shape`` ``"box"`` (``size``
+        its half sizes) or ``"cylinder"`` (``size`` its radius and half height).
 
         The arithmetic is :mod:`roqsim.floorplan_geometry`, which the mesh baker and the plan-view
-        renderer already share -- so a preview, a baked world and this plugin cut the same openings.
-        A door is a hole with a beam over it, not a gap, which is what keeps a room enclosed above
-        head height.
+        renderer already share -- so a preview, a baked world and this plugin cut the same openings,
+        build each wall as thick as its line (``thickness_m``, else ``thickness``) and step a column
+        against the walls it stands in. A door is a hole with a beam over it, not a gap, which is
+        what keeps a room enclosed above head height.
         """
         import json
         import math
         from pathlib import Path
 
-        from roqsim.floorplan_geometry import check_sketch, wall_pieces
+        from roqsim.floorplan_geometry import check_sketch, column_pieces, wall_boxes
 
         source = self.config.get("floorplan")
         if source:
@@ -409,38 +421,46 @@ class FloorplanPlugin(Plugin):
             doc = json.loads(path.read_text(encoding="utf-8"))
             check_sketch(doc, f"floorplan[{self.label}]: {path}")
             lines, doors = list(doc.get("lines") or []), list(doc.get("doors") or [])
+            columns = list(doc.get("columns") or [])
         else:
             lines = list(self.config.get("lines") or [])
             doors = list(self.config.get("doors") or [])
+            columns = list(self.config.get("columns") or [])
 
         cfg = {
             **self.SEGMENT_DEFAULTS,
             **{k: self.config[k] for k in self.SEGMENT_DEFAULTS if k in self.config},
         }
         thickness = float(cfg["thickness"])
+        height, opening_h = float(cfg["height"]), float(cfg["opening_height"])
         boxes = []
         try:
-            pieces = wall_pieces(
-                lines,
-                doors,
-                float(cfg["height"]),
-                float(cfg["opening_height"]),
-                thickness=thickness,
-            )
+            pieces = wall_boxes(lines, doors, height, opening_h, thickness=thickness)
+            stood = column_pieces(columns, lines, doors, height, opening_h, thickness=thickness)
         except ValueError as err:
             raise ValueError(f"floorplan[{self.label}]: {err}") from None
-        for (x0, y0), (x1, y1), z0, z1 in pieces:
+        for (x0, y0), (x1, y1), z0, z1, width in pieces:
             length = math.hypot(x1 - x0, y1 - y0)
             if length <= 0.0:
                 continue
             boxes.append(
                 (
                     ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0),
-                    (length / 2.0, thickness / 2.0, (z1 - z0) / 2.0),
+                    (length / 2.0, width / 2.0, (z1 - z0) / 2.0),
                     math.atan2(y1 - y0, x1 - x0),
                 )
             )
-        return boxes
+        cols = []
+        for col, (_foot, z0, z1) in zip(columns, stood, strict=True):
+            centre = (float(col["x_m"]), float(col["y_m"]), (z0 + z1) / 2.0)
+            if "diameter_m" in col:
+                cols.append(
+                    ("cylinder", centre, (float(col["diameter_m"]) / 2.0, (z1 - z0) / 2.0), 0.0)
+                )
+            else:
+                half = (float(col["width_m"]) / 2.0, float(col["depth_m"]) / 2.0, (z1 - z0) / 2.0)
+                cols.append(("box", centre, half, math.radians(float(col.get("yaw_deg", 0.0)))))
+        return boxes, cols
 
     def _add_wall_boxes(self, spec: mujoco.MjSpec, boxes: list, material: str) -> None:
         """One box geom per wall piece: visible AND collidable, with no mesh anywhere.
@@ -460,6 +480,23 @@ class FloorplanPlugin(Plugin):
             g.quat = [math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0)]
             g.material = material
 
+    def _add_columns(self, spec: mujoco.MjSpec, columns: list, material: str) -> None:
+        """One geom per column, a box or a cylinder, visible and collidable like a wall box."""
+        import math
+
+        for i, (shape, (cx, cy, cz), size, yaw) in enumerate(columns, start=1):
+            g = spec.worldbody.add_geom()
+            g.name = f"floorplan_column_{i}"
+            if shape == "cylinder":
+                g.type = mujoco.mjtGeom.mjGEOM_CYLINDER
+                g.size = [size[0], size[1], 0.0]
+            else:
+                g.type = mujoco.mjtGeom.mjGEOM_BOX
+                g.size = list(size)
+            g.pos = [cx, cy, cz]
+            g.quat = [math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0)]
+            g.material = material
+
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
         from roqsim.floorplan_collision import wall_colliders
 
@@ -469,13 +506,17 @@ class FloorplanPlugin(Plugin):
         # World-frame wall colliders from the json-ld (required, validated): also give the exact XY
         # footprint so the ground plane is centred + sized on the floorplan, which scenery_builder does
         # NOT place at the origin (an origin-centred plane would be ~4x too big and off to one corner).
-        boxes = [] if mesh else self._wall_boxes()
+        boxes, columns = ([], []) if mesh else self._wall_boxes()
         if not mesh and not boxes:
             raise RuntimeError(
                 f"floorplan[{self.label}]: the segments produced no walls. A floorplan with "
                 f"nothing in it builds a world that quietly measures nothing."
             )
-        colliders = self._placed(wall_colliders(mesh)) if mesh else _boxes_as_points(boxes)
+        colliders = (
+            self._placed(wall_colliders(mesh))
+            if mesh
+            else _boxes_as_points(boxes + [_column_as_box(c) for c in columns])
+        )
         cx, cy, half_x, half_y = _footprint(colliders)
 
         surface_material(spec, "grid", "floor_mat", floor_raw, _FLOOR_DEFAULTS)
@@ -500,6 +541,7 @@ class FloorplanPlugin(Plugin):
             self._add_colliders(spec, colliders)
         else:
             self._add_wall_boxes(spec, boxes, wall_mat)
+            self._add_columns(spec, columns, wall_mat)
 
     def _add_lights(self, spec, floor_center, wall_top: float | None = None) -> None:
         """A single overhead light at the floorplan centre + a uniform global ambient.

@@ -153,3 +153,36 @@ def test_a_sketch_file_it_cannot_read_is_refused(tmp_path, doc, expected):
 def test_a_missing_floorplan_file_says_so():
     with pytest.raises(Exception, match="does not exist"):
         _world(floorplan="nowhere/rooms.json")
+
+
+def test_a_line_s_own_thickness_builds_its_wall(tmp_path):
+    """A line's ``thickness_m`` is its wall's width; a line without one takes ``thickness``."""
+    lines = [dict(ROOM[0], thickness_m=0.38), *ROOM[1:]]
+    path = tmp_path / "rooms.json"
+    path.write_text(json.dumps({"version": 2, "lines": lines}), encoding="utf-8")
+    engine = _world(floorplan=str(path), thickness=0.12)
+    m = engine.ctx.model
+    widths = sorted(round(2 * float(m.geom_size[_geoms(engine)[n]][1]), 4) for n in _walls(engine))
+    assert widths == [0.12, 0.12, 0.12, 0.38]
+
+
+def test_columns_of_a_sketch_are_built_and_collide(tmp_path):
+    """A sketch's columns stand from the floor to the wall top, a box or a cylinder, colliding."""
+    columns = [
+        {"id": 1, "x_m": 2.0, "y_m": 2.0, "width_m": 0.3, "depth_m": 0.4, "yaw_deg": 90},
+        {"id": 2, "x_m": 4.0, "y_m": 2.0, "diameter_m": 0.5},
+    ]
+    path = tmp_path / "rooms.json"
+    path.write_text(json.dumps({"version": 2, "lines": ROOM, "columns": columns}), encoding="utf-8")
+    engine = _world(floorplan=str(path), height=2.5)
+    m, geoms = engine.ctx.model, _geoms(engine)
+    box, cyl = geoms["floorplan_column_1"], geoms["floorplan_column_2"]
+    assert m.geom_type[box] == mujoco.mjtGeom.mjGEOM_BOX
+    assert list(m.geom_size[box]) == pytest.approx([0.15, 0.2, 1.25])
+    assert m.geom_type[cyl] == mujoco.mjtGeom.mjGEOM_CYLINDER
+    assert list(m.geom_size[cyl])[:2] == pytest.approx([0.25, 1.25])
+    assert list(m.geom_pos[cyl]) == pytest.approx([4.0, 2.0, 1.25])
+    assert m.geom_contype[box] and m.geom_contype[cyl]
+    # turned by its yaw: its width runs along y
+    xmat = m.geom_quat[box]
+    assert abs(xmat[0]) == pytest.approx(math.cos(math.pi / 4), abs=1e-6)

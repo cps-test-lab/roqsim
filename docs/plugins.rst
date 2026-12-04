@@ -37,7 +37,9 @@ tell apart from another mesh. Naming both sources, or neither, is refused. The w
 shared with the mesh baker and the plan-view renderer, so a preview, a baked world and this plugin
 cut the same openings, and walls meet as the baker joins them: where walls meet at a corner, a T, a
 crossing or a lintel, no two boxes show a face in one place (``roqsim.floorplan_geometry.wall_pieces``);
-two lines drawn over each other along their length still do.
+two lines drawn over each other along their length still do. Each wall is as thick as its line's
+``thickness_m`` (``thickness`` for a line without one), and a sketch's ``columns`` stand as boxes,
+or cylinders where round, from the floor to ``height``.
 
 Any endpoint-producing plugin below accepts an optional ``topics:`` map to set an endpoint's ROS
 topic. An absolute name **hardwires** it, overriding the namespace+default — e.g. ``topics: {image:
