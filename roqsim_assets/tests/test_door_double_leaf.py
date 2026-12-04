@@ -115,3 +115,27 @@ def test_leaves_of_the_door_model_open_past_each_other_and_keep_their_contacts(t
     for _ in range(3000):
         engine.step()
     assert math.degrees(_angle(engine, "hinge")) == pytest.approx(90, abs=3)
+
+
+@pytest.mark.parametrize("model", ["door", "door_glass"])
+@pytest.mark.parametrize("hinge_side", ["left", "right"])
+def test_the_second_leaf_of_a_model_is_the_first_mirrored_whole(tmp_path, model, hinge_side):
+    # every geom of a leaf, primitives (door_glass's hinge rail) as well as meshes, is mirrored
+    # across the opening's centre into the second leaf
+    engine = _built(tmp_path, {"model": model, "hinge_side": hinge_side})
+    m, d = engine.ctx.model, engine.ctx.data
+
+    def placed(prefix):
+        return sorted(
+            (
+                round(float(d.geom_xpos[g][0]) * (-1 if prefix == "leaf_2_" else 1), 4),
+                round(float(d.geom_xpos[g][1]), 4),
+                round(float(d.geom_xpos[g][2]), 4),
+                int(m.geom_type[g]),
+            )
+            for g in range(m.ngeom)
+            if m.body(m.geom_bodyid[g]).name.startswith(prefix)
+        )
+
+    first, second = placed("leaf_leaf"), placed("leaf_2_")
+    assert first and first == second

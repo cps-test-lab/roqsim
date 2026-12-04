@@ -157,6 +157,16 @@ _MESH_H = 2.0
 _FRAME_BODY = "frame_frame"
 
 
+def _mirror_x(spec: mujoco.MjSpec) -> None:
+    """Mirror the placement of everything in *spec* across its ``x = 0`` plane: each body's, geom's
+    and site's position and orientation. A mesh's own vertices are mirrored by its scale; a
+    primitive (a box rail, a cylinder) is symmetric in itself, so its placement is all there is."""
+    for el in [*spec.bodies, *spec.geoms, *spec.sites]:
+        el.pos = [-el.pos[0], el.pos[1], el.pos[2]]
+        # a rotation seen in a mirror: its axis mirrored and negated, its angle kept
+        el.quat = [el.quat[0], el.quat[1], -el.quat[2], -el.quat[3]]
+
+
 class DoorPlugin(MachinePlugin):
     #: Registers an entity, so its label names that entity and it may own a
     #: ``components:`` block of sensors, controllers and monitors that attach to it.
@@ -459,6 +469,8 @@ class DoorPlugin(MachinePlugin):
                 s = list(mesh.scale)
                 sx = s[0] * width / _MESH_W
                 mesh.scale = [-sx if mirrored else sx, s[1], s[2] * leaf_h / _MESH_H]
+            if mirrored:
+                _mirror_x(leaf)
             frame = body.add_frame()
             frame.pos = [0.0, 0.0, self.floor_gap]
             # +X points from the hinge toward the far edge; flip for a right-hand hinge.
