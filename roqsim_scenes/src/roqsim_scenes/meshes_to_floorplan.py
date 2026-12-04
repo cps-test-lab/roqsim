@@ -807,6 +807,20 @@ def fill_holes(
                     continue
                 windows.append(_Opening(h["line"], lo_, hi_, sill, head, "window", [obj.name]))
         found = sorted(doors + windows, key=lambda o: o.t0)
+        if not found and not panes and h["sill"] > 0.05:
+            # above the floor no door can stand: an empty opening with a sill is a window opening
+            openings.append(
+                _Opening(h["line"], h["t0"], h["t1"], h["sill"], h["head"], "window", [])
+            )
+            report["residuals"].append(
+                {
+                    "what": f"hole on line {h['line'] + 1} at {h['t0']:.2f}-{h['t1']:.2f} m, "
+                    f"{h['sill']:.2f}-{h['head']:.2f} m high, with no glass",
+                    "why": "an opening above the floor: a window opening, which the window plugin "
+                    "glazes",
+                }
+            )
+            continue
         if not found:
             what = "glass" if panes else "nothing"
             openings.append(
@@ -834,6 +848,33 @@ def fill_holes(
             )
         openings += found
     return openings
+
+
+def _wall_pieces_in_holes(objects, role, shapes, lines, hole_list, ground, storey):
+    """``(name, line, what)`` of each object no rule fit that is wall in a hole: as thick as the
+    hole's wall (within a third), across most of its width, from the floor (a parapet) or from the
+    walls' top (a lintel)."""
+    out = []
+    for o in objects:
+        if role[o.name] != "":
+            continue
+        rect = shapes[o.name]["rect"]
+        lo, hi = float(o.lo[2]) - ground, float(o.hi[2]) - ground
+        for h in hole_list:
+            ln = lines[h["line"]]
+            t0, t1, lat = _span_on(ln, o.verts)
+            span = min(t1, h["t1"]) - max(t0, h["t0"])
+            if lat > ln.thickness / 2 + 0.02 or span < 0.9 * (h["t1"] - h["t0"]):
+                continue
+            if abs(rect["short"] - ln.thickness) > ln.thickness / 3:
+                continue
+            if lo <= 0.02 and hi < h["head"]:
+                out.append((o.name, h["line"], "a parapet under an opening"))
+                break
+            if hi >= storey - 0.02 and lo > 0.05:
+                out.append((o.name, h["line"], "a lintel over an opening"))
+                break
+    return out
 
 
 def _shape_thin(obj: SceneObject) -> float:
@@ -944,6 +985,19 @@ def convert(
     hole_list = holes(walls, lines, ground, ground + storey + 0.01, tol)
     for h in hole_list:
         h["ground"] = ground
+    # an object no rule fit that fills a hole's width at the wall's thickness, standing on the floor
+    # (a parapet) or hanging from the top (a lintel), is part of the wall: the hole ends at it
+    pieces = _wall_pieces_in_holes(objects, role, shapes, lines, hole_list, ground, storey)
+    if pieces:
+        for name, li, what in pieces:
+            role[name] = "wall"
+            why[name] = f"{what}: as thick as wall line {li + 1}, across its opening"
+            if name not in lines[li].sources:
+                lines[li].sources.append(name)
+        walls = [o for o in objects if role[o.name] == "wall"]
+        hole_list = holes(walls, lines, ground, ground + storey + 0.01, tol)
+        for h in hole_list:
+            h["ground"] = ground
     # an object no rule fit that stands in a hole is that hole's frame
     for o in objects:
         if role[o.name] != "":

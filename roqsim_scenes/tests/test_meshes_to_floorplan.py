@@ -484,3 +484,29 @@ def test_a_wedge_is_read_at_its_mean_thickness_and_reported(tmp_path):
     assert any(
         "Wedge" in r.get("what", "") and "wedge" in r["why"] for r in result.report["residuals"]
     )
+
+
+def test_a_parapet_under_an_empty_window_is_wall_and_the_window_comes_back(tmp_path):
+    # floorplan-to-world builds the piece below the sill as its own box, standing on the floor
+    plan = {"lines": ROOM, "doors": [_hole(1, 0.5, 1.2, 2.1, sill=0.9)]}
+    result = _convert(_scene(tmp_path, plan))
+    (w,) = _doors(result)
+    assert w["kind"] == "window"
+    assert (w["sill_m"], w["height_m"]) == (0.9, 2.1)
+    assert w["width_m"] == pytest.approx(1.2, abs=0.02)
+    parapets = [
+        o for o in result.report["objects"] if o["role"] == "wall" and "parapet" in o["why"]
+    ]
+    assert len(parapets) == 1
+    assert not any(r["object"] == parapets[0]["name"] for r in result.report["rebuilt"])
+    assert result.doors_map == {}
+
+
+def test_a_parapet_under_a_glazed_window_is_not_a_frame(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(1, 0.5, 1.2, 2.1, sill=0.9)]}
+    pane = _box("Pane", (1.2, 0.01, 1.1), (4.0, 0.0, 1.5))
+    result = _convert(_scene(tmp_path, plan, [pane]))
+    (w,) = _doors(result)
+    assert (w["kind"], w["sill_m"]) == ("window", 0.9)
+    rebuilt = {r["object"] for r in result.report["rebuilt"]}
+    assert all(not name.startswith("Wall_") for name in rebuilt)
