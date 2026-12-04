@@ -28,12 +28,12 @@ from .document import check_version, refuse_unknown_keys
 #: The sketch version this code reads, stated with a top-level ``version:`` (absent is 1). Bumped
 #: when a key is added, renamed or changes meaning, so a reader that predates it refuses the sketch by
 #: its version rather than by a key it has never heard of. Version 2 added a line's ``thickness_m``
-#: and the ``columns`` list; a version-1 sketch is still read. A sketch is written at the least
-#: version that states it (:func:`sketch_version`).
-SKETCH_VERSION = 2
+#: and the ``columns`` list, version 3 the top-level ``floor``; an older sketch is still read. A
+#: sketch is written at the least version that states it (:func:`sketch_version`).
+SKETCH_VERSION = 3
 
 #: The keys each version after the first added: ``(level, key)``, the level ``None`` for the top.
-_ADDED_IN = {2: ((None, "columns"), ("lines", "thickness_m"), (None, "floor"))}
+_ADDED_IN = {2: ((None, "columns"), ("lines", "thickness_m")), 3: ((None, "floor"),)}
 
 #: What a sketch's ``floor`` says the floor (and a ceiling) covers: the walls' bounding rectangle, or
 #: what they enclose. Absent, the generator takes the outline where the walls enclose their rooms.

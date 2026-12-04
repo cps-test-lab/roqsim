@@ -31,8 +31,8 @@ def _line(i, a, b, **extra):
     return {"id": i, "x0_m": a[0], "y0_m": a[1], "x1_m": b[0], "y1_m": b[1], **extra}
 
 
-def test_the_sketch_version_is_two_and_a_version_one_sketch_still_reads():
-    assert SKETCH_VERSION == 2
+def test_the_sketch_version_is_three_and_a_version_one_sketch_still_reads():
+    assert SKETCH_VERSION == 3
     assert check_sketch({"version": 1, "lines": [_line(1, (0, 0), (4, 0))]}, "plan") == 1
 
 
@@ -254,7 +254,9 @@ def test_a_sketch_may_state_what_its_floor_covers():
     from roqsim.floorplan_geometry import stamp_sketch
 
     line = _line(1, (0, 0), (4, 0))
-    assert check_sketch({"version": 2, "lines": [line], "floor": "outline"}, "plan") == 2
-    assert stamp_sketch({"lines": [line], "floor": "rect"})["version"] == 2
+    assert check_sketch({"version": 3, "lines": [line], "floor": "outline"}, "plan") == 3
+    # version 3 added it: a reader of version 2 refuses the sketch by its version, not by the key
+    assert stamp_sketch({"lines": [line], "floor": "rect"})["version"] == 3
+    assert stamp_sketch({"lines": [{**line, "thickness_m": 0.2}]})["version"] == 2
     with pytest.raises(ValueError, match="floor is 'all'"):
         check_sketch({"lines": [line], "floor": "all"}, "plan")

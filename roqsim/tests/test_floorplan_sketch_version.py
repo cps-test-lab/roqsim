@@ -20,7 +20,7 @@ def test_absent_means_the_first_version():
 
 
 def test_the_current_version_reads():
-    sketch = stamp_sketch({"lines": [{**LINE, "thickness_m": 0.3}]})
+    sketch = stamp_sketch({"lines": [{**LINE, "thickness_m": 0.3}], "floor": "rect"})
     assert check_sketch(sketch, "plan") == SKETCH_VERSION
 
 
