@@ -81,3 +81,37 @@ def test_a_mesh_leaf_model_hangs_on_both_jambs(tmp_path):
     engine = _built(tmp_path, {"model": "door_glass"})
     names = [engine.ctx.model.body(b).name for b in range(engine.ctx.model.nbody)]
     assert any(n.startswith("leaf_2_") or "leaf_2" in n for n in names)
+
+
+def _leaf_y_extent(engine, body_prefix):
+    """The y extent, world frame, of the colliding geoms under the bodies named ``body_prefix``*."""
+    m, d = engine.ctx.model, engine.ctx.data
+    ys = []
+    for g in range(m.ngeom):
+        if not m.body(m.geom_bodyid[g]).name.startswith(body_prefix) or m.geom_contype[g] == 0:
+            continue
+        if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH:
+            mid = m.geom_dataid[g]
+            a, n = m.mesh_vertadr[mid], m.mesh_vertnum[mid]
+            v = m.mesh_vert[a : a + n] @ d.geom_xmat[g].reshape(3, 3).T + d.geom_xpos[g]
+            ys += [v[:, 1].min(), v[:, 1].max()]
+    return min(ys), max(ys)
+
+
+@pytest.mark.parametrize("hinge_side", ["left", "right"])
+def test_both_leaves_of_the_door_model_stand_in_one_plane(tmp_path, hinge_side):
+    engine = _built(tmp_path, {"model": "door", "hinge_side": hinge_side})
+    first = _leaf_y_extent(engine, "leaf_leaf")
+    second = _leaf_y_extent(engine, "leaf_2_leaf")
+    assert first == pytest.approx(second, abs=1e-4)
+
+
+def test_leaves_of_the_door_model_open_past_each_other_and_keep_their_contacts(tmp_path):
+    engine = _built(tmp_path, {"model": "door", "max_angle": 90})
+    m = engine.ctx.model
+    leaf_geoms = [g for g in range(m.ngeom) if m.body(m.geom_bodyid[g]).name.startswith("leaf")]
+    assert any(m.geom_contype[g] == 1 and m.geom_conaffinity[g] == 1 for g in leaf_geoms)
+    engine.ctx.blackboard.require("machine:door").start("open")
+    for _ in range(3000):
+        engine.step()
+    assert math.degrees(_angle(engine, "hinge")) == pytest.approx(90, abs=3)

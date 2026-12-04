@@ -109,7 +109,9 @@ Double doors. ``leaves: 2`` hangs two leaves of half the width in one casing: th
 ``hinge_side`` names, the second on the other, both on the face ``swing`` opens toward. One actuator
 drives the first and a joint equality turns the second with it, so the door stays one machine with
 one openness, one ``open`` and ``close`` and one ROS surface; a leaf held back holds both. The two
-leaves meet edge to edge, as a rebated pair does, and do not collide with each other.
+leaves meet edge to edge, as a rebated pair does, and do not collide with each other (a contact
+exclude between them). With a leaf ``model`` the second leaf is the first mirrored, so both stand in
+the wall's plane.
 
 Leafless openings. ``leaf: false`` welds the casing but hangs **no leaf** -- a cased opening (German
 *Türblatt*-less door): no hinge joint, no actuator, no ROS surface, nothing to command. Use it where a
@@ -150,12 +152,6 @@ _LEAF_RGBA = [0.86, 0.82, 0.74, 1.0]
 # hinge and 0..MESH_H up +Z. The plugin rescales the loaded mesh to the configured width/height.
 _MESH_W = 0.9
 _MESH_H = 2.0
-
-# The two leaves of a double door meet edge to edge, as a rebated pair does; their square edges would
-# touch and hold each other shut. Each collides with everything else (its contype bit 2 meets no
-# default conaffinity, its conaffinity bit 1 meets every default contype) but not with the other.
-_LEAF_CONTYPE = 2
-_LEAF_CONAFFINITY = 1
 
 # Body name the casing arrives under (the frame model's own body, attached with a "frame_" prefix).
 _FRAME_BODY = "frame_frame"
@@ -405,6 +401,12 @@ class DoorPlugin(MachinePlugin):
             eq.name1 = self._SECOND_JOINT
             eq.name2 = self._JOINT
             eq.data[0:5] = [0.0, -1.0, 0.0, 0.0, 0.0]
+            # The two leaves meet edge to edge, as a rebated pair does; their square edges would
+            # touch and hold each other shut. They keep their contacts with everything else.
+            ex = child.add_exclude()
+            ex.bodyname1, ex.bodyname2 = (
+                ("leaf_leaf", "leaf_2_leaf") if self.model else (self._ROOT_BODY, self._SECOND_BODY)
+            )
         self._add_frame(child)
 
         act = child.add_actuator()
@@ -447,19 +449,21 @@ class DoorPlugin(MachinePlugin):
             apply_assets(leaf, asset)
             if self.color:
                 self._paint(leaf, self.color, colliding_only=True)
-            if self.leaves == 2:
-                for geom in leaf.geoms:
-                    if geom.contype or geom.conaffinity:
-                        geom.contype, geom.conaffinity = _LEAF_CONTYPE, _LEAF_CONAFFINITY
+            # Of a double door, the leaf reaching along -X is the other one MIRRORED, not turned: a
+            # leaf mesh is not centred on its own plane, and turned about +Z it would stand on the
+            # far side of the hinge line from its pair.
+            mirrored = self.leaves == 2 and leaf_dir < 0
             # Rescale the authored 0.9 x 2.0 m leaf to this opening (thickness kept native). At the
             # default size the width factor is 1.0, so standard doors are undistorted in X.
             for mesh in leaf.meshes:
                 s = list(mesh.scale)
-                mesh.scale = [s[0] * width / _MESH_W, s[1], s[2] * leaf_h / _MESH_H]
+                sx = s[0] * width / _MESH_W
+                mesh.scale = [-sx if mirrored else sx, s[1], s[2] * leaf_h / _MESH_H]
             frame = body.add_frame()
             frame.pos = [0.0, 0.0, self.floor_gap]
             # +X points from the hinge toward the far edge; flip for a right-hand hinge.
-            frame.quat = [1.0, 0.0, 0.0, 0.0] if leaf_dir > 0 else [0.0, 0.0, 0.0, 1.0]
+            turned = leaf_dir < 0 and not mirrored
+            frame.quat = [0.0, 0.0, 0.0, 1.0] if turned else [1.0, 0.0, 0.0, 0.0]
             child.attach(leaf, prefix=f"{name}_", frame=frame)
             return
 
@@ -473,8 +477,6 @@ class DoorPlugin(MachinePlugin):
         g.size = [width / 2, self.thickness / 2, leaf_h / 2]
         g.pos = [leaf_dir * width / 2, 0.0, self.floor_gap + leaf_h / 2]
         g.material = "door_leaf"
-        if self.leaves == 2:
-            g.contype, g.conaffinity = _LEAF_CONTYPE, _LEAF_CONAFFINITY
 
     def _add_frame(self, child: mujoco.MjSpec) -> None:
         """Weld a static frame (jamb + lintel casing) around the opening; the leaf hinges inside it.
