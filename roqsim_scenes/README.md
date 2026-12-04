@@ -381,7 +381,13 @@ roqsim-floorplan-to-png <src> --grid 1 --axes           # metre grid + x/y axes,
 roqsim-floorplan-to-png <src> --font-scale 2.6 --width-px 2200   # for a slide
 roqsim-floorplan-to-png <src> --highlight "hall,workshop" --area-only "4-9" --area-decimals 0 --no-legend
 roqsim-floorplan-to-png <src> --room-color 'meeting room=#d8e8d0' --room-color '7=#f6d6d0'
+roqsim-floorplan-to-png <src> --underlay path/to/scene --ids    # over the meshes it was converted from
 ```
+
+Each wall is drawn as thick as its line's `thickness_m` (`--wall-thickness` for a line without one), and
+each column as a filled shape. `--underlay <scene dir>` draws a horizontal section of that scene's meshes
+in grey under the plan, cut at `--underlay-z` (1.6 m by default: above a parapet window's sill, below a
+door head), so a floorplan converted from a building's meshes is checked against the building itself.
 
 The scale bar is the point of the metre annotation — a PNG has no units, so without it you cannot tell
 whether a 0.9 m door or a 2 m robot fits. It is positionable (`--scale-bar` takes a corner, `X,Y` in

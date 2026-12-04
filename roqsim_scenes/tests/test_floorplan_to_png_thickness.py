@@ -1,0 +1,104 @@
+"""The plan view draws each wall as thick as its line says, each column, and a scene's section under
+the plan when asked."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+pytest.importorskip("matplotlib")
+from PIL import Image  # noqa: E402
+
+from roqsim_scenes import floorplan_to_png as f2p  # noqa: E402
+from roqsim_scenes import scene_mesh_io as mio  # noqa: E402
+
+WALL_INK = (0x33, 0x38, 0x3D)
+UNDERLAY_INK = (0xB4, 0xBA, 0xC0)
+
+
+def _line(i, a, b, **extra):
+    return {"id": i, "x0_m": a[0], "y0_m": a[1], "x1_m": b[0], "y1_m": b[1], **extra}
+
+
+def _room(**south):
+    return [
+        _line(1, (0, 0), (10, 0), **south),
+        _line(2, (10, 0), (10, 10)),
+        _line(3, (10, 10), (0, 10)),
+        _line(4, (0, 10), (0, 0)),
+    ]
+
+
+def _ink(tmp_path, floorplan, colour=WALL_INK, **kw):
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({"rooms": [], **floorplan}), encoding="utf-8")
+    out = tmp_path / "plan.png"
+    f2p.render(
+        f2p.load_source(str(path)),
+        out,
+        scale_bar="none",
+        legend="none",
+        title="",
+        rooms=False,
+        width_px=800,
+        **kw,
+    )
+    px = np.asarray(Image.open(out).convert("RGB")).astype(int)
+    return int((np.abs(px - np.array(colour)).sum(axis=2) < 12).sum())
+
+
+def test_a_thick_line_is_drawn_thicker(tmp_path):
+    thin = _ink(tmp_path, {"lines": _room()})
+    thick = _ink(tmp_path, {"lines": _room(thickness_m=0.6)})
+    # one wall of four at six times the thickness: well over a third more ink
+    assert thick > 1.6 * thin
+
+
+def test_a_line_without_a_thickness_is_drawn_at_the_given_default(tmp_path):
+    assert _ink(tmp_path, {"lines": _room()}, wall_thickness=0.3) > 2 * _ink(
+        tmp_path, {"lines": _room()}, wall_thickness=0.1
+    )
+
+
+def test_columns_are_drawn(tmp_path):
+    bare = _ink(tmp_path, {"lines": _room()})
+    cols = [
+        {"id": 1, "x_m": 3, "y_m": 3, "width_m": 0.6, "depth_m": 0.6},
+        {"id": 2, "x_m": 7, "y_m": 7, "diameter_m": 0.6},
+    ]
+    assert _ink(tmp_path, {"lines": _room(), "columns": cols}) > bare + 300
+
+
+def _box_scene(tmp_path):
+    """A scene of one box, 12 x 0.4 x 3 m, south of the plan."""
+    scene = tmp_path / "scene"
+    v, f = mio.box("12 0.4 3")
+    v = v + np.array([5.0, -1.0, 1.5])
+    mio.write_obj(scene / "meshes" / "Box.obj", v, f)
+    (scene / "scene.json").write_text(
+        json.dumps({"name": "s", "objects": [{"name": "Box", "mesh": "meshes/Box.obj"}]}),
+        encoding="utf-8",
+    )
+    return scene
+
+
+def test_an_underlay_draws_the_scene_s_section_under_the_plan(tmp_path):
+    plan = {"lines": _room()}
+    assert _ink(tmp_path, plan, UNDERLAY_INK) == 0
+    assert _ink(tmp_path, plan, UNDERLAY_INK, underlay=_box_scene(tmp_path)) > 300
+
+
+def test_an_underlay_cut_above_the_scene_draws_nothing(tmp_path):
+    under = _box_scene(tmp_path)
+    assert _ink(tmp_path, {"lines": _room()}, UNDERLAY_INK, underlay=under, underlay_z=5.0) == 0
+
+
+def test_an_underlay_that_is_not_a_scene_is_refused(tmp_path):
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({"rooms": [], "lines": _room()}), encoding="utf-8")
+    code = f2p.main(
+        [str(path), "-o", str(tmp_path / "p.png"), "--underlay", str(tmp_path / "nope")]
+    )
+    assert code == 2

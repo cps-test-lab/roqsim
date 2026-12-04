@@ -23,6 +23,7 @@ Usage::
     roqsim-floorplan-to-png floorplan.json --ids --grid 1 --axes  # for editing/placement work
     roqsim-floorplan-to-png floorplan.json --font-scale 2.6       # for a slide
     roqsim-floorplan-to-png floorplan.json --highlight "hall" --area-decimals 0 --no-legend
+    roqsim-floorplan-to-png floorplan.json --underlay path/to/scene  # over the meshes it came from
 
 **The scale bar is the point of the metre annotation**: a plan without one is unusable for judging
 whether a 0.9 m door or a 2 m robot fits, and a PNG has no units. It is positionable (a corner, or an
@@ -32,6 +33,11 @@ canvas beside the drawing.
 
 ``--font-scale`` (or ``--font-size``) is for a slide or a poster: it scales the labels *and* the
 point-width strokes, since the walls grow with the plan and hairlines do not.
+
+Each wall is drawn as thick as its line says (``thickness_m``, else ``--wall-thickness``), and each
+column as a filled shape. ``--underlay <scene dir>`` draws a horizontal section of a scene's meshes in
+grey under the plan (at ``--underlay-z``), so a floorplan converted from a building's meshes is read
+against the building it came from.
 
 An opening says itself when it is a window (``kind: window``) and is drawn as glazing. Whether a door
 opening is a door or a bare doorway lives in the generator's ``--doors-map``: when that map is found
@@ -63,6 +69,7 @@ from roqsim_scenes.floorplan_geometry import (
     Opening,
     WallPlan,
     bounds,
+    column_footprint,
     label_spot,
     plan_walls,
     room_polygons,
@@ -85,6 +92,7 @@ _INK = {
     "grid": "#e6eaee",
     "ids": "#7b858e",
     "scale": "#15181b",
+    "underlay": "#b4bac0",  # a scene's section drawn under the plan
 }
 
 # Text sizes in points, and the point-width strokes that belong with them, at ``--font-scale 1`` (a
@@ -114,8 +122,11 @@ _LW_PT = {
     "grid": 0.4,
     "bar": 0.7,
     "legend_line": 1.4,
+    "underlay": 0.5,
 }
 _MARKER_DOT_PT = 3.2
+#: m: where ``--underlay`` cuts a scene by default -- above a parapet window's sill, below a door head.
+_UNDERLAY_Z = 1.6
 
 # Glyph metrics of the default sans face, in units of the font size: mean advance per character and
 # line height. Everything that has to guess how much space a label needs measures with these.
@@ -565,8 +576,9 @@ def _wall_quad(wall: WallPlan, t0: float, t1: float, thickness: float):
     ]
 
 
-def _draw_walls(ax, Polygon, walls, thickness, ids: bool, style: Style):
+def _draw_walls(ax, Polygon, walls, ids: bool, style: Style):
     for wall in walls:
+        thickness = wall.thickness
         for t0, t1 in wall.solid:
             ax.add_patch(
                 Polygon(
@@ -596,6 +608,7 @@ def _draw_walls(ax, Polygon, walls, thickness, ids: bool, style: Style):
 
 _DOOR_SWING_DEG = 90.0  # a plan draws the leaf at 90 deg by convention
 _LEAF_THICKNESS_FRACTION = 0.45  # leaf panel thickness, as a fraction of the wall's
+_LEAF_MAX_DRAWN_M = 0.045  # m: a leaf in a thick wall is drawn no fatter than in the default one
 _ARC_SEGMENTS = 24
 
 
@@ -639,7 +652,7 @@ def _draw_leaf(ax, Polygon, Line2D, wall, op, thickness, entry, swing_deg, style
     hinge, tip, arc = _leaf_geometry(wall, op, entry, swing_deg)
     dx, dy = tip[0] - hinge[0], tip[1] - hinge[1]
     span = math.hypot(dx, dy) or 1.0
-    half = max(thickness * _LEAF_THICKNESS_FRACTION, 0.02) / 2
+    half = min(max(thickness * _LEAF_THICKNESS_FRACTION, 0.02), _LEAF_MAX_DRAWN_M) / 2
     px, py = -dy / span * half, dx / span * half  # leaf half-thickness, across the leaf
     ax.add_patch(
         Polygon(
@@ -668,12 +681,55 @@ def _draw_leaf(ax, Polygon, Line2D, wall, op, thickness, entry, swing_deg, style
         )
 
 
+def _draw_columns(ax, Polygon, columns, ids: bool, style: Style):
+    """Each column as a filled shape in the walls' ink."""
+    for col in columns:
+        ax.add_patch(
+            Polygon(
+                column_footprint(col),
+                closed=True,
+                facecolor=_INK["wall"],
+                edgecolor=_INK["wall_edge"],
+                linewidth=style.lw("wall_edge"),
+                zorder=3,
+            )
+        )
+        if ids:
+            ax.text(
+                float(col["x_m"]),
+                float(col["y_m"]),
+                f"c{col.get('id', '?')}",
+                ha="center",
+                va="center",
+                fontsize=style.pt("ids"),
+                color="white",
+                zorder=7,
+            )
+
+
+def _draw_underlay(ax, LineCollection, segments, style: Style):
+    """A scene's section, grey and thin, under everything else."""
+    ax.add_collection(
+        LineCollection(segments, colors=_INK["underlay"], linewidths=style.lw("underlay"), zorder=1)
+    )
+
+
+def underlay_segments(scene_dir: Path, z: float):
+    """The section at ``z`` of every object of the scene in ``scene_dir``, as one ``(K, 2, 2)`` array."""
+    import numpy as np
+
+    from roqsim_scenes.mesh_section import read_scene, section
+
+    _, objects = read_scene(scene_dir)
+    parts = [section(o.verts, o.faces, z) for o in objects]
+    return np.concatenate(parts) if parts else np.zeros((0, 2, 2))
+
+
 def _draw_openings(
     ax,
     Polygon,
     Line2D,
     walls,
-    thickness,
     doors_map,
     opening_h,
     ids: bool,
@@ -684,6 +740,7 @@ def _draw_openings(
     """Draw each opening in the style of what fills it. Returns the kinds actually drawn."""
     kinds: list[str] = []
     for wall in walls:
+        thickness = wall.thickness
         ux, uy = wall.direction
         nx, ny = -uy * thickness / 2, ux * thickness / 2
         for op in wall.openings:
@@ -1088,8 +1145,14 @@ def render(
     axes: bool = False,
     font_scale: float = 1.0,
     font_size: float | None = None,
+    underlay: Path | None = None,
+    underlay_z: float = _UNDERLAY_Z,
 ) -> PlanStats:
     """Draw ``src`` to ``out`` (PNG) and return what was drawn.
+
+    ``wall_thickness`` is the drawn thickness of a line that states none. ``underlay`` is a scene
+    directory whose meshes, cut at ``underlay_z``, are drawn in grey under the plan; the plan's extent
+    grows to take them in.
 
     ``font_scale`` (or ``font_size``, the room label's size in points) scales every label and the
     point-width strokes with it -- 2..3 for a slide or a poster.
@@ -1099,11 +1162,20 @@ def render(
 
     fp = src.floorplan
     lines = fp.get("lines") or []
-    walls = plan_walls(lines, fp.get("doors") or [], opening_h)
+    walls = plan_walls(lines, fp.get("doors") or [], opening_h, wall_thickness)
+    columns = fp.get("columns") or []
     room_list = room_polygons(fp) if rooms else []
     xmin, ymin, xmax, ymax = bounds(lines)
-    half = wall_thickness / 2
+    half = max([w.thickness for w in walls] + [wall_thickness]) / 2
     xmin, ymin, xmax, ymax = xmin - half, ymin - half, xmax + half, ymax + half
+    for x, y in (p for col in columns for p in column_footprint(col)):
+        xmin, ymin, xmax, ymax = min(xmin, x), min(ymin, y), max(xmax, x), max(ymax, y)
+    under = None
+    if underlay is not None:
+        under = underlay_segments(Path(underlay), underlay_z)
+        if len(under):
+            xmin, ymin = min(xmin, under[:, :, 0].min()), min(ymin, under[:, :, 1].min())
+            xmax, ymax = max(xmax, under[:, :, 0].max()), max(ymax, under[:, :, 1].max())
     span = max(xmax - xmin, ymax - ymin)
 
     bar_kind, bar_xy = parse_scale_bar_pos(scale_bar)
@@ -1128,6 +1200,10 @@ def render(
 
     if grid:
         _draw_grid(ax, Line2D, (x0, y0, x1, y1), grid, style)
+    if under is not None and len(under):
+        from matplotlib.collections import LineCollection
+
+        _draw_underlay(ax, LineCollection, under, style)
     # Points per metre of plan: what a label's size has to be judged against (the axes is ~fig-wide).
     pt_per_m = fig_w * 72.0 / (x1 - x0)
     colours = dict(room_colors or {})
@@ -1159,13 +1235,13 @@ def render(
         unlabelled=unlabelled,
         area_only=area_only,
     )
-    _draw_walls(ax, Polygon, walls, wall_thickness, ids, style)
+    _draw_walls(ax, Polygon, walls, ids, style)
+    _draw_columns(ax, Polygon, columns, ids, style)
     kinds = _draw_openings(
         ax,
         Polygon,
         Line2D,
         walls,
-        wall_thickness,
         src.doors_map,
         opening_h,
         ids,
@@ -1334,7 +1410,22 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=0.1,
         metavar="M",
-        help="drawn wall thickness in metres (default 0.1, the generator's default)",
+        help="drawn thickness in metres of a wall whose line states no thickness_m (default 0.1, "
+        "the generator's default)",
+    )
+    ap.add_argument(
+        "--underlay",
+        metavar="SCENE_DIR",
+        help="draw a horizontal section of this scene's meshes in grey under the plan -- the "
+        "building a converted floorplan came from",
+    )
+    ap.add_argument(
+        "--underlay-z",
+        type=float,
+        default=_UNDERLAY_Z,
+        metavar="M",
+        help=f"height of the underlay's section in metres (default {_UNDERLAY_Z:g}: above a window "
+        "sill, below a door head)",
     )
     ap.add_argument(
         "--door-swing",
@@ -1415,8 +1506,10 @@ def main(argv: list[str] | None = None) -> int:
             axes=args.axes,
             font_scale=args.font_scale,
             font_size=args.font_size,
+            underlay=Path(args.underlay) if args.underlay else None,
+            underlay_z=args.underlay_z,
         )
-    except (ValueError, KeyError, RuntimeError) as exc:
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
