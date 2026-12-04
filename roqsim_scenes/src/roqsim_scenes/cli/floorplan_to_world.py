@@ -560,13 +560,109 @@ def _box_corners(p0, p1, thickness: float) -> list[tuple[float, float]]:
     return [(x0 + nx, y0 + ny), (x0 - nx, y0 - ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny)]
 
 
+#: m: the cell an outline floor is traced on, and how far it reaches past the walls' outer faces.
+_OUTLINE_CELL_M = 0.05
+#: What the floor (and a ceiling) covers: the walls' bounding rectangle, or what they enclose.
+FLOOR_KINDS = ("rect", "outline")
+
+
+def outline_rects(pieces, columns, bbox, cell: float = _OUTLINE_CELL_M) -> list:
+    """The building's footprint as rectangles ``(x0, y0, x1, y1)``: what the wall boxes and columns
+    enclose, the walls themselves and one cell more, traced on a ``cell`` grid over ``bbox``.
+
+    The walls are taken whole, their openings closed, so a door to the outside does not let the
+    outside in. A plan whose walls enclose nothing -- an open plan, a single wall -- raises
+    ``ValueError``: its floor is the rectangle.
+    """
+    import numpy as np
+    from scipy import ndimage
+
+    x0, y0, x1, y1 = bbox
+    nx, ny = int(math.ceil((x1 - x0) / cell)) + 2, int(math.ceil((y1 - y0) / cell)) + 2
+    ox, oy = x0 - cell, y0 - cell
+    solid = np.zeros((ny, nx), dtype=bool)
+    feet = [_box_corners(p0, p1, t) for p0, p1, _, _, t in pieces]
+    feet = [[f[0], f[2], f[3], f[1]] for f in feet]  # the corners in order round the box
+    feet += [list(foot) for foot, _, _ in columns]
+    for foot in feet:
+        xs, ys = [p[0] for p in foot], [p[1] for p in foot]
+        i0, i1 = int((min(ys) - oy) / cell), int((max(ys) - oy) / cell) + 1
+        j0, j1 = int((min(xs) - ox) / cell), int((max(xs) - ox) / cell) + 1
+        i0, i1, j0, j1 = max(i0, 0), min(i1 + 1, ny), max(j0, 0), min(j1 + 1, nx)
+        if i1 <= i0 or j1 <= j0:
+            continue
+        gx, gy = np.meshgrid(
+            ox + (np.arange(j0, j1) + 0.5) * cell, oy + (np.arange(i0, i1) + 0.5) * cell
+        )
+        # a convex footprint: inside every edge, whichever way round it runs
+        signs = []
+        for (ax, ay), (bx, by) in zip(foot, foot[1:] + foot[:1], strict=True):
+            signs.append((bx - ax) * (gy - ay) - (by - ay) * (gx - ax))
+        signs = np.stack(signs)
+        inside = (signs >= -1e-12).all(axis=0) | (signs <= 1e-12).all(axis=0)
+        solid[i0:i1, j0:j1] |= inside
+    # cells a wall's thin diagonal passes between are closed by one cell's growth, so the outside
+    # cannot seep through the gaps of the trace
+    walls = ndimage.binary_dilation(solid)
+    labels, _ = ndimage.label(~walls)
+    outside = np.isin(
+        labels, np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    )
+    inside = ~outside & ~walls
+    if inside.sum() * cell * cell < 1.0:
+        raise ValueError(
+            "--floor outline: the walls enclose no floor (an open plan or a gap in the outer "
+            "walls); use --floor rect"
+        )
+    covered = ndimage.binary_dilation(~outside, iterations=1)
+    rects, runs_above = [], {}
+    for i in range(ny):
+        row = covered[i]
+        runs, j = [], 0
+        while j < nx:
+            if row[j]:
+                k = j
+                while k < nx and row[k]:
+                    k += 1
+                runs.append((j, k))
+                j = k
+            else:
+                j += 1
+        open_now = {}
+        for run in runs:
+            start = runs_above.pop(run, i)
+            open_now[run] = start
+        for (j0, j1), start in runs_above.items():
+            rects.append((ox + j0 * cell, oy + start * cell, ox + j1 * cell, oy + i * cell))
+        runs_above = open_now
+    for (j0, j1), start in runs_above.items():
+        rects.append((ox + j0 * cell, oy + start * cell, ox + j1 * cell, oy + ny * cell))
+    return rects
+
+
+def _slabs(rects, make) -> tuple:
+    """One mesh of the slabs ``make(*rect)`` builds over each rectangle."""
+    import numpy as np
+
+    verts, faces, uvs, base = [], [], [], 0
+    for rect in rects:
+        v, f, uv = make(*rect)
+        verts.append(v)
+        faces.append(f + base)
+        uvs.append(uv)
+        base += len(v)
+    return np.vstack(verts), np.vstack(faces), np.vstack(uvs)
+
+
 def _write_geometry(
-    out_dir: Path, bbox, pieces, columns=(), ceiling_h: float | None = None
+    out_dir: Path, bbox, pieces, columns=(), ceiling_h: float | None = None, floor_rects=None
 ) -> None:
     """The floor, one OBJ per wall box ``(p0, p1, z0, z1, thickness)``, one per column
-    ``(footprint, z0, z1)``, and the ceiling when ``ceiling_h`` is given."""
+    ``(footprint, z0, z1)``, and the ceiling when ``ceiling_h`` is given. Floor and ceiling cover
+    ``bbox``, or the rectangles ``floor_rects`` of the building's outline when given."""
     meshes = out_dir / "meshes"
-    fv, ff, fuv = floor_box(*bbox)
+    rects = floor_rects or [bbox]
+    fv, ff, fuv = _slabs(rects, floor_box)
     mio.write_obj(meshes / "Floor.obj", fv, ff, fuv)
     for i, (p0, p1, z0, z1, thickness) in enumerate(pieces, start=1):
         wv, wf, wuv = wall_box(p0, p1, z0, z1, thickness)
@@ -575,7 +671,7 @@ def _write_geometry(
         cv, cf, cuv = prism(foot, z0, z1)
         mio.write_obj(meshes / f"Column_{i:02d}.obj", cv, cf, cuv)
     if ceiling_h is not None:
-        cv, cf, cuv = ceiling_box(*bbox, ceiling_h)
+        cv, cf, cuv = _slabs(rects, lambda *r: ceiling_box(*r, ceiling_h))
         mio.write_obj(meshes / "Ceiling.obj", cv, cf, cuv)
 
 
@@ -633,8 +729,12 @@ def generate(
     doors_map: dict[str, dict] | None = None,
     ceiling: bool = False,
     bake_config: Path | None = None,
+    floor: str = "rect",
 ) -> Path:
-    """Emit floorplan.json + scene.json + OBJs, bake the MJCF, write the world YAML. Returns it."""
+    """Emit floorplan.json + scene.json + OBJs, bake the MJCF, write the world YAML. Returns it.
+
+    ``floor`` is what the floor and a ceiling cover: ``rect``, the walls' bounding rectangle, or
+    ``outline``, what the walls enclose and a cell past their outer faces."""
     import tempfile
 
     import yaml
@@ -668,8 +768,11 @@ def generate(
     opening_plugins = opening_placements(
         lines, floorplan.get("doors") or [], doors_map or {}, ceiling_h, opening_h, wall_thickness
     )
+    if floor not in FLOOR_KINDS:
+        raise ValueError(f"--floor {floor!r} is not one of {', '.join(FLOOR_KINDS)}")
+    rects = outline_rects(pieces, columns, bbox) if floor == "outline" else None
     out_dir.mkdir(parents=True, exist_ok=True)
-    _write_geometry(out_dir, bbox, pieces, columns, ceiling_h if ceiling else None)
+    _write_geometry(out_dir, bbox, pieces, columns, ceiling_h if ceiling else None, rects)
     # The floorplan is the single source of truth: write it verbatim beside scene.json and reference
     # it (scene.json carries only the path, never a copy).
     (out_dir / _FLOORPLAN_NAME).write_text(
@@ -784,6 +887,14 @@ def main(argv: list | None = None) -> int:
         "sibling that switches a component OFF, which for this one would leave the roof standing",
     )
     ap.add_argument(
+        "--floor",
+        choices=FLOOR_KINDS,
+        default="rect",
+        help="what the floor, and a --ceiling, cover: 'rect', the walls' bounding rectangle "
+        "(default), or 'outline', what the walls enclose and 5 cm past their outer faces -- for a "
+        "building whose floor should not reach out round it",
+    )
+    ap.add_argument(
         "--bake-config",
         help="scene.yaml giving the bake its look/collision/lighting (default: the scene dir's own "
         "scene.yaml if it has one, else the shared floorplan.scene.yaml)",
@@ -806,6 +917,7 @@ def main(argv: list | None = None) -> int:
             args.opening_h,
             {str(k): v for k, v in doors_map.items()},
             ceiling=args.ceiling,
+            floor=args.floor,
             bake_config=Path(args.bake_config) if args.bake_config else None,
         )
     except (KeyError, ValueError, OSError) as err:
