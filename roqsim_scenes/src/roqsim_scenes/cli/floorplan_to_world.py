@@ -614,7 +614,8 @@ def outline_rects(pieces, columns, bbox, cell: float = _OUTLINE_CELL_M) -> list:
             "--floor outline: the walls enclose no floor (an open plan or a gap in the outer "
             "walls); use --floor rect"
         )
-    covered = ndimage.binary_dilation(~outside, iterations=1)
+    # the walls' cells, grown by one, and what they enclose: the floor ends a cell past their faces
+    covered = ~outside
     rects, runs_above = [], {}
     for i in range(ny):
         row = covered[i]

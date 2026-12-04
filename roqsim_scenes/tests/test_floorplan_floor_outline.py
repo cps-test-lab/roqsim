@@ -89,3 +89,13 @@ def test_the_option_is_on_the_command_line(tmp_path):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         assert fw.main(args) == 0
     assert not _covers(tmp_path / "s" / "meshes" / "Floor.obj", 8, 8)
+
+
+def test_the_floor_ends_a_cell_past_the_outer_faces(tmp_path):
+    # a 6 m square of 0.2 m walls: their outer faces at -0.1 and 6.1
+    square = [(0, 0), (6, 0), (6, 6), (0, 6)]
+    walls = [_line(k + 1, square[k], square[(k + 1) % 4], thickness_m=0.2) for k in range(4)]
+    _generate(tmp_path, {"lines": walls}, floor="outline")
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert _covers(floor, -0.12, 3) and _covers(floor, 6.12, 3)
+    assert not _covers(floor, -0.18, 3) and not _covers(floor, 6.18, 3)
