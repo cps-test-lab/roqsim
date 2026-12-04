@@ -1236,6 +1236,10 @@ time zero; the bag is the first, up to the first reset, and the record says so (
     "endpoints": ["robot/oakd/oakd_camera/image"], "every_steps": 10, "lazy": true, ...}
    {"topic": "/clock", "type": "rosgraph_msgs/msg/Clock", "source": "derived", "every_steps": 1, ...}
 
+The same messages without a file -- for a table of a topic, or a merge with a bag recorded live --
+come from ``roqsim_ros_messages.export.Export.messages``, one ``Message`` (log time, topic, type,
+CDR) at a time in log-time order (``python -m pydoc roqsim_ros_messages.export``).
+
 A rebuilt stream needs the world's packages and a GL renderer; a lazy one (a camera) was published live
 only while something subscribed, while the export writes every frame the camera had.
 
