@@ -78,3 +78,8 @@ def test_the_overhead_light_casts_shadows_unless_the_scene_says_not(tmp_path, li
         )
     model = mujoco.MjModel.from_xml_path(str(tmp_path / "w" / "s" / "s.xml"))
     assert model.nlight >= 1 and bool(model.light_castshadow[0]) is casts
+
+
+def test_a_castshadow_that_is_not_a_boolean_is_refused():
+    with pytest.raises(ValueError, match=r"castshadow must be true or false, not 'false'"):
+        scene_to_mjcf.check_config({"light": {"castshadow": "false"}}, "scene.yaml")

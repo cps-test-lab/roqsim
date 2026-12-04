@@ -102,6 +102,10 @@ def check_config(config: dict, where: str) -> None:
     refuse_unknown_keys(config, CONFIG_KEYS, where)
     refuse_unknown_keys(config.get("floor") or {}, FLOOR_KEYS, f"{where}: floor")
     refuse_unknown_keys(config.get("light") or {}, LIGHT_KEYS, f"{where}: light")
+    castshadow = (config.get("light") or {}).get("castshadow", True)
+    if not isinstance(castshadow, bool):
+        # a quoted "false" is a true string: it would leave the shadows on while saying otherwise
+        raise ValueError(f"{where}: light: castshadow must be true or false, not {castshadow!r}")
     for i, entry in enumerate(config.get("materials") or []):
         refuse_unknown_keys(entry, MATERIAL_KEYS, f"{where}: materials[{i}]")
 
