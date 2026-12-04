@@ -194,3 +194,17 @@ def _faces(tmp_path, plan, **kw):
 )
 def test_walls_and_columns_of_any_thickness_show_no_face_in_one_place(tmp_path, plan):
     assert _faces(tmp_path, plan, ceiling=True) == []
+
+
+def test_the_floor_reaches_past_a_wall_run_on_into_another_nearly_in_line(tmp_path):
+    lines = [
+        _line(1, (0, 0), (4, 0), thickness_m=0.1),
+        _line(2, (4, 0), (6, 0.0105), thickness_m=0.3),
+    ]
+    _generate(tmp_path, {"lines": lines})
+    floor = _obj_verts(tmp_path / "scene" / "meshes" / "Floor.obj")
+    for i in (1, 2):
+        wall = _obj_verts(tmp_path / "scene" / "meshes" / f"Wall_{i:02d}.obj")
+        assert floor[:, 0].min() < wall[:, 0].min() and floor[:, 0].max() > wall[:, 0].max()
+        assert floor[:, 1].min() < wall[:, 1].min() and floor[:, 1].max() > wall[:, 1].max()
+        assert wall[:, 0].max() < 6.3  # and no wall runs on for metres

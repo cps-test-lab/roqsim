@@ -1182,9 +1182,10 @@ def render(
     columns = fp.get("columns") or []
     room_list = room_polygons(fp) if rooms else []
     xmin, ymin, xmax, ymax = bounds(lines)
-    half = max([w.thickness for w in walls] + [wall_thickness]) / 2
+    half = wall_thickness / 2
     xmin, ymin, xmax, ymax = xmin - half, ymin - half, xmax + half, ymax + half
-    for x, y in (p for col in columns for p in column_footprint(col)):
+    drawn = [p for wall in walls for quad in solid_quads(wall) for p in quad]
+    for x, y in drawn + [p for col in columns for p in column_footprint(col)]:
         xmin, ymin, xmax, ymax = min(xmin, x), min(ymin, y), max(xmax, x), max(ymax, y)
     under = None
     if underlay is not None:

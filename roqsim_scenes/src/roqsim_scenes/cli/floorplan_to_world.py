@@ -535,14 +535,29 @@ def bbox_of(
     wall_thickness: float = 0.1,
 ) -> tuple[float, float, float, float]:
     """The floorplan's extent (x0, y0, x1, y1) -- the walls' and columns' bounding box, padded by
-    ``margin``, or further where a wall is thick enough to reach past it: by half the thickest
-    wall and 5 cm more."""
-    thickest = max((line_thickness(ln, wall_thickness) for ln in lines), default=0.0)
-    pad = max(margin, thickest / 2 + 0.05)
+    ``margin``, and reaching 5 cm past every wall box as built (its thickness, its run-on past a
+    corner) and every column, so no wall stands off the floor."""
     pts = [(ln[f"x{k}_m"], ln[f"y{k}_m"]) for ln in lines for k in (0, 1)]
-    pts += [p for col in columns for p in column_footprint(col)]
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    return min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+    lo_x, lo_y, hi_x, hi_y = min(xs) - margin, min(ys) - margin, max(xs) + margin, max(ys) + margin
+    built = [
+        p
+        for p0, p1, _, _, t in wall_boxes(lines, [], 1.0, 1.0, thickness=wall_thickness)
+        for p in _box_corners(p0, p1, t)
+    ]
+    built += [p for col in columns for p in column_footprint(col)]
+    for x, y in built:
+        lo_x, lo_y = min(lo_x, x - 0.05), min(lo_y, y - 0.05)
+        hi_x, hi_y = max(hi_x, x + 0.05), max(hi_y, y + 0.05)
+    return lo_x, lo_y, hi_x, hi_y
+
+
+def _box_corners(p0, p1, thickness: float) -> list[tuple[float, float]]:
+    """The four corners of a wall box's footprint."""
+    (x0, y0), (x1, y1) = p0, p1
+    n = math.hypot(x1 - x0, y1 - y0)
+    nx, ny = -(y1 - y0) / n * thickness / 2, (x1 - x0) / n * thickness / 2
+    return [(x0 + nx, y0 + ny), (x0 - nx, y0 - ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny)]
 
 
 def _write_geometry(

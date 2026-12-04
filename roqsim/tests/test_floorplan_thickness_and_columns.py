@@ -164,3 +164,18 @@ def test_a_column_beside_a_wall_keeps_its_height():
         thickness=0.1,
     )
     assert col[2] == 3.5
+
+
+@pytest.mark.parametrize("rise", [0.0105, 0.05, 0.2])
+def test_a_thin_wall_running_on_into_a_thick_one_nearly_in_line_stays_inside_it(rise):
+    # the run-on that closes a corner grows without bound as two walls of different thickness come
+    # into line; it stops within the two walls' thickness of the corner
+    lines = [
+        _line(1, (0, 0), (4, 0), thickness_m=0.1),
+        _line(2, (4, 0), (6, rise), thickness_m=0.3),
+    ]
+    thin, thick = wall_boxes(lines, [], 2.5, 2.0, thickness=0.1)
+    assert max(thin[0][0], thin[1][0]) <= 4.0 + (0.1 + 0.3) / 2 + 1e-9
+    assert math.dist(thick[0], (4.0, 0.0)) <= (0.1 + 0.3) / 2 + 1e-9
+    plan = plan_walls(lines, [], thickness=0.1)
+    assert max(plan[0].reach) <= (0.1 + 0.3) / 2 + 1e-9

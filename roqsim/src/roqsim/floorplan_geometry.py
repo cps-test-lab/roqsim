@@ -576,11 +576,13 @@ def _corner_extensions(
     passes through it, each runs on past that point as far as its end face stays ``JOINT_INSET_M``
     inside the other wall's sides: ``(t_o/2 - (t/2)|cos a| - inset) / sin a`` for the angle ``a``
     between them, its own thickness ``t`` and the other's ``t_o``; ``t_o/2 - inset`` at a right angle,
-    so two walls of different thickness close their corner too. The corner is closed but for a sliver of that
-    inset, the inner faces end where they did and nothing reaches past the other wall's outer face.
-    Walls in line (``a`` = 180 degrees) meet end to end and run on by nothing; so does any end at a
-    point three or more walls share, or on another wall's length (a T), which already lies inside
-    a wall.
+    so two walls of different thickness close their corner too. The corner is closed but for a sliver
+    of that inset, the inner faces end where they did and nothing reaches past the other wall's outer
+    face. No wall runs on further than half the two thicknesses together: nearly in line, a wall
+    thinner than the one it meets would otherwise run on without bound, though it is inside the other
+    from the start. Walls in line (``a`` = 180 degrees) meet end to end and run on by nothing; so does
+    any end at a point three or more walls share, or on another wall's length (a T), which already
+    lies inside a wall.
     """
     ends = [(i, k, seg[k]) for i, seg in enumerate(segs) for k in (0, 1)]
     near = _near_pairs([(p, p) for _, _, p in ends] + [_aabb(seg) for seg in segs])
@@ -606,7 +608,9 @@ def _corner_extensions(
         if sin_a <= 1e-9:
             continue
         reach = widths[j] / 2 - widths[i] / 2 * abs(cos_a) - JOINT_INSET_M
-        out[i][k] = max(0.0, reach / sin_a)
+        # Nearly in line, a wall thinner than the one it meets stays inside it however far it runs
+        # on, and the formula grows without bound: the corner is closed within the walls' thickness.
+        out[i][k] = min(max(0.0, reach / sin_a), (widths[i] + widths[j]) / 2)
     return [(before, after) for before, after in out]
 
 
