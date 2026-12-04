@@ -426,8 +426,8 @@ roqsim-floorplan-to-png <src> --underlay path/to/scene --ids    # over the meshe
 ```
 
 Each wall is drawn as thick as its line's `thickness_m` (`--wall-thickness` for a line without one), and
-each column as a filled shape. `--underlay <scene dir>` draws a horizontal section of that scene's meshes
-in grey under the plan, cut at `--underlay-z` (1.6 m by default: above a parapet window's sill, below a
+each column as a filled shape. `--underlay <scene dir>` traces a horizontal section of that scene's meshes
+in light grey over the walls' fill and under the openings and labels, cut at `--underlay-z` (1.6 m by default: above a parapet window's sill, below a
 door head), so a floorplan converted from a building's meshes is checked against the building itself.
 
 The scale bar is the point of the metre annotation — a PNG has no units, so without it you cannot tell

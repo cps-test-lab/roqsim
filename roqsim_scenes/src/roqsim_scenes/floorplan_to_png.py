@@ -36,8 +36,8 @@ point-width strokes, since the walls grow with the plan and hairlines do not.
 
 Each wall is drawn as thick as its line says (``thickness_m``, else ``--wall-thickness``), and each
 column as a filled shape. ``--underlay <scene dir>`` draws a horizontal section of a scene's meshes in
-grey under the plan (at ``--underlay-z``), so a floorplan converted from a building's meshes is read
-against the building it came from.
+light grey over the walls' fill and under the openings and labels (at ``--underlay-z``), so a
+floorplan converted from a building's meshes is read against the building it came from.
 
 An opening says itself when it is a window (``kind: window``) and is drawn as glazing. Whether a door
 opening is a door or a bare doorway lives in the generator's ``--doors-map``: when that map is found
@@ -92,7 +92,7 @@ _INK = {
     "grid": "#e6eaee",
     "ids": "#7b858e",
     "scale": "#15181b",
-    "underlay": "#b4bac0",  # a scene's section drawn under the plan
+    "underlay": "#c4cad0",  # a scene's section, traced over the walls' fill
 }
 
 # Text sizes in points, and the point-width strokes that belong with them, at ``--font-scale 1`` (a
@@ -122,7 +122,7 @@ _LW_PT = {
     "grid": 0.4,
     "bar": 0.7,
     "legend_line": 1.4,
-    "underlay": 0.5,
+    "underlay": 0.9,
 }
 _MARKER_DOT_PT = 3.2
 #: m: where ``--underlay`` cuts a scene by default -- above a parapet window's sill, below a door head.
@@ -719,9 +719,14 @@ def _draw_columns(ax, Polygon, columns, ids: bool, style: Style):
 
 
 def _draw_underlay(ax, LineCollection, segments, style: Style):
-    """A scene's section, grey and thin, under everything else."""
+    """A scene's section in light grey: over the rooms and the walls' fill, under every opening, leaf,
+    marker and label. Where a plan is right its walls lie exactly over the section, so a section
+    drawn beneath their fill would be hidden by the very wall it is to be checked against; drawn over
+    it, it traces the wall's faces in grey, and shows apart from them where the plan is wrong."""
     ax.add_collection(
-        LineCollection(segments, colors=_INK["underlay"], linewidths=style.lw("underlay"), zorder=1)
+        LineCollection(
+            segments, colors=_INK["underlay"], linewidths=style.lw("underlay"), zorder=3.5
+        )
     )
 
 
@@ -1162,7 +1167,7 @@ def render(
     """Draw ``src`` to ``out`` (PNG) and return what was drawn.
 
     ``wall_thickness`` is the drawn thickness of a line that states none. ``underlay`` is a scene
-    directory whose meshes, cut at ``underlay_z``, are drawn in grey under the plan; the plan's extent
+    directory whose meshes, cut at ``underlay_z``, are traced in grey over the walls; the plan's extent
     grows to take them in.
 
     ``font_scale`` (or ``font_size``, the room label's size in points) scales every label and the
@@ -1427,8 +1432,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--underlay",
         metavar="SCENE_DIR",
-        help="draw a horizontal section of this scene's meshes in grey under the plan -- the "
-        "building a converted floorplan came from",
+        help="trace a horizontal section of this scene's meshes in light grey over the walls and "
+        "under the openings -- the building a converted floorplan came from",
     )
     ap.add_argument(
         "--underlay-z",

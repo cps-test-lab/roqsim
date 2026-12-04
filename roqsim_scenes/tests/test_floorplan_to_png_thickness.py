@@ -15,7 +15,7 @@ from roqsim_scenes import floorplan_to_png as f2p  # noqa: E402
 from roqsim_scenes import scene_mesh_io as mio  # noqa: E402
 
 WALL_INK = (0x33, 0x38, 0x3D)
-UNDERLAY_INK = (0xB4, 0xBA, 0xC0)
+UNDERLAY_INK = tuple(int(f2p._INK["underlay"][i : i + 2], 16) for i in (1, 3, 5))
 
 
 def _line(i, a, b, **extra):
@@ -121,3 +121,36 @@ def test_a_plan_closes_its_corners_as_the_world_builds_them():
     # the outside of the corner, a thickness out from either line, is wall in the plan too
     assert _covers(quads, (-0.14, -0.29))
     assert not _covers(quads, (-0.16, -0.31))  # and nothing beyond the walls' outer faces
+
+
+def _render(tmp_path, floorplan, name, **kw):
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps({"rooms": [], **floorplan}), encoding="utf-8")
+    out = tmp_path / f"{name}.png"
+    f2p.render(
+        f2p.load_source(str(path)),
+        out,
+        scale_bar="none",
+        legend="none",
+        title="",
+        width_px=800,
+        **kw,
+    )
+    return np.asarray(Image.open(out).convert("RGB")).astype(int)
+
+
+def test_an_underlay_shows_where_the_plan_lies_right_over_it(tmp_path):
+    # the plan's wall is exactly the scene's box: a converted plan that is right hides nothing
+    scene = tmp_path / "scene"
+    v, f = mio.box("10 0.4 3")
+    mio.write_obj(scene / "meshes" / "Wall.obj", v + np.array([5.0, 0.0, 1.5]), f)
+    (scene / "scene.json").write_text(
+        json.dumps({"name": "s", "objects": [{"name": "Wall", "mesh": "meshes/Wall.obj"}]}),
+        encoding="utf-8",
+    )
+    plan = {"lines": [_line(1, (0, 0), (10, 0), thickness_m=0.4)]}
+    bare = _render(tmp_path, plan, "bare")
+    over = _render(tmp_path, plan, "over", underlay=scene)
+    assert bare.shape == over.shape
+    # the section's outline shows through the wall it lies under, along the wall's length
+    assert int((np.abs(bare - over).sum(axis=2) > 30).sum()) > 400
