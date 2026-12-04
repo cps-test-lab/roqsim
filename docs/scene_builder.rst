@@ -215,7 +215,8 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   length still show their sides in one plane. A line's ``thickness_m`` is its wall's thickness;
   a line without one takes the generator's ``--wall-thickness``. Walls of different thickness close
   their corners too: each runs on by the other's half-thickness.
-* **columns** — free-standing pillars, each a rectangle (``width_m`` along its own x, ``depth_m``,
+* **columns** — pillars, built as colliding prisms named ``Column_NN`` (the shared look gives them
+  the wall plaster), each a rectangle (``width_m`` along its own x, ``depth_m``,
   turned by ``yaw_deg``) or round (``diameter_m``), centred on ``x_m``, ``y_m`` and standing from the
   floor to the wall top. A column in a wall stands 1 mm lower than the wall, as two overlapping walls
   do.
@@ -232,7 +233,8 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   wider than its wall. ``kind`` says what fills it:
 
   - a **door** (no ``kind``, the default) gets a **swing-door leaf** (the ``door`` plugin — a hinged
-    leaf with a position actuator, ROS-controllable as an automatic door); ``roqsim scenes
+    leaf with a position actuator, ROS-controllable as an automatic door), hung 1 cm proud of its
+    wall's face whatever the wall's thickness, so it swings clear of the reveal; ``roqsim scenes
     floorplan-to-world``'s ``--doors-map`` overrides per door which side is fixed, which way it swings,
     how open it starts, the leaf model (``door`` / ``door_glass``), its ``color`` / ``frame_color``,
     the ``speed`` it opens and closes at, and whether it is ``controllable``. A **full-height**

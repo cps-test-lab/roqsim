@@ -80,9 +80,13 @@ from roqsim_scenes import scene_mesh_io as mio
 from roqsim_scenes.floorplan_geometry import (  # noqa: F401 - re-exported: the tool's public geometry
     assign_doors,
     clear_span,
+    column_footprint,
+    column_pieces,
     cut_openings,
     line_segments,
+    line_thickness,
     resolve_openings,
+    wall_boxes,
     wall_pieces,
 )
 
@@ -128,6 +132,10 @@ _WINDOW_FORWARDED_KEYS = ("frame", "glass", "color", "glass_color")
 _WINDOW_MAP_KEYS = ("skip", "name", "prefix", *_WINDOW_FORWARDED_KEYS)
 _WINDOW_FRAME_M = 0.05  # the window plugin's default frame border
 _JOINT_TOL = 1e-6  # m: a window this much narrower than its opening was not shortened
+#: m: how far a door leaf hangs proud of its wall's face, so it swings clear of the reveal. The door
+#: plugin's own default (0.06 m from the centreline) is this on the generator's default 0.1 m wall.
+_LEAF_CLEARANCE_M = 0.01
+_DOOR_MOUNT_OFFSET_DEFAULT = 0.06
 #: A doors-map key that stated a door's start state outside ``home:``, and what to write instead.
 _DOOR_START_KEYS = {"open": "home: {openness: <0..1>}"}
 
@@ -163,6 +171,31 @@ def wall_box(
     verts, faces, uv = mio.box_uv(f"{length} {thickness} {height}")
     mid = ((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)
     return mio.transform(verts, _yaw_matrix(math.atan2(y1 - y0, x1 - x0), mid)), faces, uv
+
+
+def prism(footprint, z0: float, z1: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """World-space (verts, faces, uv) for an upright prism over a convex counter-clockwise
+    ``footprint``, from z=``z0`` to z=``z1`` -- a column. Unwrapped per face with metric UVs, as
+    :func:`scene_mesh_io.box_uv` is, so a texture tiles at true scale on every side."""
+    pts = [(float(x), float(y)) for x, y in footprint]
+    verts, faces, uv = [], [], []
+    for (px, py), (qx, qy) in zip(pts, pts[1:] + pts[:1], strict=True):
+        length = math.hypot(qx - px, qy - py)
+        base = len(verts)
+        verts += [(px, py, z0), (qx, qy, z0), (qx, qy, z1), (px, py, z1)]
+        uv += [(0.0, z0), (length, z0), (length, z1), (0.0, z1)]
+        faces += [[base, base + 1, base + 2], [base, base + 2, base + 3]]
+    for z, up in ((z1, True), (z0, False)):
+        base = len(verts)
+        verts += [(x, y, z) for x, y in pts]
+        uv += pts
+        for k in range(1, len(pts) - 1):
+            faces.append([base, base + k, base + k + 1] if up else [base, base + k + 1, base + k])
+    return (
+        np.array(verts, dtype=np.float64),
+        np.array(faces, dtype=np.int64),
+        np.array(uv, dtype=np.float64),
+    )
 
 
 def floor_box(x0: float, y0: float, x1: float, y1: float, thickness: float = _FLOOR_THICKNESS):
@@ -204,8 +237,10 @@ def scene_manifest(
     n_walls: int,
     floorplan_ref: str | None = None,
     ceiling: bool = False,
+    n_columns: int = 0,
 ) -> dict:
-    """The ``scene.json`` for the floor + N walls (object names match floorplan.scene.yaml globs).
+    """The ``scene.json`` for the floor + N walls + M columns (object names match floorplan.scene.yaml
+    globs: ``Floor``, ``Wall_NN``, ``Column_NN``, ``Ceiling``).
 
     When ``floorplan_ref`` is given it is stored under ``"floorplan"`` as a *relative path* to the
     authored floorplan JSON (written beside this manifest, see :func:`generate`) -- not an embedded
@@ -218,6 +253,10 @@ def scene_manifest(
     for i in range(1, n_walls + 1):
         objects.append(
             {"name": f"Wall_{i:02d}", "mesh": f"meshes/Wall_{i:02d}.obj", "collide": True}
+        )
+    for i in range(1, n_columns + 1):
+        objects.append(
+            {"name": f"Column_{i:02d}", "mesh": f"meshes/Column_{i:02d}.obj", "collide": True}
         )
     if ceiling:
         # Visual only, like the Floor: a convex collider over the whole plan would be a solid block
@@ -279,18 +318,21 @@ def opening_placements(
 ) -> list[dict]:
     """One plugin entry per opening that gets one: a ``door`` or a ``window``, in floorplan order.
 
+    ``wall_thickness`` is the default for a line without its own ``thickness_m``.
+
     The opening geometry is :func:`resolve_openings`' (the same the walls are cut by), so a fill is
     placed by the opening's **centre** and the wall's yaw and sized by the opening itself.
 
     A ``kind: window`` opening gets a ``window`` filling it: ``width_m`` wide (less what of it runs
     on into a wall it meets, :func:`clear_span`), from its ``sill_m`` to its head (``height_m``), as
-    deep as the wall -- each 1 mm short at both sides, so no frame face lies in a wall face. A
+    deep as its wall -- each 1 mm short at both sides, so no frame face lies in a wall face. A
     window that leaves no glass inside its frame raises ``ValueError``. Its doors-map entry may set the look
     (``frame``, ``glass``, ``color``, ``glass_color``), ``name`` and ``prefix``, or ``skip``.
 
     A door gets a swing leaf through the ``door`` plugin; ``hinge_side`` / ``swing`` / ``home`` /
     ``model`` / ``controllable`` come from ``doors_map[id]`` (defaults: a passive, closed wooden door
-    hinged on the ``left`` -- automatic doors are opt-in). A **full-height** door opening
+    hinged on the ``left`` -- automatic doors are opt-in), hung ``0.01`` m proud of its wall's face
+    (``mount_offset``) so the leaf swings clear of the reveal of a wall of any thickness. A **full-height** door opening
     (``height >= ceiling``) is a true doorway/gate, not a swing door: it gets no leaf (a candidate for
     a future sliding/double door), reported on stderr so the drop is never silent. Two doors-map keys
     say a door opening is not a swinging door; both leave the cut as it is, only what fills it changes:
@@ -313,6 +355,7 @@ def opening_placements(
         if entry.pop("skip", False):
             continue  # filled by something else, or left a bare gap on purpose
         line = lines[idx]
+        thick = line_thickness(line, wall_thickness)
         (x0, y0), (x1, y1) = (line["x0_m"], line["y0_m"]), (line["x1_m"], line["y1_m"])
         length = math.hypot(x1 - x0, y1 - y0)
         ux, uy = (x1 - x0) / length, (y1 - y0) / length
@@ -322,7 +365,7 @@ def opening_placements(
             # the opening runs on into. It keeps JOINT_INSET_M off the reveals and the wall's faces,
             # so no face of its frame lies in a face of the wall, and is written precisely enough
             # that rounding does not eat that inset.
-            depth = wall_thickness - 2 * JOINT_INSET_M
+            depth = thick - 2 * JOINT_INSET_M
             try:
                 t0, t1 = clear_span(lines, idx, op.span, wall_thickness, depth)
             except ValueError as err:
@@ -381,6 +424,11 @@ def opening_placements(
             "swing": int(entry.get("swing", 1)),
             "controllable": bool(entry.get("controllable", False)),
         }
+        # The leaf hangs on the wall's face, not inside the reveal: the plugin's default suits only
+        # the default wall, and in a thicker one the leaf would swing into the jamb.
+        mount = round(thick / 2 + _LEAF_CLEARANCE_M, 4)
+        if mount != _DOOR_MOUNT_OFFSET_DEFAULT:
+            door["mount_offset"] = mount
         for key in _DOOR_FORWARDED_KEYS:
             if key in entry:
                 door[key] = entry[key]
@@ -481,23 +529,36 @@ def world_doc(
 
 
 def bbox_of(
-    lines: list[dict], margin: float = _FLOOR_MARGIN_M
+    lines: list[dict],
+    margin: float = _FLOOR_MARGIN_M,
+    columns: list[dict] = (),
+    wall_thickness: float = 0.1,
 ) -> tuple[float, float, float, float]:
-    """The floorplan's extent (x0, y0, x1, y1) -- the walls' bounding box, padded by ``margin``."""
-    xs = [c for ln in lines for c in (ln["x0_m"], ln["x1_m"])]
-    ys = [c for ln in lines for c in (ln["y0_m"], ln["y1_m"])]
-    return min(xs) - margin, min(ys) - margin, max(xs) + margin, max(ys) + margin
+    """The floorplan's extent (x0, y0, x1, y1) -- the walls' and columns' bounding box, padded by
+    ``margin``, or further where a wall is thick enough to reach past it: by half the thickest
+    wall and 5 cm more."""
+    thickest = max((line_thickness(ln, wall_thickness) for ln in lines), default=0.0)
+    pad = max(margin, thickest / 2 + 0.05)
+    pts = [(ln[f"x{k}_m"], ln[f"y{k}_m"]) for ln in lines for k in (0, 1)]
+    pts += [p for col in columns for p in column_footprint(col)]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
 
 
 def _write_geometry(
-    out_dir: Path, bbox, thickness: float, pieces, ceiling_h: float | None = None
+    out_dir: Path, bbox, pieces, columns=(), ceiling_h: float | None = None
 ) -> None:
+    """The floor, one OBJ per wall box ``(p0, p1, z0, z1, thickness)``, one per column
+    ``(footprint, z0, z1)``, and the ceiling when ``ceiling_h`` is given."""
     meshes = out_dir / "meshes"
     fv, ff, fuv = floor_box(*bbox)
     mio.write_obj(meshes / "Floor.obj", fv, ff, fuv)
-    for i, (p0, p1, z0, z1) in enumerate(pieces, start=1):
+    for i, (p0, p1, z0, z1, thickness) in enumerate(pieces, start=1):
         wv, wf, wuv = wall_box(p0, p1, z0, z1, thickness)
         mio.write_obj(meshes / f"Wall_{i:02d}.obj", wv, wf, wuv)
+    for i, (foot, z0, z1) in enumerate(columns, start=1):
+        cv, cf, cuv = prism(foot, z0, z1)
+        mio.write_obj(meshes / f"Column_{i:02d}.obj", cv, cf, cuv)
     if ceiling_h is not None:
         cv, cf, cuv = ceiling_box(*bbox, ceiling_h)
         mio.write_obj(meshes / "Ceiling.obj", cv, cf, cuv)
@@ -567,7 +628,8 @@ def generate(
     lines = floorplan.get("lines") or []
     if len(lines) < 1:
         raise ValueError("floorplan has no wall lines to build")
-    bbox = bbox_of(lines)  # floor + scene bounds come from the walls' extent
+    # floor + scene bounds come from the walls' and columns' extent
+    bbox = bbox_of(lines, columns=floorplan.get("columns") or [], wall_thickness=wall_thickness)
     markers = floorplan.get("markers") or []
     # Fail loud on a map that does not fit the floorplan BEFORE doing any work (writing meshes,
     # baking the MJCF).
@@ -577,14 +639,22 @@ def generate(
     # Openings are attached to a line: cut each wall into floor pieces, and over each opening a
     # piece below its sill and a lintel above its head. What fills each opening is settled here
     # too, so an opening nothing can fill is refused before anything is written.
-    pieces = wall_pieces(
+    pieces = wall_boxes(
         lines, floorplan.get("doors") or [], ceiling_h, opening_h, thickness=wall_thickness
+    )
+    columns = column_pieces(
+        floorplan.get("columns") or [],
+        lines,
+        floorplan.get("doors") or [],
+        ceiling_h,
+        opening_h,
+        thickness=wall_thickness,
     )
     opening_plugins = opening_placements(
         lines, floorplan.get("doors") or [], doors_map or {}, ceiling_h, opening_h, wall_thickness
     )
     out_dir.mkdir(parents=True, exist_ok=True)
-    _write_geometry(out_dir, bbox, wall_thickness, pieces, ceiling_h if ceiling else None)
+    _write_geometry(out_dir, bbox, pieces, columns, ceiling_h if ceiling else None)
     # The floorplan is the single source of truth: write it verbatim beside scene.json and reference
     # it (scene.json carries only the path, never a copy).
     (out_dir / _FLOORPLAN_NAME).write_text(
@@ -593,7 +663,13 @@ def generate(
     (out_dir / "scene.json").write_text(
         json.dumps(
             scene_manifest(
-                scene_name, bbox, ceiling_h, len(pieces), _FLOORPLAN_NAME, ceiling=ceiling
+                scene_name,
+                bbox,
+                ceiling_h,
+                len(pieces),
+                _FLOORPLAN_NAME,
+                ceiling=ceiling,
+                n_columns=len(columns),
             ),
             indent=2,
         ),
@@ -679,7 +755,10 @@ def main(argv: list | None = None) -> int:
         "ceiling (default 2.0; an opening's own height_m overrides this)",
     )
     ap.add_argument(
-        "--wall-thickness", type=float, default=0.1, help="wall thickness in metres (default 0.1)"
+        "--wall-thickness",
+        type=float,
+        default=0.1,
+        help="thickness in metres of a wall whose line states no thickness_m (default 0.1)",
     )
     ap.add_argument(
         "--ceiling",
