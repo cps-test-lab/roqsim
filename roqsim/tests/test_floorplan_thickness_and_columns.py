@@ -179,3 +179,72 @@ def test_a_thin_wall_running_on_into_a_thick_one_nearly_in_line_stays_inside_it(
     assert math.dist(thick[0], (4.0, 0.0)) <= (0.1 + 0.3) / 2 + 1e-9
     plan = plan_walls(lines, [], thickness=0.1)
     assert max(plan[0].reach) <= (0.1 + 0.3) / 2 + 1e-9
+
+
+def _sides(foot):
+    return [(foot[i], foot[(i + 1) % len(foot)]) for i in range(len(foot))]
+
+
+def _in_one_plane(side, face):
+    (p, q), (a, b) = side, face
+    ux, uy = (b[0] - a[0]) / math.dist(a, b), (b[1] - a[1]) / math.dist(a, b)
+    return all(abs((x - a[0]) * uy - (y - a[1]) * ux) < 1e-6 for x, y in (p, q))
+
+
+@pytest.mark.parametrize(
+    ("col", "moved"),
+    [
+        # flush with the wall's face at y = 0.1, standing out of its other face
+        ({"x_m": 2, "y_m": -0.05, "width_m": 0.4, "depth_m": 0.3}, {"y1": 0.1 - JOINT_INSET_M}),
+        # as deep as the wall: flush with both faces
+        (
+            {"x_m": 2, "y_m": 0, "width_m": 0.4, "depth_m": 0.2},
+            {"y0": -0.1 + JOINT_INSET_M, "y1": 0.1 - JOINT_INSET_M},
+        ),
+        # flush with the wall's end face at x = 4
+        ({"x_m": 3.9, "y_m": 0, "width_m": 0.2, "depth_m": 0.4}, {"x1": 4 - JOINT_INSET_M}),
+    ],
+    ids=["one-face", "both-faces", "end-face"],
+)
+def test_a_column_flush_with_a_wall_steps_its_side_back_into_itself(col, moved):
+    lines = [_line(1, (0, 0), (4, 0), thickness_m=0.2)]
+    col = {"id": 1, **col}
+    ((foot, _, top),) = column_pieces([col], lines, [], 3.5, 2.0, thickness=0.1)
+    assert top == pytest.approx(3.5 - JOINT_INSET_M)
+    (wall,) = wall_boxes(lines, [], 3.5, 2.0, thickness=0.1)
+    (x0, y0), (x1, y1) = wall[0], wall[1]
+    faces = _sides([(x0, y0 - 0.1), (x1, y1 - 0.1), (x1, y1 + 0.1), (x0, y0 + 0.1)])
+    assert not any(_in_one_plane(s, f) for s in _sides(foot) for f in faces)
+    drawn = column_footprint(col)
+    want = {
+        "x0": min(p[0] for p in drawn),
+        "x1": max(p[0] for p in drawn),
+        "y0": min(p[1] for p in drawn),
+        "y1": max(p[1] for p in drawn),
+    } | moved
+    got = {
+        "x0": min(p[0] for p in foot),
+        "x1": max(p[0] for p in foot),
+        "y0": min(p[1] for p in foot),
+        "y1": max(p[1] for p in foot),
+    }
+    assert got == pytest.approx(want, abs=1e-9)
+
+
+def test_a_turned_column_flush_with_a_wall_keeps_its_shape():
+    lines = [_line(1, (0, 0), (4, 4), thickness_m=0.2)]
+    r = math.sqrt(0.5)
+    # 0.3 x 0.3, turned with the wall, its one side in the wall's face 0.1 m off the line
+    col = {"id": 1, "x_m": 2 - r * 0.05, "y_m": 2 + r * 0.05, "width_m": 0.3, "depth_m": 0.3}
+    col["yaw_deg"] = 45
+    ((foot, _, _),) = column_pieces([col], lines, [], 3.5, 2.0, thickness=0.1)
+    sides = [math.dist(p, q) for p, q in _sides(foot)]
+    assert sorted(sides) == pytest.approx([0.3 - JOINT_INSET_M] * 2 + [0.3] * 2, abs=1e-9)
+    assert polygon_area(foot) == pytest.approx(0.3 * (0.3 - JOINT_INSET_M), abs=1e-12)
+
+
+def test_a_column_beside_a_wall_keeps_its_sides():
+    lines = [_line(1, (0, 0), (4, 0), thickness_m=0.2)]
+    col = {"id": 1, "x_m": 2, "y_m": 0.25, "width_m": 0.3, "depth_m": 0.3}
+    ((foot, _, _),) = column_pieces([col], lines, [], 3.5, 2.0, thickness=0.1)
+    assert foot == column_footprint(col)

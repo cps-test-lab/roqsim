@@ -423,8 +423,11 @@ def column_pieces(
     """The columns to build as ``(footprint, z0, z1)``: each from the floor to the wall top.
 
     A column standing in a wall, or in another column, keeps its top ``JOINT_INSET_M`` lower per step,
-    as two walls that overlap do (:func:`wall_pieces`), so no two tops show in one plane. The walls
-    keep their heights: a column is stepped against them, never they against it.
+    as two walls that overlap do (:func:`wall_pieces`), so no two tops show in one plane. A side of
+    such a column that lies in the plane of a face of the wall (or earlier column) it stands in, a
+    column flush with the wall, is set ``JOINT_INSET_M`` back into the column, so no two sides show in
+    one plane either. The walls keep their heights and faces: a column is stepped against them, never
+    they against it.
     """
     return _pieces(lines, doors, columns, ceiling_h, opening_h, thickness)[1]
 
@@ -480,11 +483,62 @@ def _pieces(lines, doors, columns, ceiling_h, opening_h, thickness):
         (p0, p1, z0, z1, w)
         for (p0, p1, _, _, w), (z0, z1) in zip(pieces, stepped[: len(pieces)], strict=True)
     ]
-    cols = [
-        (foot, z0, z1)
-        for foot, (z0, z1) in zip(feet[len(pieces) :], stepped[len(pieces) :], strict=True)
-    ]
+    cols = []
+    for k, (z0, z1) in enumerate(stepped[len(pieces) :]):
+        foot = feet[len(pieces) + k]
+        others = feet[: len(pieces)] + [c[0] for c in cols]
+        cols.append((_step_flush_sides(foot, others), z0, z1))
     return walls, cols
+
+
+def _step_flush_sides(foot: list, others: list) -> list:
+    """``foot`` (convex, counter-clockwise) with each side that lies in the plane of a side of a
+    footprint in ``others`` it overlaps moved ``JOINT_INSET_M`` inward, its corners where the moved
+    sides meet: a column flush with a wall it stands in would otherwise show a face in the wall's."""
+    n = len(foot)
+    shift = [0.0] * n
+    for other in others:
+        if _overlap_area(foot, other) <= _OVERLAP_M2:
+            continue
+        for i in range(n):
+            if not shift[i] and any(
+                _in_plane(foot[i], foot[(i + 1) % n], other[j], other[(j + 1) % len(other)])
+                for j in range(len(other))
+            ):
+                shift[i] = JOINT_INSET_M
+    if not any(shift):
+        return foot
+    # each side as a point on it and its direction, moved inward (to its left) by its shift
+    sides = []
+    for i in range(n):
+        (px, py), (qx, qy) = foot[i], foot[(i + 1) % n]
+        length = math.hypot(qx - px, qy - py)
+        ux, uy = (qx - px) / length, (qy - py) / length
+        sides.append(((px - uy * shift[i], py + ux * shift[i]), (ux, uy)))
+    out = []
+    for i in range(n):
+        (ax, ay), (aux, auy) = sides[i - 1]
+        (bx, by), (bux, buy) = sides[i]
+        den = aux * buy - auy * bux
+        if abs(den) < 1e-12:  # two sides in line: the corner moves with them
+            out.append((bx, by))
+            continue
+        s = ((bx - ax) * buy - (by - ay) * bux) / den
+        out.append((ax + aux * s, ay + auy * s))
+    return out
+
+
+def _in_plane(p, q, a, b) -> bool:
+    """Whether segment ``p``-``q`` lies on the line through ``a``-``b`` and shares a length of it."""
+    length = math.dist(a, b)
+    if length <= 0 or math.dist(p, q) <= 0:
+        return False
+    ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+    off = [abs((x - a[0]) * uy - (y - a[1]) * ux) for x, y in (p, q)]
+    if max(off) > _FLUSH_TOL_M:
+        return False
+    tp, tq = sorted((p[0] - a[0]) * ux + (p[1] - a[1]) * uy for p in (p, q))
+    return min(tq, length) - max(tp, 0.0) > _JOINT_TOL_M
 
 
 def clear_span(
@@ -564,6 +618,8 @@ JOINT_INSET_M = 0.001
 _JOINT_TOL_M = 1e-6
 #: m²: an overlap of two boxes' footprints smaller than this is two boxes touching, not overlapping.
 _OVERLAP_M2 = 1e-9
+#: m: a column's side this close to the plane of a wall's face is flush with it.
+_FLUSH_TOL_M = 1e-6
 
 
 def _corner_extensions(

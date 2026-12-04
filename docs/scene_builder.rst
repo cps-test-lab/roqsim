@@ -229,7 +229,8 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   the wall plaster), each a rectangle (``width_m`` along its own x, ``depth_m``,
   turned by ``yaw_deg``) or round (``diameter_m``), centred on ``x_m``, ``y_m`` and standing from the
   floor to the wall top. A column in a wall stands 1 mm lower than the wall, as two overlapping walls
-  do.
+  do, and a side of it flush with the wall's face is set 1 mm back into the column, so no two faces
+  lie in one plane.
 * **rooms** — the closed loops the walls enclose, auto-detected (planar faces), listed biggest-first
   and **nameable** (default ``room N``). Metadata for naming/lookup; the bake builds geometry from
   ``lines``.
