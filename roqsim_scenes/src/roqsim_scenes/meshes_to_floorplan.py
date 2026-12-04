@@ -446,6 +446,7 @@ def _merge_in_line(lines: list[_Line], tol: Tolerances) -> list[_Line]:
                     a.p0 + hi * a.u,
                     (a.thickness * a.length + b.thickness * b.length) / (a.length + b.length),
                     a.sources + [x for x in b.sources if x not in a.sources],
+                    tapered=a.tapered or b.tapered,
                 )
                 lines.pop(j)
                 changed = True
@@ -991,8 +992,21 @@ def convert(
             }
         )
         report["lines"].append(
-            {"id": i, "from": list(ln.sources), "thickness_m": round(ln.thickness, 3)}
+            {
+                "id": i,
+                "from": list(ln.sources),
+                "thickness_m": round(ln.thickness, 3),
+                "tapered": ln.tapered,
+            }
         )
+        if ln.tapered:
+            report["residuals"].append(
+                {
+                    "what": f"line {i} of {', '.join(ln.sources)}",
+                    "why": "a wedge: its sides are not parallel, it is one line at its mean "
+                    f"thickness {ln.thickness:.3f} m",
+                }
+            )
     doors, doors_map = [], {}
     for o in sorted(openings, key=lambda o: (o.line, o.t0)):
         ln = lines[o.line]

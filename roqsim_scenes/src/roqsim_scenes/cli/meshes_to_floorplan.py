@@ -51,12 +51,18 @@ def _roles(text: str | None) -> dict:
     """``--roles``: inline JSON, or the path of a JSON file."""
     if not text:
         return {}
-    path = Path(text)
-    raw = path.read_text(encoding="utf-8") if path.is_file() else text
+    # JSON first: an inline object longer than a file name can be makes a path check raise
     try:
-        roles = json.loads(raw)
-    except json.JSONDecodeError as err:
-        raise ValueError(f"--roles is neither a JSON file nor JSON: {err}") from None
+        roles = json.loads(text)
+    except json.JSONDecodeError:
+        try:
+            raw = Path(text).read_text(encoding="utf-8")
+        except OSError:
+            raise ValueError(f"--roles {text!r} is neither JSON nor a readable file") from None
+        try:
+            roles = json.loads(raw)
+        except json.JSONDecodeError as err:
+            raise ValueError(f"--roles file {text} is not JSON: {err}") from None
     if not isinstance(roles, dict):
         raise ValueError("--roles is a JSON object of name glob -> role")
     return {str(k): v for k, v in roles.items()}

@@ -435,3 +435,52 @@ def test_a_column_at_the_aspect_threshold_is_kept_and_told(tmp_path, yaw):
     assert {round(c["width_m"], 3), round(c["depth_m"], 3)} == {0.6, 0.3}
     why = next(o["why"] for o in result.report["objects"] if o["name"] == "Pillar")
     assert "aspect" in why
+
+
+def test_long_inline_roles_are_read_as_json(tmp_path):
+    scene = _scene(tmp_path, {"lines": ROOM})
+    roles = {f"Some_Long_Object_Name_Number_{i:02d}": "ignore" for i in range(12)}
+    text = json.dumps(roles)
+    assert len(text) > 300
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert (
+            cli.main(["--scene", str(scene), "--out-dir", str(tmp_path / "o"), "--roles", text])
+            == 0
+        )
+
+
+def test_roles_from_a_file(tmp_path):
+    scene = _scene(tmp_path, {"lines": ROOM})
+    path = tmp_path / "roles.json"
+    path.write_text('{"Floor": "floor"}')
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert (
+            cli.main(
+                ["--scene", str(scene), "--out-dir", str(tmp_path / "o"), "--roles", str(path)]
+            )
+            == 0
+        )
+
+
+def _wedge(name, x0, x1, y_lo0, y_lo1, y_hi, height=2.5):
+    """One mesh: a wall whose two long sides are not parallel -- a wedge between two walls."""
+    foot = [(x0, y_lo0), (x1, y_lo1), (x1, y_hi), (x0, y_hi)]
+    n = len(foot)
+    verts = [(x, y, 0.0) for x, y in foot] + [(x, y, height) for x, y in foot]
+    faces = []
+    for a in range(n):
+        b = (a + 1) % n
+        faces += [[a, b, n + b], [a, n + b, n + a]]
+    faces += [[0, 2, 1], [0, 3, 2], [n, n + 1, n + 2], [n, n + 2, n + 3]]
+    return name, np.array(verts), np.array(faces)
+
+
+def test_a_wedge_is_read_at_its_mean_thickness_and_reported(tmp_path):
+    # 2 m long, 0.20 m thick at one end and 0.34 m at the other: its sides 4 degrees apart
+    wedge = _wedge("Wedge", 2.0, 4.0, 2.30, 2.16, 2.50)
+    result = _convert(_scene(tmp_path, {"lines": ROOM}, [wedge]))
+    (rec,) = [r for r in result.report["lines"] if "Wedge" in r["from"]]
+    assert rec["tapered"] is True and rec["thickness_m"] == pytest.approx(0.27, abs=0.01)
+    assert any(
+        "Wedge" in r.get("what", "") and "wedge" in r["why"] for r in result.report["residuals"]
+    )
