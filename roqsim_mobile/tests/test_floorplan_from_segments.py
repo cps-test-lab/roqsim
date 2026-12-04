@@ -186,3 +186,27 @@ def test_columns_of_a_sketch_are_built_and_collide(tmp_path):
     # turned by its yaw: its width runs along y
     xmat = m.geom_quat[box]
     assert abs(xmat[0]) == pytest.approx(math.cos(math.pi / 4), abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        ({"lines": ROOM, "columns": {"id": 1}}, "'columns' must be a list"),
+        ({"lines": ROOM, "columns": [{"id": 1, "x_m": 1, "y_m": 1}]}, "neither"),
+        (
+            {"lines": ROOM, "columns": [{"id": 1, "x_m": 1, "y_m": 1, "diameter_m": 0}]},
+            "diameter_m",
+        ),
+        ({"lines": [dict(ROOM[0], thickness_m=-0.2), *ROOM[1:]]}, "thickness_m"),
+        ({"lines": [dict(ROOM[0], thick=0.2), *ROOM[1:]]}, "unknown key"),
+        (
+            {"mesh": "x.stl", "columns": [{"id": 1, "x_m": 1, "y_m": 1, "diameter_m": 0.3}]},
+            "columns",
+        ),
+    ],
+)
+def test_inline_columns_and_thicknesses_are_checked_at_load(config, expected):
+    """Inline segments are read with the same check a sketch file is, and a mesh source builds no
+    columns, so naming them there is refused rather than ignored."""
+    with pytest.raises(Exception, match=expected):
+        _world(**config)

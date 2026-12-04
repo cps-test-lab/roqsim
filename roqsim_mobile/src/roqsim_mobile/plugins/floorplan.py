@@ -224,9 +224,28 @@ class FloorplanPlugin(Plugin):
             # Told apart from naming no source at all: an author who wrote `lines: []` wrote
             # something, and the message has to be about what they wrote.
             errors.append("'lines' is empty: a floorplan with no walls builds nothing to drive in")
-        for key in ("lines", "doors"):
+        for key in ("lines", "doors", "columns"):
             if config.get(key) is not None and not isinstance(config[key], list):
                 errors.append(f"'{key}' must be a list")
+        if config.get("columns") is not None and config.get("floorplan") is not None:
+            errors.append(
+                "name 'columns' inline only with inline 'lines': a floorplan file states its own "
+                "columns, and two lists have no rule for which wins"
+            )
+        inline = {
+            k: config[k]
+            for k in ("lines", "doors", "columns")
+            if isinstance(config.get(k), list) and config.get(k)
+        }
+        if inline and not errors:
+            # the inline layout in the vocabulary of a sketch file, checked as one: a misspelt key,
+            # a thickness or a column shape the floorplan would refuse is refused here too
+            from roqsim.floorplan_geometry import check_sketch
+
+            try:
+                check_sketch(inline, "inline floorplan")
+            except ValueError as err:
+                errors.append(str(err))
         for key in self.SEGMENT_DEFAULTS:
             if key in config and float(config[key]) <= 0:
                 errors.append(f"'{key}' must be > 0")
@@ -248,6 +267,11 @@ class FloorplanPlugin(Plugin):
                 "name exactly one source: 'mesh' (a floorplan mesh with its json-ld colliders), or "
                 "'lines'/'floorplan' (wall segments, built as boxes with no mesh at all). Omit the "
                 "plugin entirely to use the default empty_room world."
+            )
+        if mesh and config.get("columns") is not None:
+            errors.append(
+                "'columns' are built from segments: a floorplan mesh carries its own pillars, so "
+                "columns named beside it would be ignored"
             )
         if segments:
             errors.extend(self._validate_segments(config))
