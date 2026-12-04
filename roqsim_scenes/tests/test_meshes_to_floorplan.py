@@ -304,6 +304,7 @@ def test_the_floorplan_builds_a_world(tmp_path):
         (["--scene", "/nonexistent"], "no scene.json"),
         (["--roles", "{nope"], "--roles"),
         (["--roles", '{"*": "pillar"}'], "pillar"),
+        (["--roles", '{"Floor": "floor", "Nothing_*": "ignore"}'], "'Nothing_*' matches no object"),
     ],
 )
 def test_a_wrong_input_is_one_line_and_exit_2(tmp_path, args, match):
@@ -438,8 +439,11 @@ def test_a_column_at_the_aspect_threshold_is_kept_and_told(tmp_path, yaw):
 
 
 def test_long_inline_roles_are_read_as_json(tmp_path):
-    scene = _scene(tmp_path, {"lines": ROOM})
-    roles = {f"Some_Long_Object_Name_Number_{i:02d}": "ignore" for i in range(12)}
+    names = [f"Some_Long_Object_Name_Number_{i:02d}" for i in range(12)]
+    scene = _scene(
+        tmp_path, {"lines": ROOM}, [_box(n, (0.2, 0.2, 0.2), (4, 2.5, 0.1)) for n in names]
+    )
+    roles = dict.fromkeys(names, "ignore")
     text = json.dumps(roles)
     assert len(text) > 300
     with contextlib.redirect_stdout(io.StringIO()):

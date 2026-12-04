@@ -248,6 +248,9 @@ def assign_roles(
     for pattern, role in roles.items():
         if role not in ROLES:
             raise ValueError(f"roles: {pattern!r} -> {role!r} is not one of {', '.join(ROLES)}")
+        # a pattern that matches nothing is a misspelt name, and its role would silently not apply
+        if not any(fnmatch.fnmatchcase(o.name, pattern) for o in objects):
+            raise ValueError(f"roles: {pattern!r} matches no object of the scene")
     shapes = {o.name: _shape(o) for o in objects}
     role, why = {}, {}
     for o in objects:

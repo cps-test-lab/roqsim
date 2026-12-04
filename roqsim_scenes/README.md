@@ -379,7 +379,7 @@ size is a leaf, a thinner one a pane, a squarish prism to the top a column, a st
 whatever stands in a hole its frame. What the shapes cannot tell — glass at door height in a hole
 without a leaf: a glazed door or fixed glazing? — is listed as `ambiguous`; `--roles` (a JSON object
 of name glob → role, inline or a file) says it, and wins over everything, as a `role` in `scene.json`
-does over the shapes. `report.json` holds every object with its role and why, every line, opening and
+does over the shapes; a glob that matches no object is refused, naming it. `report.json` holds every object with its role and why, every line, opening and
 column with the objects it came from, and `not_mapped` with why; the command exits 5 when anything is
 not mapped, with the files written. Review the result in the sketch window
 (`roqsim-scene-builder sketch-floorplan --initial-json converted/floorplan.json`); hinge side and

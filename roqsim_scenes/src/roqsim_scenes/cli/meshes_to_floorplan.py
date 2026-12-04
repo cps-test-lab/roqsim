@@ -32,7 +32,8 @@ Usage::
 
 Exit status (``roqsim.exit_status``): ``0`` when every object is accounted for; ``5`` when one is not
 mapped (the files are still written, the summary names each); ``2`` and one line on stderr when an
-input is wrong: no scene, no wall in it, a role nothing knows.
+input is wrong: no scene, no wall in it, a role nothing knows, a ``--roles`` glob that matches no
+object.
 """
 
 from __future__ import annotations
