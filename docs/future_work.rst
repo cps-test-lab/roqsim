@@ -211,17 +211,3 @@ run).
 **Why not now.** The decoded channels cost a fraction of what the rebuild would cost every reader,
 and they are the only source a reader without MuJoCo has. They are kept, encoded as the
 recording's other payloads are.
-
-One instant per step
---------------------
-
-**Context.** A plugin's ``post_step`` sees two instants at once (above): ``qpos``/``qvel`` after the
-step, the derived quantities before it. An output that reads ``qpos`` -- the joint state publisher
-does -- describes another instant than one that reads poses or casts rays from them (ground truth,
-a lidar, a camera), though both are stamped alike. In a bag the joint states, and the transforms a
-robot state publisher derives from them, then lie one physics step away from the odometry, the
-scans and the images of the same stamp.
-
-**Proposed.** Every output of a step describes one instant, the state the step started from, as the
-rendered and ray-cast ones already do: each plugin's outputs are audited, the ones that read the
-step's end are moved, and a test pins the instant of every output a shipped world publishes.
