@@ -33,9 +33,10 @@ def sketch_floorplan_by_human(
     it and the human types the descriptions/names in the window. Do NOT collect descriptions in chat
     and hand-edit the JSON when the human has asked to describe them -- open the window and let them.
 
-    The window has six modes -- **draw** a wall (freehand drag, straightened into lines the moment
+    The window has seven modes -- **draw** a wall (freehand drag, straightened into lines the moment
     the pencil lifts), **move** a point, place a **door** or a **window** opening (a window is placed
-    with its sill at 0.9 m and its head at 2.1 m, which the human can change), **mark** a prop (drop
+    with its sill at 0.9 m and its head at 2.1 m, which the human can change), place a **column**
+    (0.3 x 0.3 m, or round; edited in its row), **mark** a prop (drop
     a point and name/comment it; hold and drag a direction to also set the prop's heading),
     **delete** a wall/opening/marker. The canvas is an unbounded plane (wheel zooms,
     right-drag pans, a scale bar shows the length legend) -- there is no overall room size. When the
@@ -44,7 +45,8 @@ def sketch_floorplan_by_human(
     the floor from the walls); do not hand-build the world yourself. Props can be marked here (Mark mode) and/or
     added later from comment dots in the 3D review (``review_scene_by_human``).
 
-    Walls are **lines**: each an independent segment ``{"id", "x0_m", "y0_m", "x1_m", "y1_m"}`` with
+    Walls are **lines**: each an independent segment ``{"id", "x0_m", "y0_m", "x1_m", "y1_m"}`` (plus
+    ``thickness_m`` when the wall has its own thickness; the human edits it in the wall's row) with
     its own two endpoints and a **stable id** (shared corners stay separate points, so "move line 3
     two metres left" always means the same wall). Walls that enclose a loop are reported as **rooms**.
 

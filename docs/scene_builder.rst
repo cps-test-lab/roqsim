@@ -182,10 +182,11 @@ The ``sketch_floorplan_by_human`` tool
                               timeout_s: float | None = None, title: str = "",
                               size: str = "760x760") -> dict
 
-A 2D top-view window with six modes — **draw** a wall (either **drag** freehand, straightened into
+A 2D top-view window with seven modes — **draw** a wall (either **drag** freehand, straightened into
 lines the instant the pencil lifts, or **click** a start point then **click** the end for one
 straight wall), **move** a point, place a **door** or a **window** (button *Win*) opening (openings
-cannot overlap on the same wall), **mark** a prop (drop a point and name it; hold and drag a
+cannot overlap on the same wall), place a **column** (button *Col*), **mark** a prop (drop a point
+and name it; hold and drag a
 direction to also set its heading), **delete** a wall/opening/marker — plus per-room name
 boxes. The canvas is an unbounded
 plane (wheel zooms, right-drag pans, a scale-bar legend shows the current scale; the view auto-zooms
@@ -213,9 +214,12 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   1 mm inside the other wall, closing the corner's outside at a right angle and narrowing it at others,
   and of two boxes that overlap one stands 1 mm lower. Two lines drawn over each other along their
   length still show their sides in one plane. A line's ``thickness_m`` is its wall's thickness;
-  a line without one takes the generator's ``--wall-thickness``. Walls of different thickness close
+  a line without one takes the generator's ``--wall-thickness``. The window draws each wall as a band
+  of its thickness, edits it in the wall's row (empty: the default), and gives new walls the
+  *Wall thickness* typed above the lists. Walls of different thickness close
   their corners too: each runs on by the other's half-thickness.
-* **columns** — pillars, built as colliding prisms named ``Column_NN`` (the shared look gives them
+* **columns** — pillars (*Col* places one 0.3 x 0.3 m; its row under *Columns* edits width, depth and
+  yaw, or a diameter for a round one; **move** drags it, **delete** removes it), built as colliding prisms named ``Column_NN`` (the shared look gives them
   the wall plaster), each a rectangle (``width_m`` along its own x, ``depth_m``,
   turned by ``yaw_deg``) or round (``diameter_m``), centred on ``x_m``, ``y_m`` and standing from the
   floor to the wall top. A column in a wall stands 1 mm lower than the wall, as two overlapping walls
