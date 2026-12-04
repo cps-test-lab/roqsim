@@ -236,6 +236,8 @@ def test_each_stored_stream_is_the_bridges_message_byte_for_byte(exported):
         assert messages.keys() == live.keys(), topic
         assert all(bytes(messages[k]) == live[k] for k in live), topic
     assert not record["refused"]
+    # The camera was drawn live and rebuilt in this process: on the same device.
+    assert record["gl"]["run"] and record["gl"]["same_device"] is True
 
 
 def test_the_frames_stamps_and_topics_are_the_runs(exported):
@@ -307,6 +309,7 @@ def test_a_stored_only_export_needs_no_rebuild(tmp_path, capsys):
     record = json.loads(capsys.readouterr().out)
     assert not record["refused"] and "/odom" in {t["topic"] for t in record["topics"]}
     assert all("rebuilt" not in k for k in record["timing"]["sources_s"])
+    assert record["gl"]["rebuild"] == [] and record["gl"]["same_device"] is None
 
 
 def test_a_bag_ends_at_the_first_reset(tmp_path):

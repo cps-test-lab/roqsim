@@ -524,6 +524,26 @@ def check_gl_backend() -> None:
 #: one renderer per camera and the answer cannot differ between them.
 _gl_logged = False
 
+#: Every GL context this process's renderers bound, each distinct one once, in the order met:
+#: ``{"backend", "device", "software"}``. What :func:`bound_gl_record` hands out.
+_gl_bound: list[dict] = []
+
+
+def bound_gl_record() -> list[dict]:
+    """The GL contexts this process's renderers bound, ``[]`` while none has been built.
+
+    Each is ``{"backend": "egl", "device": "llvmpipe (LLVM 20.1.2, 256 bits)", "software": True}``:
+    the backend ``import mujoco`` bound (:func:`bound_gl_backend`), the device string of the context
+    (:func:`bound_gl_device`, ``""`` where it could not be read) and whether that device is a CPU
+    rasteriser (:func:`software_rendered`; ``None`` without a device string).
+
+    Two sets of frames of the same world and state are pixel-identical only when drawn on the same
+    kind of device, so a recording keeps this (``gl`` in its provenance) and ``roqsim rebuild``
+    reports it for the frames it draws; whoever compares the two reads both. A renderer that draws
+    in another process (``socket``) binds no context here and adds nothing.
+    """
+    return [dict(row) for row in _gl_bound]
+
 #: Substrings identifying a SOFTWARE renderer in a GL device string. Mesa's CPU rasterisers
 #: (``llvmpipe``, ``softpipe``, ``lavapipe``) and the ancient ``swrast`` are the ones reachable
 #: here. Matched case-insensitively as substrings because the full string carries a version and
@@ -601,10 +621,18 @@ def _log_gl_once() -> None:
     context exists, and :func:`check_bound_device` cannot answer anything before one does.
     It runs on every renderer while the log line is emitted once: the check is a single
     ``glGetString`` and a caller that catches the refusal and builds another renderer must
-    not be met with silence the second time.
+    not be met with silence the second time. Every distinct context is also kept for
+    :func:`bound_gl_record`.
     """
     global _gl_logged
     device = bound_gl_device()
+    row = {
+        "backend": bound_gl_backend() or "",
+        "device": device,
+        "software": software_rendered(device) if device else None,
+    }
+    if row not in _gl_bound:
+        _gl_bound.append(row)
     if not _gl_logged:
         _gl_logged = True
         _logger.info(

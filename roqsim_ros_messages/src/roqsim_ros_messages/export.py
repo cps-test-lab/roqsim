@@ -512,6 +512,9 @@ class Export:
             plan.messages = counts.get(ch, 0)
         self._write_metadata(out, mcap_path, live, bounds)
         refused = [p for p in plans if p.refused]
+        from roqsim.rebuild import gl_comparison
+        from roqsim.rendering import bound_gl_record
+
         return {
             "source": {
                 "path": str(self.state),
@@ -532,6 +535,9 @@ class Export:
             "refused": [
                 {"topic": p.topic, "endpoints": p.endpoints, "why": p.refused} for p in refused
             ],
+            # What the rebuilt streams were drawn on, against what the run drew on: their frames are
+            # the run's only on the same kind of device (roqsim.rebuild.gl_comparison).
+            "gl": gl_comparison(rec.meta.get("gl"), bound_gl_record() if rebuilt else []),
             "timing": {
                 "total_s": round(time.perf_counter() - t0, 3),
                 # Producing each source's messages (decoding, filling, serialising; for the rebuilt
