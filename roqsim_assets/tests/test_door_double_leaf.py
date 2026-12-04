@@ -1,0 +1,83 @@
+"""A double door: two leaves meeting in one opening, hinged on both jambs, opening together to one
+side. One machine drives both -- one openness, one open and close -- as a person uses one door."""
+
+from __future__ import annotations
+
+import math
+
+import mujoco
+import numpy as np
+import pytest
+
+from roqsim.config import load_config_from_dict
+from roqsim.engine import Engine
+
+
+def _built(tmp_path, extra=None):
+    plugins = [{"door": {"leaves": 2, "width": 1.8, **(extra or {})}, "name": "door"}]
+    engine = Engine(load_config_from_dict({"sim": {}, "components": plugins}, base_dir=tmp_path))
+    engine.ctx.seed = 1
+    engine.setup()
+    engine.reset()
+    return engine
+
+
+def _id(engine, objtype, name):
+    return mujoco.mj_name2id(engine.ctx.model, objtype, name)
+
+
+def _angle(engine, joint):
+    m, d = engine.ctx.model, engine.ctx.data
+    return float(d.qpos[m.jnt_qposadr[_id(engine, mujoco.mjtObj.mjOBJ_JOINT, joint)]])
+
+
+def _leaf_centre(engine, geom):
+    return engine.ctx.data.geom_xpos[_id(engine, mujoco.mjtObj.mjOBJ_GEOM, geom)]
+
+
+def test_two_leaves_of_half_the_width_meet_in_the_opening(tmp_path):
+    engine = _built(tmp_path)
+    for geom in ("leaf", "leaf_2"):
+        gid = _id(engine, mujoco.mjtObj.mjOBJ_GEOM, geom)
+        assert gid >= 0 and engine.ctx.model.geom_size[gid][0] == pytest.approx(0.45)
+    a, b = _leaf_centre(engine, "leaf"), _leaf_centre(engine, "leaf_2")
+    assert sorted([a[0], b[0]]) == [pytest.approx(-0.45, abs=1e-6), pytest.approx(0.45, abs=1e-6)]
+    assert a[1] == pytest.approx(b[1])  # on the same face
+    assert _id(engine, mujoco.mjtObj.mjOBJ_ACTUATOR, "hinge_pos") >= 0
+    assert engine.ctx.entities.get("door").meta["leaves"] == 2
+
+
+@pytest.mark.parametrize("swing", [1, -1])
+def test_open_swings_both_leaves_to_the_same_side(tmp_path, swing):
+    engine = _built(tmp_path, {"max_angle": 90, "swing": swing})
+    engine.ctx.blackboard.require("machine:door").start("open")
+    for _ in range(3000):
+        engine.step()
+    assert math.degrees(_angle(engine, "hinge")) == pytest.approx(90 * swing, abs=3)
+    assert math.degrees(_angle(engine, "hinge_2")) == pytest.approx(-90 * swing, abs=3)
+    a, b = _leaf_centre(engine, "leaf"), _leaf_centre(engine, "leaf_2")
+    assert np.sign(a[1]) == np.sign(b[1]) == swing  # both stand out on the side it opens to
+    reader = engine.ctx.blackboard.require("machine:door:openness")
+    assert reader()[0] == pytest.approx(1.0, abs=0.03)
+
+
+def test_a_door_homed_open_stands_with_both_leaves_open(tmp_path):
+    engine = _built(tmp_path, {"max_angle": 90, "home": {"openness": 1.0}})
+    for _ in range(500):
+        engine.step()
+    assert abs(math.degrees(_angle(engine, "hinge_2"))) == pytest.approx(90, abs=3)
+
+
+@pytest.mark.parametrize(
+    ("extra", "match"),
+    [({"leaves": 3}, "'leaves' must be 1 or 2"), ({"leaf": False}, "no leaf to hang")],
+)
+def test_a_double_door_that_cannot_be_is_refused(tmp_path, extra, match):
+    with pytest.raises(Exception, match=match):
+        _built(tmp_path, extra)
+
+
+def test_a_mesh_leaf_model_hangs_on_both_jambs(tmp_path):
+    engine = _built(tmp_path, {"model": "door_glass"})
+    names = [engine.ctx.model.body(b).name for b in range(engine.ctx.model.nbody)]
+    assert any(n.startswith("leaf_2_") or "leaf_2" in n for n in names)
