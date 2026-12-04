@@ -18,7 +18,7 @@ MCP server exposes two native-window tools a *human* answers in —
   ``floorplan.json``, never an embedded copy), so ``roqsim scenes scene-to-floorplan``
   round-trips a scene back to its floorplan JSON by following that reference. The floorplan-level and
   per-room ``description``\ s ride in ``floorplan.json`` and can be edited there later with no re-bake.
-  The sketch states its ``version`` (``1``; absent means 1), and every reader refuses a newer one, or
+  The sketch states its ``version`` (``2``; absent means 1), and every reader refuses a newer one, or
   a key it does not read at any level, naming the nearest known key, before it builds anything.
   See :ref:`sketch-floorplan-tool` below. The authoring loop is sketch, ``roqsim scenes
   floorplan-to-world``, then ``review_scene_by_human``, repeated until the review passes.

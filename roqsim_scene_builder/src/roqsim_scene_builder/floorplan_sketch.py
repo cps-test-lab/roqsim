@@ -111,8 +111,8 @@ def sketch_floorplan_by_human(
         size: the canvas size in pixels, ``WxH`` (default ``760x760``), as the CLI's ``--size``.
 
     Returns:
-        ``{"version": 1, "comment": str, "description"?: str, "rooms": [...], "lines": [...],
-        "doors": [...], "markers": [...]}`` -- ``version`` is the sketch version
+        ``{"version": 2, "comment": str, "description"?: str, "rooms": [...], "lines": [...],
+        "doors": [...], "columns"?: [...], "markers": [...]}`` -- ``version`` is the sketch version
         (``roqsim.floorplan_geometry.SKETCH_VERSION``); keep it when the sketch is stored, since
         every reader refuses a newer one and any key it does not read. ``comment`` is the
         human's free-text feedback typed in the window
@@ -121,7 +121,8 @@ def sketch_floorplan_by_human(
         canvas is unbounded). Each **room** is ``{"id", "name", "line_ids", "description"?}`` (a
         closed loop of walls; ``name`` defaults to ``"room N"``; ``description`` present only when
         non-empty).
-        Each **line** is ``{"id", "x0_m", "y0_m", "x1_m", "y1_m"}`` (independent wall segment). Each
+        Each **line** is ``{"id", "x0_m", "y0_m", "x1_m", "y1_m", "thickness_m"?}`` (independent wall
+        segment; ``thickness_m`` only where the wall has its own). Each
         **door** is ``{"id", "line_id", "t", "width_m"}`` -- an OPENING attached to a wall at
         fraction ``t`` (the generator cuts it out) -- plus ``height_m`` (its head above the floor)
         **only when it has one of its own** (the generator's ``--opening-h`` otherwise). A window
