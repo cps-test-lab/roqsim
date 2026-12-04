@@ -58,7 +58,7 @@ between tangent posts are the point.
 Take the **floorplan** route when the occupied cells are *architecture*: a downsampled building map,
 a maze. One prop per cell is then the wrong representation however well it merges — a 40×40 building
 map is 199 occupied cells and **7 wall lines** — and the floorplan gives you what the cell field
-cannot express: walls with real thickness, door openings with lintels, an optional ceiling, and a
+cannot express: walls with real thickness, door and window openings with lintels and sills, an optional ceiling, and a
 scene that round-trips back through `scene_to_floorplan.py`. The tool refuses grids that are not
 walls rather than inventing them: it reports how much of the emitted wall stands over cells that were
 *free*, which stays near zero on real walls and dominates on a scattered field (measured: 0% for a
@@ -417,18 +417,19 @@ room (never below 45 % of the plan's size) and stand upright in a room too narro
 the way a plan sets a corridor's name along it — a 9 m² phone cabin cannot carry the same type as a
 165 m² hall.
 
-What fills an opening is **not** in the floorplan — that is the generator's `--doors-map` — so the tool
-reads `doors_map.json` beside the floorplan when there is one (`--doors-map` / `--no-doors-map` to
-choose) and draws doors, cased doorways and windows as what they will become. Without that map an
-opening carrying its own `height_m` is drawn as a neutral *opening*: calling it a window would be a
-guess, and a wrong door in a plan misreads as a wrong world. The wall/opening geometry itself comes from
+A `kind: window` opening is drawn as a window. What fills a door opening is **not** in the
+floorplan — that is the generator's `--doors-map` — so the tool reads `doors_map.json` beside the
+floorplan when there is one (`--doors-map` / `--no-doors-map` to choose) and draws doors, cased
+doorways and windows as what they will become. Without that map a door opening carrying its own
+`height_m`, or starting above the floor, is drawn as a neutral *opening*: calling it a window would
+be a guess, and a wrong door in a plan misreads as a wrong world. The wall/opening geometry itself comes from
 `roqsim_scenes.floorplan_geometry`, the same module `floorplan_to_world.py` bakes from, so the plan cannot
 show a building the bake does not build.
 
 **Doors** are drawn the way a technical drawing draws them: the leaf swung open with its quarter-circle
 swing arc, at 90° by convention (`--door-swing DEG`, `0` for a closed leaf and no arc). The hinge side
 and the direction of swing are not invented — they are the ones the world hangs the door with
-(`floorplan_to_world.py`'s `door_placements` → the `door` plugin, whose defaults are `hinge_side: left`,
+(`floorplan_to_world.py`'s `opening_placements` → the `door` plugin, whose defaults are `hinge_side: left`,
 `swing: 1`), so the arc shows the floor a door really needs and the side it really opens to. A
 full-height opening gets no leaf, matching the bare gate the generator leaves in it (`--ceiling-h` says
 what counts as full height; default 2.5 m, the generator's default).

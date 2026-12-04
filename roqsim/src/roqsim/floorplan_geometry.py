@@ -35,7 +35,7 @@ SKETCH_KEYS = frozenset({"version", "comment", "description", "rooms", "lines", 
 SKETCH_ITEM_KEYS = {
     "rooms": frozenset({"id", "name", "line_ids", "description"}),
     "lines": frozenset({"id", "x0_m", "y0_m", "x1_m", "y1_m"}),
-    "doors": frozenset({"id", "line_id", "t", "width_m", "height_m"}),
+    "doors": frozenset({"id", "line_id", "t", "width_m", "height_m", "sill_m", "kind"}),
     "markers": frozenset({"id", "x_m", "y_m", "comment", "in_room", "yaw_deg"}),
 }
 
@@ -92,24 +92,73 @@ def cut_openings(length: float, openings: list[tuple[float, float]]) -> list[tup
     return out
 
 
-def assign_doors(
-    lines: list[dict], doors: list[dict], opening_h: float
-) -> dict[int, list[tuple[float, float, float]]]:
-    """Group each door's opening onto the wall (line): ``{line index: [(t_m, width, height)]}``.
+#: What fills an opening: a ``door`` (the default) or a ``window``. The geometry is the same for
+#: both -- a hole from ``sill_m`` to ``height_m`` -- so the kind only decides what a builder puts in it.
+OPENING_KINDS = ("door", "window")
 
-    A door names its line by ``line_id`` and its position by ``t`` (0..1) along it -- no nearest-wall
-    guessing. Its ``height`` is ``height_m`` if the door sets one, else the global ``opening_h`` (the
-    wall above it becomes a lintel). An unknown ``line_id``, or a line too short for the opening, is a
-    hard error (a door that cannot be cut must not silently vanish).
+#: m: a head may reach this far past the wall top.
+_OPENING_TOL_M = 1e-9
+#: m: how far two openings on one line may run into each other before they are refused. A drawn
+#: sketch stores ``t`` rounded, which can leave two openings that met a fraction of this apart.
+_OPENING_OVERLAP_M = 0.001
+
+
+@dataclass
+class Opening:
+    """One opening, resolved onto its wall: metres along the wall, not a fraction.
+
+    It is cut from ``sill_m`` (its bottom, 0 = from the floor) up to ``height_m`` (its head, measured
+    from the floor), so the wall stays below the sill and above the head.
+    """
+
+    door_id: int | None
+    t_m: float  # centre, measured from the wall's (x0,y0) end
+    width_m: float
+    height_m: float  # the head: the top of the opening above the floor
+    sill_m: float = 0.0  # the bottom of the opening above the floor
+    kind: str = "door"
+
+    @property
+    def span(self) -> tuple[float, float]:
+        return (self.t_m - self.width_m / 2, self.t_m + self.width_m / 2)
+
+
+def resolve_openings(
+    lines: list[dict], doors: list[dict], opening_h: float
+) -> list[tuple[int, Opening]]:
+    """Each entry of ``doors`` as ``(line index, Opening)``, in the order of ``doors``.
+
+    An opening names its line by ``line_id`` and its centre by ``t`` (0..1) along it -- no
+    nearest-wall guessing; the centre is clamped so the whole width stays on the wall. Its head is
+    ``height_m`` if it sets one, else ``opening_h``; its sill is ``sill_m`` (default 0). A
+    ``ValueError`` names the opening when it cannot be cut as stated: an unknown line or ``kind``, a
+    value that is not a finite number, a width not above 0, a line shorter than the opening, a sill below the floor or not below the head, or two openings
+    overlapping on one line by more than 1 mm. An opening that cannot be cut must not silently vanish or merge.
     """
     by_id = {int(x["id"]): i for i, x in enumerate(lines)}
-    per_seg: dict[int, list[tuple[float, float, float]]] = {}
+    out: list[tuple[int, Opening]] = []
     for d in doors:
-        line_id, t, width = int(d["line_id"]), float(d["t"]), float(d.get("width_m", 0.9))
-        height = float(d.get("height_m", opening_h))
+        did = d.get("id", "?")
+        try:
+            line_id, t, width = int(d["line_id"]), float(d["t"]), float(d.get("width_m", 0.9))
+            head = float(d.get("height_m", opening_h))
+            sill = float(d.get("sill_m", 0.0))
+        except (TypeError, ValueError) as err:
+            raise ValueError(f"door {did}: {err}") from None
+        if not all(math.isfinite(v) for v in (t, width, head, sill)):
+            raise ValueError(f"door {did}: t, width_m, height_m and sill_m must be finite numbers")
+        if width <= 0:
+            raise ValueError(f"door {did}: width_m {width:g} is not a width")
+        kind = d.get("kind", "door")
+        if kind not in OPENING_KINDS:
+            raise ValueError(f"door {did}: kind {kind!r} is not one of {', '.join(OPENING_KINDS)}")
         if line_id not in by_id:
+            raise ValueError(f"door {did} references line {line_id}, which does not exist")
+        if sill < 0:
+            raise ValueError(f"door {did}: sill_m {sill:g} is below the floor")
+        if sill >= head:
             raise ValueError(
-                f"door {d.get('id', '?')} references line {line_id}, which does not exist"
+                f"door {did}: sill_m {sill:g} m is not below its head (height_m {head:g} m)"
             )
         idx = by_id[line_id]
         (x0, y0), (x1, y1) = (
@@ -119,27 +168,59 @@ def assign_doors(
         length = math.hypot(x1 - x0, y1 - y0)
         if length < width:
             raise ValueError(
-                f"door {d.get('id', '?')} needs a {width:g} m wall but line {line_id} is {length:.2f} m"
+                f"door {did} needs a {width:g} m wall but line {line_id} is {length:.2f} m"
             )
         t_m = min(
             max(t * length, width / 2), length - width / 2
         )  # keep the opening inside the wall
-        per_seg.setdefault(idx, []).append((t_m, width, height))
+        out.append(
+            (
+                idx,
+                Opening(
+                    door_id=d.get("id"),
+                    t_m=t_m,
+                    width_m=width,
+                    height_m=head,
+                    sill_m=sill,
+                    kind=kind,
+                ),
+            )
+        )
+    _meet_or_refuse_overlaps(lines, out)
+    return out
+
+
+def _meet_or_refuse_overlaps(lines: list[dict], openings: list[tuple[int, Opening]]) -> None:
+    """Raise when two openings on one line overlap by more than ``_OPENING_OVERLAP_M``; two that
+    overlap by less are made to meet, the later one starting where the earlier ends, so no two
+    pieces cut over them share a face."""
+    per_line: dict[int, list[Opening]] = {}
+    for idx, op in openings:
+        per_line.setdefault(idx, []).append(op)
+    for idx, ops in per_line.items():
+        ops = sorted(ops, key=lambda o: o.span[0])
+        for a, b in zip(ops, ops[1:], strict=False):
+            if b.span[0] < a.span[1] - _OPENING_OVERLAP_M:
+                raise ValueError(
+                    f"doors {a.door_id} and {b.door_id} overlap on line {lines[idx]['id']}: "
+                    f"{a.span[0]:.2f}..{a.span[1]:.2f} m and {b.span[0]:.2f}..{b.span[1]:.2f} m"
+                )
+            if b.span[0] < a.span[1]:
+                start, end = a.span[1], b.span[1]
+                b.t_m, b.width_m = (start + end) / 2, end - start
+
+
+def assign_doors(
+    lines: list[dict], doors: list[dict], opening_h: float
+) -> dict[int, list[tuple[float, float, float]]]:
+    """Group each door's opening onto the wall (line): ``{line index: [(t_m, width, head)]}``.
+
+    The plan-view summary of :func:`resolve_openings`, which says what is refused.
+    """
+    per_seg: dict[int, list[tuple[float, float, float]]] = {}
+    for idx, op in resolve_openings(lines, doors, opening_h):
+        per_seg.setdefault(idx, []).append((op.t_m, op.width_m, op.height_m))
     return per_seg
-
-
-@dataclass
-class Opening:
-    """One door/window opening, resolved onto its wall: metres along the wall, not a fraction."""
-
-    door_id: int | None
-    t_m: float  # centre, measured from the wall's (x0,y0) end
-    width_m: float
-    height_m: float
-
-    @property
-    def span(self) -> tuple[float, float]:
-        return (self.t_m - self.width_m / 2, self.t_m + self.width_m / 2)
 
 
 @dataclass
@@ -165,34 +246,23 @@ class WallPlan:
 
 
 def plan_walls(lines: list[dict], doors: list[dict], opening_h: float = 2.0) -> list[WallPlan]:
-    """Every wall line with its door openings cut out -- the plan-view counterpart of ``wall_pieces``.
+    """Every wall line with its openings cut out -- the plan-view counterpart of ``wall_pieces``.
 
-    Same arithmetic the world generator bakes (:func:`assign_doors` + :func:`cut_openings`), reduced to
-    2D: no lintels, no z. ``opening_h`` is only the fallback height for an opening that does not set
-    ``height_m``, and is carried so a caller can tell a door-height opening from a full-height one.
+    Same arithmetic the world generator bakes (:func:`resolve_openings` + :func:`cut_openings`),
+    reduced to 2D: no lintels, no z. Every opening, a window above a sill included, is a gap in the
+    plan. ``opening_h`` is only the fallback head for an opening that does not set ``height_m``, and
+    is carried so a caller can tell a door-height opening from a full-height one.
     """
-    per_seg = assign_doors(lines, doors, opening_h)
-    # assign_doors appends per line in door order, so the ids of a line's doors -- in that same order --
-    # line up with its tuples. This is how an opening keeps the door id it came from without a second,
-    # possibly divergent, assignment pass.
-    ids_by_seg: dict[int, list[int | None]] = {}
-    by_id = {int(x["id"]): i for i, x in enumerate(lines)}
-    for d in doors:
-        idx = by_id.get(int(d["line_id"]))
-        if idx is not None:
-            ids_by_seg.setdefault(idx, []).append(d.get("id"))
+    per_seg: dict[int, list[Opening]] = {}
+    for idx, op in resolve_openings(lines, doors, opening_h):
+        per_seg.setdefault(idx, []).append(op)
 
     out: list[WallPlan] = []
     for idx, ((x0, y0), (x1, y1)) in enumerate(line_segments(lines)):
         length = math.hypot(x1 - x0, y1 - y0)
         if length <= 0:
             raise ValueError(f"degenerate wall line {lines[idx].get('id', '?')} (zero length)")
-        tuples = per_seg.get(idx, [])
-        door_ids = ids_by_seg.get(idx, [None] * len(tuples))
-        openings = [
-            Opening(door_id=did, t_m=t_m, width_m=w, height_m=h)
-            for (t_m, w, h), did in zip(tuples, door_ids, strict=True)
-        ]
+        openings = per_seg.get(idx, [])
         out.append(
             WallPlan(
                 line_id=int(lines[idx]["id"]),
@@ -219,12 +289,16 @@ def bounds(lines: list[dict]) -> tuple[float, float, float, float]:
 def wall_pieces(
     lines: list[dict], doors: list[dict], ceiling_h: float, opening_h: float, *, thickness: float
 ):
-    """The wall boxes to build as ``(p0, p1, z0, z1)``, with each line's door openings cut out.
+    """The wall boxes to build as ``(p0, p1, z0, z1)``, with each line's openings cut out.
 
-    A drawn line becomes: full-height solid pieces ``(0, ceiling_h)`` around its openings, plus one
-    lintel per opening spanning ``(height, ceiling_h)`` over the opening width (skipped when the
-    opening reaches the ceiling). So a door is a 2 m-high hole with a beam above it, not a full gap.
-    Each box is ``thickness`` wide, centred on the segment ``p0``->``p1``.
+    A drawn line becomes full-height solid pieces ``(0, ceiling_h)`` around its openings and, over
+    each opening's width, a piece below its sill ``(0, sill)`` when the sill is above the floor and a
+    lintel above its head ``(head, ceiling_h)`` when the head is below the wall top. So a door is a
+    hole up to its head with a beam above it, and a window is a hole between a parapet and a lintel.
+    Each box is its own convex collider, ``thickness`` wide and centred on the segment ``p0``->``p1``.
+    An opening whose stated head (``height_m``) is above ``ceiling_h`` raises ``ValueError``, as
+    does any opening :func:`resolve_openings` refuses; one whose head is ``opening_h`` by default
+    reaches the wall top as a full-height opening, as on a wall lower than a door.
 
     Where walls meet, no two boxes show a face in one plane, which would flicker in every render as
     the camera moves (:func:`_wall_joints`): a box overlapping another stands ``JOINT_INSET_M`` lower
@@ -233,7 +307,21 @@ def wall_pieces(
     """
     if thickness <= 0:
         raise ValueError(f"wall thickness must be positive, not {thickness:g}")
-    per_seg = assign_doors(lines, doors, opening_h)
+    per_seg: dict[int, list[Opening]] = {}
+    for (idx, op), d in zip(resolve_openings(lines, doors, opening_h), doors, strict=True):
+        if op.height_m > ceiling_h + _OPENING_TOL_M:
+            if "height_m" in d:
+                raise ValueError(
+                    f"door {op.door_id}: its head (height_m {op.height_m:g} m) is above the wall "
+                    f"top ({ceiling_h:g} m)"
+                )
+            op.height_m = ceiling_h  # the default head on a lower wall: a full-height opening
+        if op.sill_m >= op.height_m:
+            raise ValueError(
+                f"door {op.door_id}: sill_m {op.sill_m:g} m is not below the wall top "
+                f"({ceiling_h:g} m)"
+            )
+        per_seg.setdefault(idx, []).append(op)
     segs = line_segments(lines)
     reach = _corner_extensions(segs, thickness)
     pieces = []
@@ -248,14 +336,84 @@ def wall_pieces(
             return (x0 + ux * t, y0 + uy * t)
 
         openings = per_seg.get(i, [])
-        for t0, t1 in cut_openings(length, [(t, w) for t, w, _ in openings]):
+        for t0, t1 in cut_openings(length, [(o.t_m, o.width_m) for o in openings]):
             pieces.append((at(t0), at(t1), 0.0, ceiling_h))
-        for t_m, width, height in openings:
-            if height >= ceiling_h:
-                continue  # a full-height opening keeps a true doorway -- no lintel above it
-            g0, g1 = max(0.0, t_m - width / 2), min(length, t_m + width / 2)
-            pieces.append((at(g0), at(g1), height, ceiling_h))
+        for op in openings:
+            g0, g1 = max(0.0, op.t_m - op.width_m / 2), min(length, op.t_m + op.width_m / 2)
+            if op.sill_m > 0.0:
+                pieces.append((at(g0), at(g1), 0.0, op.sill_m))
+            if op.height_m < ceiling_h:  # a full-height opening has no lintel above it
+                pieces.append((at(g0), at(g1), op.height_m, ceiling_h))
     return _wall_joints(pieces, thickness)
+
+
+def clear_span(
+    lines: list[dict], idx: int, span: tuple[float, float], thickness: float, depth: float = 0.0
+) -> tuple[float, float]:
+    """``span`` (metres along line ``idx``) without the ends that lie inside another wall.
+
+    An opening that reaches a corner runs on into the wall it meets, where nothing of it can be
+    seen. What fills the opening fits the part that is open: each end is drawn back until a box
+    ``depth`` deep, centred on the line, stays out of the other wall's box as :func:`wall_pieces`
+    builds it (``thickness`` wide, run on past a corner), at a corner of any angle. A wall that
+    meets the span nearer its upper end shortens that end, otherwise the lower one; a wall that
+    only touches the span within ``_JOINT_TOL_M`` leaves it as it is, and one standing in it away
+    from both ends raises ``ValueError``.
+    """
+    segs = line_segments(lines)
+    reach = _corner_extensions(segs, thickness)
+    (x0, y0), (x1, y1) = segs[idx]
+    length = math.hypot(x1 - x0, y1 - y0)
+    ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    nx, ny = -uy, ux
+    lo, hi = span
+    t0, t1 = span
+    for j, (p0, p1) in enumerate(segs):
+        n = math.dist(p0, p1)
+        if j == idx or n <= 0:
+            continue
+        vx, vy = (p1[0] - p0[0]) / n, (p1[1] - p0[1]) / n
+        built = _footprint(
+            (p0[0] - vx * reach[j][0], p0[1] - vy * reach[j][0]),
+            (p1[0] + vx * reach[j][1], p1[1] + vy * reach[j][1]),
+            thickness,
+        )
+        # The part of the other wall's box within the band the filling box sweeps along the line
+        # (its depth, or the line itself), in metres along the line.
+        local = [
+            ((px - x0) * ux + (py - y0) * uy, (px - x0) * nx + (py - y0) * ny) for px, py in built
+        ]
+        band = _clip_half(_clip_half(local, (0.0, 1.0), depth / 2), (0.0, -1.0), depth / 2)
+        if not band:
+            continue
+        a, b = min(p[0] for p in band), max(p[0] for p in band)
+        if b <= lo + _JOINT_TOL_M or a >= hi - _JOINT_TOL_M:
+            continue  # beside the span, not in it
+        if a > lo + _JOINT_TOL_M and b < hi - _JOINT_TOL_M:
+            raise ValueError(
+                f"line {lines[j].get('id', '?')} stands in it {a:.2f}..{b:.2f} m along line "
+                f"{lines[idx].get('id', '?')}, so no one window can fill it"
+            )
+        if (a + b) / 2 > (lo + hi) / 2:
+            t1 = min(t1, a)
+        else:
+            t0 = max(t0, b)
+    return t0, t1
+
+
+def _clip_half(polygon, normal, limit):
+    """The part of ``polygon`` where ``normal . p <= limit`` (Sutherland-Hodgman, one edge)."""
+    out = []
+    for i in range(len(polygon)):
+        p, q = polygon[i], polygon[(i + 1) % len(polygon)]
+        dp = normal[0] * p[0] + normal[1] * p[1] - limit
+        dq = normal[0] * q[0] + normal[1] * q[1] - limit
+        if dp <= _JOINT_TOL_M:
+            out.append(p)
+        if (dp < -_JOINT_TOL_M and dq > _JOINT_TOL_M) or (dp > _JOINT_TOL_M and dq < -_JOINT_TOL_M):
+            f = dp / (dp - dq)
+            out.append((p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f))
+    return out
 
 
 #: m: how far apart two wall boxes keep their faces where they meet. A render cannot show 1 mm, and

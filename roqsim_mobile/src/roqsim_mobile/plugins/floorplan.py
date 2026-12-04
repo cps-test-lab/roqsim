@@ -35,7 +35,8 @@ the lidar sees stay the walls the robot collides with.
 **From segments**, each wall becomes one box: visible AND collidable, because a box is already
 convex, so unlike the mesh source there is nothing to hide behind -- what is drawn is what is
 collided with, and the lidar sees the same wall the renderer does. A door is a hole with a beam
-above it rather than a full-height gap, so a room stays enclosed over head height. The arithmetic
+above it rather than a full-height gap, so a room stays enclosed over head height; an opening with a
+``sill_m`` (a window) also keeps the wall below it, which nothing here fills. The arithmetic
 is :mod:`roqsim.floorplan_geometry`, shared with the mesh baker and the plan-view renderer, so a
 preview, a baked world and this plugin cut the same openings.
 
@@ -53,7 +54,8 @@ Config::
       floorplan: rooms.json  # what `roqsim scenes dxf-to-floorplan` and the sketch window write
       lines:                 # ...or the segments inline
         - {id: 0, x0_m: 0.0, y0_m: 0.0, x1_m: 6.0, y1_m: 0.0}
-      doors: [{line_id: 0, t: 0.5, width_m: 0.9}]   # t is 0..1 along that wall
+      doors: [{line_id: 0, t: 0.5, width_m: 0.9}]   # t is 0..1 along that wall; sill_m and
+                                                    # height_m set an opening's bottom and top
       height: 2.5          # segments only: ceiling height (m)
       thickness: 0.12      # segments only: wall thickness (m)
       opening_height: 2.0  # segments only: door height; the wall above one becomes a lintel
@@ -417,13 +419,17 @@ class FloorplanPlugin(Plugin):
         }
         thickness = float(cfg["thickness"])
         boxes = []
-        for (x0, y0), (x1, y1), z0, z1 in wall_pieces(
-            lines,
-            doors,
-            float(cfg["height"]),
-            float(cfg["opening_height"]),
-            thickness=thickness,
-        ):
+        try:
+            pieces = wall_pieces(
+                lines,
+                doors,
+                float(cfg["height"]),
+                float(cfg["opening_height"]),
+                thickness=thickness,
+            )
+        except ValueError as err:
+            raise ValueError(f"floorplan[{self.label}]: {err}") from None
+        for (x0, y0), (x1, y1), z0, z1 in pieces:
             length = math.hypot(x1 - x0, y1 - y0)
             if length <= 0.0:
                 continue

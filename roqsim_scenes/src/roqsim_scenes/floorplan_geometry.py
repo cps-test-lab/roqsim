@@ -7,11 +7,13 @@ walls from segments, and core is where the floorplan geometry MuJoCo consumes li
 """
 
 from roqsim.floorplan_geometry import (
+    OPENING_KINDS,
     Opening,
     Room,
     WallPlan,
     assign_doors,
     bounds,
+    clear_span,
     cut_openings,
     label_point,
     label_spot,
@@ -19,16 +21,19 @@ from roqsim.floorplan_geometry import (
     plan_walls,
     point_in_polygon,
     polygon_area,
+    resolve_openings,
     room_polygons,
     wall_pieces,
 )
 
 __all__ = [
+    "OPENING_KINDS",
     "Opening",
     "Room",
     "WallPlan",
     "assign_doors",
     "bounds",
+    "clear_span",
     "cut_openings",
     "label_point",
     "label_spot",
@@ -36,6 +41,7 @@ __all__ = [
     "plan_walls",
     "point_in_polygon",
     "polygon_area",
+    "resolve_openings",
     "room_polygons",
     "wall_pieces",
 ]

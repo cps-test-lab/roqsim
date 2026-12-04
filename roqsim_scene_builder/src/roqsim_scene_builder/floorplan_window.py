@@ -6,7 +6,7 @@ this one *authors the walls of a 2D top-view floorplan* directly as **lines** an
 metres. It is the human input the deterministic world generator
 (``roqsim scenes floorplan-to-world``) turns into a world -- the LLM never hand-draws it.
 
-There are five exclusive **modes** (default *draw*):
+There are six exclusive **modes** (default *draw*):
 
 * **draw** -- draw a wall **freehand** (press-drag-release), **lineified immediately** on release
   (the raw pencil is discarded), leaving straight wall lines (near-axis ones snapped level/plumb).
@@ -17,8 +17,11 @@ There are five exclusive **modes** (default *draw*):
   point move together (so connected walls stay connected), and dropping near another point joins them.
 * **door** -- place standard-width door *openings* on wall lines (hover previews, click places; the
   generator cuts the opening out; a door rides along its line and dies with it).
-* **delete** -- a click removes what is under it: a marker, else a door (only the door, never its
-  wall), else the line.
+* **window** -- place a *window* opening the same way: it is cut from its sill to its head (0.9 m to
+  2.1 m when placed) and the generator fills it with a window; its width, sill and head are edited in
+  its row of the openings list.
+* **delete** -- a click removes what is under it: a marker, else an opening (only the opening, never
+  its wall), else the line.
 * **mark** -- click to drop a **prop marker**; type what goes there in its comment ("office table").
   Keep the button held and **drag a direction** out of the point to set the prop's heading (a small
   arrow shows it); a plain click leaves it headingless. The generator maps each marker's comment to a
@@ -66,6 +69,11 @@ from roqsim_scene_builder.annotate_ui import (
 _DEFAULT_SIZE = (760, 760)
 _DEFAULT_DIMS = (10.0, 10.0)  # width_m, height_m of a fresh floorplan
 _DOOR_WIDTH_M = 0.9  # standard door(-opening) width; fixed for now (used as a dataclass default)
+# A window as placed: a common office window, its sill at desk height and its head at a door's.
+_WINDOW_WIDTH_M = 1.2
+_WINDOW_SILL_M = 0.9
+_WINDOW_HEAD_M = 2.1
+_WINDOW_FRAME_M = 0.05  # the frame border of the window the generator fills it with
 _SPLIT_END_MARGIN_M = (
     0.1  # a wall end this close to a line's end snaps to it, not splits (method default)
 )
@@ -104,25 +112,29 @@ class Line:
 
 @dataclass
 class Door:
-    """A door -- for now purely an *opening* of standard width cut into a wall.
+    """An opening cut into a wall: a door (``kind`` ``"door"``) or a window (``"window"``).
 
     Attached to a line: ``line_id`` names the wall and ``t`` (0..1) the fraction along it where the
-    opening is centred, so the door follows the line when it moves and dies with it.
+    opening is centred, so the opening follows the line when it moves and dies with it.
     """
 
     id: int
     line_id: int
     t: float
     width_m: float = _DOOR_WIDTH_M
-    #: Opening height the generator cuts (``floorplan-to-world --opening-h`` when ``None``). Not
-    #: drawn or edited here -- a plan view has no height -- but carried, so a seeded floorplan's
+    #: The opening's head above the floor (``floorplan-to-world --opening-h`` when ``None``). A
+    #: window's is edited in its row; a door's is not, but is carried, so a seeded floorplan's
     #: full-height gates survive the round trip instead of coming back as standard doorways.
     height_m: float | None = None
-    comment: str = ""  # unused; present so door rows reuse build_point_rows
+    #: The opening's bottom above the floor (the floor when ``None``).
+    sill_m: float | None = None
+    kind: str = "door"
 
     @property
     def label(self) -> str:
-        return f"on line {self.line_id}, {self.width_m:g} m wide"
+        if self.kind == "window":
+            return f"window on line {self.line_id}"
+        return f"door on line {self.line_id}, {self.width_m:g} m wide"
 
 
 @dataclass
@@ -387,6 +399,8 @@ class SketchModel:
         t: float,
         width_m: float = _DOOR_WIDTH_M,
         height_m: float | None = None,
+        sill_m: float | None = None,
+        kind: str = "door",
     ) -> Door:
         d = Door(
             id=len(self.doors) + 1,
@@ -394,9 +408,22 @@ class SketchModel:
             t=float(t),
             width_m=float(width_m),
             height_m=None if height_m is None else float(height_m),
+            sill_m=None if sill_m is None else float(sill_m),
+            kind=kind,
         )
         self.doors.append(d)
         return d
+
+    def add_window(
+        self,
+        line_id: int,
+        t: float,
+        width_m: float = _WINDOW_WIDTH_M,
+        sill_m: float = _WINDOW_SILL_M,
+        head_m: float = _WINDOW_HEAD_M,
+    ) -> Door:
+        """A window opening on ``line_id`` at ``t``: cut from ``sill_m`` up to ``head_m``."""
+        return self.add_door(line_id, t, width_m, head_m, sill_m, kind="window")
 
     def delete_door(self, door_id: int) -> None:
         self.doors = [d for d in self.doors if d.id != door_id]
@@ -559,6 +586,15 @@ def clamp_to_room(x_m: float, y_m: float, width_m: float, height_m: float) -> tu
 
 
 _HIT_TOL_PX = 10
+#: What the status line says when a mode is picked whose use is not obvious from its button.
+_MODE_HINTS = {
+    "window": (
+        f"Window: click a wall to place a {_WINDOW_WIDTH_M:g} m window, sill {_WINDOW_SILL_M:g} m, "
+        f"head {_WINDOW_HEAD_M:g} m; change them in its row under Doors and windows."
+    ),
+}
+_WINDOW_COLOR = "#4fa3c7"  # glazing blue, apart from the doors' amber
+_WINDOW_PREVIEW = "#8fd0ec"
 _SNAP_TOL_PX = 24  # generous radius for reusing a nearby point / splitting a nearby line to connect
 _DOOR_HOVER_TOL_PX = 20  # how close the cursor must hover to a wall line to preview a door
 _STROKE_SAMPLE_PX = 4  # minimum pencil movement between sampled freehand points
@@ -621,27 +657,64 @@ def door_interval(t: float, length: float, width_m: float) -> tuple[float, float
     """The ``[start, end]`` metres a door occupies along a wall of length ``length`` at fraction ``t``
     (centre clamped exactly as :func:`door_geom` does so the opening stays within the wall).
 
-    **This clamp must agree with the bake.** ``roqsim_scenes.floorplan_geometry.assign_doors`` computes
+    **This clamp must agree with the bake.** ``roqsim.floorplan_geometry.resolve_openings`` computes
     the same ``t_m`` when it cuts the wall, so if the two ever disagree the preview drawn here stops
     describing the world that gets built. The one intended difference is at the edges: a wall shorter
-    than the door is a hard error there and merely a degenerate preview here, and two openings that
-    overlap are merged by ``cut_openings`` but *refused* by :func:`door_fits` -- the window is
-    deliberately the stricter of the two, so nothing the human can draw surprises the generator.
+    than the door is a hard error there and merely a degenerate preview here. Two openings that
+    overlap are refused by both, here by :func:`door_fits` before the opening is placed.
     """
     half = width_m / 2
     center = min(max(t * length, half), max(half, length - half))
     return center - half, center + half
 
 
-def door_fits(existing_ts, length: float, t: float, width_m: float = _DOOR_WIDTH_M) -> bool:
-    """Whether a door at fraction ``t`` clears every existing door (their ``t`` values) on the same
-    wall -- i.e. their occupied intervals do not overlap. Openings may abut but not overlap."""
+def door_fits(existing, length: float, t: float, width_m: float = _DOOR_WIDTH_M) -> bool:
+    """Whether an opening at fraction ``t`` clears every existing opening on the same wall -- i.e.
+    their occupied intervals do not overlap. Openings may abut but not overlap.
+
+    Each of ``existing`` is a ``(t, width_m)`` pair, or a bare ``t`` for an opening ``width_m`` wide.
+    """
     a0, a1 = door_interval(t, length, width_m)
-    for et in existing_ts:
-        b0, b1 = door_interval(et, length, width_m)
-        if a1 > b0 and b1 > a0:  # intervals overlap
+    for item in existing:
+        et, ew = item if isinstance(item, tuple) else (item, width_m)
+        b0, b1 = door_interval(et, length, ew)
+        if a1 > b0 + 1e-9 and b1 > a0 + 1e-9:  # intervals overlap
             return False
     return True
+
+
+def window_dims_error(
+    door: Door, others: list[Door], length: float, width_m, sill_m, head_m
+) -> str | None:
+    """Why a window cannot take these dimensions on its wall, or ``None`` when it can.
+
+    ``others`` are the openings on the same wall (``length`` metres long). The values come from
+    text fields, so each is parsed here; an empty head leaves it to the generator's
+    ``--opening-h``. The generator refuses the same cases; checking them as they are typed keeps the
+    person from sending a sketch it would refuse.
+    """
+    try:
+        width, sill = float(width_m), float(sill_m)
+        head = None if head_m in (None, "") else float(head_m)
+    except (TypeError, ValueError):
+        return "Width, sill and head must be numbers in metres."
+    if width <= 0:
+        return "A window must be wider than 0 m."
+    if sill < 0:
+        return "The sill cannot be below the floor."
+    if head is not None and sill >= head:
+        return "The sill must be below the head."
+    # the generator's window has a 5 cm frame, which must leave some glass
+    # the generator keeps 1 mm off each reveal, so its window is 2 mm narrower than the opening
+    if width - 0.002 <= 2 * _WINDOW_FRAME_M or (
+        head is not None and head - sill <= 2 * _WINDOW_FRAME_M
+    ):
+        return f"A window must be more than {2 * _WINDOW_FRAME_M:g} m wide and high."
+    if width > length:
+        return f"A {width:g} m window does not fit on a {length:.2f} m wall."
+    if not door_fits([(o.t, o.width_m) for o in others if o is not door], length, door.t, width):
+        return "The window would overlap another opening on its wall."
+    return None
 
 
 def place_door(
@@ -709,7 +782,12 @@ def load_sketch(initial: dict | None) -> tuple[SketchModel, str]:
         )
     for entry in initial.get("doors") or []:
         model.add_door(
-            entry["line_id"], entry["t"], entry.get("width_m", _DOOR_WIDTH_M), entry.get("height_m")
+            entry["line_id"],
+            entry["t"],
+            entry.get("width_m", _DOOR_WIDTH_M),
+            entry.get("height_m"),
+            entry.get("sill_m"),
+            entry.get("kind", "door"),
         )
     for entry in initial.get("markers") or []:
         m = model.add_marker(entry["x_m"], entry["y_m"], marker_id=entry.get("id"))
@@ -776,9 +854,13 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
             {
                 "id": d.id,
                 "line_id": d.line_id,
-                "t": round(d.t, 2),
+                # finer than the walls' 2 decimals: openings that meet must not overlap once rounded
+                "t": round(d.t, 4),
                 "width_m": d.width_m,
                 **({"height_m": d.height_m} if d.height_m is not None else {}),
+                **({"sill_m": d.sill_m} if d.sill_m is not None else {}),
+                # only a window says its kind -- a door sketch stays as it was
+                **({"kind": d.kind} if d.kind != "door" else {}),
             }
             for d in sketch.doors
         ],
@@ -883,7 +965,7 @@ class _SketchApp:
 
         self.mode_var = tk.StringVar(
             value="draw"
-        )  # draw | move | door | mark | delete (one at a time)
+        )  # draw | move | door | window | mark | delete (one at a time)
         self._build(title, message, comment)
         self._redraw()
 
@@ -948,6 +1030,7 @@ class _SketchApp:
             footer, text="", bg=PANEL, fg=MUTED, anchor="w", font=("TkDefaultFont", 9)
         )
         self.status.pack(fill="x", padx=12, pady=(6, 0))
+        self.status.bind("<Configure>", lambda e: e.widget.config(wraplength=e.width))
         tk.Button(
             footer,
             text="Send",
@@ -977,7 +1060,7 @@ class _SketchApp:
         for title, attr in (
             ("Rooms", "room_frame"),
             ("Walls", "line_frame"),
-            ("Doors", "door_frame"),
+            ("Doors and windows", "door_frame"),
             ("Markers", "marker_frame"),
         ):
             tk.Label(inner, text=title, bg=PANEL, fg=MUTED, anchor="w").pack(
@@ -998,6 +1081,7 @@ class _SketchApp:
             ("Draw", "draw"),
             ("Move", "move"),
             ("Door", "door"),
+            ("Win", "window"),  # the row is narrow: "Window" would be clipped
             ("Mark", "mark"),
             ("Del", "delete"),
         ):
@@ -1040,7 +1124,7 @@ class _SketchApp:
         self.canvas.delete("door_preview")  # clear a stale door hover when leaving door mode
         self.canvas.delete("wall_preview")  # and a pending two-click wall
         self._pending_start = None  # switching modes cancels a half-drawn wall
-        self.status.config(text="")
+        self.status.config(text=_MODE_HINTS.get(self.mode_var.get(), ""))
 
     def _on_canvas_resize(self, event) -> None:
         # The canvas fills its 2/3 column; track its real pixel size. The first real size triggers the
@@ -1151,7 +1235,7 @@ class _SketchApp:
         mode = self.mode_var.get()
         if mode == "delete":
             self._delete_at(event)
-        elif mode == "door":
+        elif mode in ("door", "window"):
             self._place_door(event)
         elif mode == "mark":
             self._begin_marker(event)
@@ -1323,9 +1407,19 @@ class _SketchApp:
     def _line_segments(self):
         return [(line.endpoint(0), line.endpoint(1)) for line in self.model.lines]
 
+    def _placing_width(self) -> float:
+        """The width of the opening the current mode places."""
+        return _WINDOW_WIDTH_M if self.mode_var.get() == "window" else _DOOR_WIDTH_M
+
     def _door_at(self, event):
         x_m, y_m = self._to_m(event.x, event.y)
-        spot = place_door(self._line_segments(), x_m, y_m, self._px_tol_m(_DOOR_HOVER_TOL_PX))
+        spot = place_door(
+            self._line_segments(),
+            x_m,
+            y_m,
+            self._px_tol_m(_DOOR_HOVER_TOL_PX),
+            self._placing_width(),
+        )
         return None if spot is None else (self.model.lines[spot[0]], spot[1])
 
     def _door_center(self, door: Door):
@@ -1335,9 +1429,9 @@ class _SketchApp:
         return door_geom((line.endpoint(0), line.endpoint(1)), door.t, door.width_m)
 
     def _door_ok(self, line: Line, t: float) -> bool:
-        """Whether a door at fraction ``t`` on ``line`` clears every other door already on it."""
-        existing = [d.t for d in self.model.doors if d.line_id == line.id]
-        return door_fits(existing, line.length_m, t, _DOOR_WIDTH_M)
+        """Whether an opening placed at fraction ``t`` on ``line`` clears every opening on it."""
+        existing = [(d.t, d.width_m) for d in self.model.doors if d.line_id == line.id]
+        return door_fits(existing, line.length_m, t, self._placing_width())
 
     def _on_hover(self, event) -> None:
         mode = self.mode_var.get()
@@ -1356,28 +1450,36 @@ class _SketchApp:
                     tags="wall_preview",
                 )
             return
-        if mode != "door":
+        if mode not in ("door", "window"):
             return
         self.canvas.delete("door_preview")
         spot = self._door_at(event)
         if spot is not None:
             line, t = spot
-            cx, cy, ang = door_geom((line.endpoint(0), line.endpoint(1)), t, _DOOR_WIDTH_M)
-            # amber where the opening can go, red where it would overlap an existing door
-            color = "#e8c56a" if self._door_ok(line, t) else "#e07070"
-            self._draw_door(cx, cy, ang, _DOOR_WIDTH_M, color=color, tag="door_preview")
+            width = self._placing_width()
+            cx, cy, ang = door_geom((line.endpoint(0), line.endpoint(1)), t, width)
+            # its own colour where the opening can go, red where it would overlap another
+            if not self._door_ok(line, t):
+                color = "#e07070"
+            else:
+                color = _WINDOW_PREVIEW if mode == "window" else "#e8c56a"
+            draw = self._draw_window if mode == "window" else self._draw_door
+            draw(cx, cy, ang, width, color=color, tag="door_preview")
 
     def _place_door(self, event) -> None:
         spot = self._door_at(event)
         if spot is None:
-            self.status.config(text="No wall line there (or the line is too short for a door).")
+            self.status.config(text="No wall line there (or the line is too short for it).")
             return
         line, t = spot
         if not self._door_ok(line, t):
-            self.status.config(text="Doors cannot overlap on a wall.")
+            self.status.config(text="Openings cannot overlap on a wall.")
             return
         self._push_undo()
-        self.model.add_door(line.id, t)
+        if self.mode_var.get() == "window":
+            self.model.add_window(line.id, t)
+        else:
+            self.model.add_door(line.id, t)
         self.status.config(text="")
         self._rebuild_rows()
         self._redraw()
@@ -1389,22 +1491,44 @@ class _SketchApp:
         x1, y1 = self._to_px(cx + hx, cy + hy)
         self.canvas.create_line(x0, y0, x1, y1, fill=color, width=7, tags=tag)
 
+    def _draw_window(self, cx, cy, angle_deg, width_m, color, tag="") -> None:
+        """A window as a plan draws glazing: two thin parallel lines across the opening."""
+        rad = math.radians(angle_deg)
+        hx, hy = math.cos(rad) * width_m / 2, math.sin(rad) * width_m / 2
+        for off in (-3, 3):  # pixels either side of the wall line
+            ox, oy = -math.sin(rad) * off, -math.cos(rad) * off
+            x0, y0 = self._to_px(cx - hx, cy - hy)
+            x1, y1 = self._to_px(cx + hx, cy + hy)
+            self.canvas.create_line(
+                x0 + ox, y0 + oy, x1 + ox, y1 + oy, fill=color, width=2, tags=tag
+            )
+
     def _draw_doors(self) -> None:
         for d in self.model.doors:
             center = self._door_center(d)
             if center is None:
                 continue
             cx, cy, ang = center
-            self._draw_door(cx, cy, ang, d.width_m, color="#b07830")
+            if d.kind == "window":
+                self._clear_gap(cx, cy, ang, d.width_m)
+                self._draw_window(cx, cy, ang, d.width_m, color=_WINDOW_COLOR)
+                text, color = f"W{d.id}", _WINDOW_COLOR
+            else:
+                self._draw_door(cx, cy, ang, d.width_m, color="#b07830")
+                text, color = f"D{d.id}", "#b07830"
             x, y = self._to_px(cx, cy)
             self.canvas.create_text(
                 x + 6,
                 y - 8,
-                text=f"D{d.id}",
-                fill="#b07830",
+                text=text,
+                fill=color,
                 anchor="sw",
                 font=("TkDefaultFont", 9, "bold"),
             )
+
+    def _clear_gap(self, cx, cy, angle_deg, width_m) -> None:
+        """Paint the wall line under a window over with the canvas background, so it reads as a gap."""
+        self._draw_door(cx, cy, angle_deg, width_m, color="#141414")
 
     def _delete_door(self, door_id: int) -> None:
         self._push_undo()
@@ -1557,9 +1681,7 @@ class _SketchApp:
     def _rebuild_rows(self) -> None:
         self._rebuild_room_rows()
         self._rebuild_line_rows()
-        build_point_rows(
-            self.tk, self.door_frame, self.model.doors, self._delete_door, with_comment=False
-        )
+        self._rebuild_opening_rows()
         # markers carry an editable comment (the prop name); keep the entries for focus-on-place.
         self._marker_entries = build_point_rows(
             self.tk, self.marker_frame, self.model.markers, self._delete_marker
@@ -1569,6 +1691,80 @@ class _SketchApp:
         sync = getattr(self, "_sync_panel", None)
         if sync is not None:
             self.marker_frame.after_idle(sync)
+
+    def _rebuild_opening_rows(self) -> None:
+        """One row per opening; a window's row also edits its width, sill and head (metres)."""
+        tk = self.tk
+        build_point_rows(
+            tk, self.door_frame, self.model.doors, self._delete_door, with_comment=False
+        )
+        self._window_fields = []  # (window, its entries), read again on Send
+        rows = self.door_frame.winfo_children()
+        for door, row in zip(self.model.doors, rows, strict=True):
+            if door.kind != "window":
+                continue
+            dims = tk.Frame(row, bg=PANEL)
+            dims.pack(fill="x", pady=(2, 0))
+            fields = {}
+            for key, text, value in (
+                ("width", "width", door.width_m),
+                ("sill", "sill", door.sill_m or 0.0),
+                ("head", "head", door.height_m),
+            ):
+                tk.Label(dims, text=text, bg=PANEL, fg=MUTED, font=("TkDefaultFont", 8)).pack(
+                    side="left", padx=(0, 2)
+                )
+                entry = tk.Entry(
+                    dims,
+                    width=5,
+                    bg=ENTRY_BG,
+                    fg=FG,
+                    insertbackground=FG,
+                    relief="flat",
+                    highlightthickness=1,
+                    highlightbackground=BORDER,
+                    font=("TkDefaultFont", 8),
+                )
+                entry.insert(0, "" if value is None else f"{value:g}")
+                entry.pack(side="left", padx=(0, 6))
+                fields[key] = entry
+            for entry in fields.values():
+                for seq in ("<Return>", "<FocusOut>"):
+                    entry.bind(seq, lambda e, d=door, f=fields: self._apply_window_dims(d, f))
+            self._window_fields.append((door, fields))
+
+    def _apply_window_dims(self, door: Door, fields: dict) -> bool:
+        """Take a window row's typed width/sill/head, or say why not and show the kept values.
+
+        Returns whether the row holds what the window now has."""
+        line = self.model.line_by_id(door.line_id)
+        # A row outlives its opening for a moment when the list is rebuilt (undo, delete), and its
+        # entries report losing focus as they go.
+        if line is None or not any(d is door for d in self.model.doors):
+            return True
+        try:
+            values = {k: e.get().strip() for k, e in fields.items()}
+        except self.tk.TclError:
+            return True
+        others = [d for d in self.model.doors if d.line_id == door.line_id]
+        error = window_dims_error(
+            door, others, line.length_m, values["width"], values["sill"], values["head"]
+        )
+        current = {"width": door.width_m, "sill": door.sill_m or 0.0, "head": door.height_m}
+        if error is not None:
+            self.status.config(text=f"W{door.id}: {error}")
+            for key, entry in fields.items():
+                entry.delete(0, "end")
+                entry.insert(0, "" if current[key] is None else f"{current[key]:g}")
+            return False
+        new = {k: (None if v == "" else float(v)) for k, v in values.items()}
+        if new == current:
+            return True
+        self._push_undo()
+        door.width_m, door.sill_m, door.height_m = new["width"], new["sill"], new["head"]
+        self.status.config(text="")
+        self._redraw()
+        return True
 
     def _rebuild_room_rows(self) -> None:
         # A colour chip with the id + a plain (background-less) name entry on the first line, then a
@@ -1676,6 +1872,10 @@ class _SketchApp:
 
     # -- submit / close --
     def _submit(self) -> None:
+        # A value typed into a window row and not yet confirmed (Send takes no focus) is taken
+        # now; one the generator would refuse keeps the window open with the reason shown.
+        if not all(self._apply_window_dims(d, f) for d, f in list(self._window_fields)):
+            return
         self.model.description = self.description.get("1.0", "end-1c").strip()
         write_result(self.json_out, self.comment.get("1.0", "end-1c"), self.model)
         self.exit_code = 0

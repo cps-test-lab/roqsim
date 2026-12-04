@@ -275,15 +275,23 @@ def test_without_a_doors_map_an_odd_height_stays_unknown():
     assert f2p.opening_kind(_opening(1), {}, 2.0) == "door"
 
 
+def test_a_window_opening_is_drawn_as_a_window_and_a_raised_door_opening_as_unknown():
+    window = fg.Opening(door_id=1, t_m=2.0, width_m=1.2, height_m=2.1, sill_m=0.9, kind="window")
+    assert f2p.opening_kind(window, {}, 2.0) == "window"
+    hatch = fg.Opening(door_id=2, t_m=2.0, width_m=0.6, height_m=2.0, sill_m=0.8)
+    assert f2p.opening_kind(hatch, {"2": {"skip": True}}, 2.0) == "window"
+    assert f2p.opening_kind(hatch, {}, 2.0) == "opening"  # no leaf hangs above the floor
+
+
 def test_a_full_height_opening_never_becomes_a_swinging_door():
-    """``door_placements`` leaves a full-height opening a bare gate, so no leaf may be drawn in one."""
+    """``opening_placements`` leaves a full-height opening a bare gate, so no leaf may be drawn in one."""
     tall = _opening(1, height_m=3.5)
     assert f2p.opening_kind(tall, {"1": {"controllable": True}}, 2.0, ceiling_h=3.5) == "opening"
     assert f2p.opening_kind(tall, {"1": {"controllable": True}}, 3.5, ceiling_h=4.0) == "door"
 
 
 # --- door leaves ----------------------------------------------------------------------------------
-# The plan must swing a leaf the way the world hangs it: floorplan_to_world.door_placements' defaults
+# The plan must swing a leaf the way the world hangs it: floorplan_to_world.opening_placements' defaults
 # (hinge_side left, swing 1) feeding the roqsim_assets `door` plugin.
 
 

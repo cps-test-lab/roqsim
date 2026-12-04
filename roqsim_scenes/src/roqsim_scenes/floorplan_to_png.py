@@ -33,10 +33,10 @@ canvas beside the drawing.
 ``--font-scale`` (or ``--font-size``) is for a slide or a poster: it scales the labels *and* the
 point-width strokes, since the walls grow with the plan and hairlines do not.
 
-What the plan cannot invent: a floorplan opening does not say whether it is a door, a bare doorway or a
-window -- that lives in the generator's ``--doors-map``. When that map is found (or given) the openings
-are drawn as what they will become; without it, an opening with its own ``height_m`` is drawn as a
-neutral "opening" rather than being guessed into a window. A door is drawn the way a technical drawing
+An opening says itself when it is a window (``kind: window``) and is drawn as glazing. Whether a door
+opening is a door or a bare doorway lives in the generator's ``--doors-map``: when that map is found
+(or given) the openings are drawn as what they will become; without it, a door opening with its own
+``height_m`` or above the floor is drawn as a neutral "opening" rather than being guessed into a door. A door is drawn the way a technical drawing
 draws it -- leaf plus quarter-circle swing arc -- hinged and swinging the way the world hangs it, never a
 guessed side.
 
@@ -367,18 +367,21 @@ def load_source(source: str, doors_map: str | None = None, use_doors_map: bool =
 def opening_kind(op: Opening, doors_map: dict, opening_h: float, ceiling_h: float = 2.5) -> str:
     """What an opening will be filled with: ``door`` | ``doorway`` | ``window`` | ``opening``.
 
-    The floorplan itself only cuts holes; what fills one is the generator's ``--doors-map``
-    (``skip: true`` -> a window plugin or a bare gap fills it, ``leaf: false`` -> a cased doorway).
-    Without that map, an opening that sets its own ``height_m`` is drawn as an unknown ``opening``:
-    calling it a window would be a guess, and a wrong door in a plan misreads as a wrong world.
+    A ``kind: window`` opening is a window. For a door opening the generator's ``--doors-map`` says
+    what fills it (``skip: true`` -> a window plugin or a bare gap fills it, ``leaf: false`` -> a
+    cased doorway). Without that map, a door opening that sets its own ``height_m``, or starts above
+    the floor, is drawn as an unknown ``opening``: calling it a window would be a guess, and a wrong
+    door in a plan misreads as a wrong world.
 
-    A **full-height** opening never gets a leaf, whatever the map says -- ``door_placements`` reports it
+    A **full-height** opening never gets a leaf, whatever the map says -- ``opening_placements`` reports it
     and leaves a bare gate -- so the plan must not swing a door through one either.
     """
+    if op.kind == "window":
+        return "window"
     entry = doors_map.get(str(op.door_id)) if op.door_id is not None else None
     if isinstance(entry, dict) and entry.get("skip"):
         return "window"
-    if op.height_m >= ceiling_h:
+    if op.height_m >= ceiling_h or op.sill_m > 0.0:
         return "opening"
     if isinstance(entry, dict):
         return "doorway" if entry.get("leaf") is False else "door"
@@ -599,7 +602,7 @@ _ARC_SEGMENTS = 24
 def _leaf_geometry(wall: WallPlan, op: Opening, entry: dict, swing_deg: float):
     """``(hinge, leaf_tip, arc_points)`` for a door leaf swung ``swing_deg`` open, in world metres.
 
-    Mirrors how the world actually hangs the leaf -- ``floorplan_to_world.door_placements`` places the
+    Mirrors how the world actually hangs the leaf -- ``floorplan_to_world.opening_placements`` places the
     ``door`` plugin at the opening centre with the wall direction as the leaf's local +x, and that pair's
     defaults are ``hinge_side: left`` (hinge at the opening's first end, leaf reaching along the wall) and
     ``swing: 1``. The leaf sweeps toward ``leaf_dir * swing`` along the wall normal, so the arc shows the

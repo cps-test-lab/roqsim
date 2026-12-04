@@ -256,12 +256,13 @@ Besides assets, the package ships a few reusable scene plugins (registered in th
   room loops it belongs to are unchanged) and still registering as a `door` entity; `controllable: true`
   on it is refused, as there is no leaf to command. The floorplan generator
   auto-places one per door opening (`floorplan_to_world.py --doors-map`, which carries these colours,
-  forwards `leaf`, and takes `skip: true` for an opening something else fills — a **window**).
+  forwards `leaf`, and takes `skip: true` for an opening something else fills).
 - **`window`** — a **parametric** fixed window (glazed pane in a slim frame, boxes not meshes) for an
-  opening that is glazed rather than hung: `width` / `height` / `depth` / `frame` / colours are config,
-  placed by opening centre + wall yaw like `door`. Its defaults line a window up with this library's
-  door unit (`height: 2.06` is `door_frame`'s outer casing height); openings are cut floor-up, so it is
-  a floor-to-head unit with no sill.
+  opening that is glazed rather than hung: `width` / `height` / `sill` / `depth` / `frame` / colours are
+  config, placed by opening centre + wall yaw like `door`; `sill` lifts it off the floor and `height`
+  is measured from there. Its defaults line a window up with this library's door unit (`sill: 0`,
+  `height: 2.06` is `door_frame`'s outer casing height). The floorplan generator places one in every
+  `kind: window` opening, sized from the opening's width, sill and head and the wall's thickness.
 - **`workbench`** — a **parametric** ESD assembly workbench (a MiniTec "Tisch Elektrisch 300": 2.00 ×
   0.70 m melamine worktop, drawer cabinet, perforated tool panel, monitor arm, overhead light frame).
   Parametric above all for its **electric lift column**: `height` is the worktop height, restricted to
