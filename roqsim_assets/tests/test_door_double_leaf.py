@@ -170,3 +170,24 @@ def test_a_leaf_model_of_any_body_names_opens_as_a_double_door(tmp_path):
 def test_a_leaf_model_that_cannot_be_mirrored_is_refused(tmp_path, root, orient, match):
     with pytest.raises(Exception, match=match):
         _built(tmp_path, {"model": _panel(tmp_path, root, orient)})
+
+
+_LIT_PANEL = """<mujoco><worldbody>
+  <body name="panel"><inertial pos="0.45 0 1.0" mass="20" diaginertia="2 2 0.5"/>
+    <geom type="box" size="0.45 0.02 1.0" pos="0.45 0 1.0" mass="0"/>
+    <light pos="0.8 0.1 1.9" dir="1 0 -1"/>
+  </body>
+</worldbody></mujoco>"""
+
+
+def test_a_leaf_models_light_and_inertia_are_mirrored_with_it(tmp_path):
+    (tmp_path / "lit.xml").write_text(_LIT_PANEL)
+    engine = _built(tmp_path, {"model": str(tmp_path / "lit.xml")})
+    m, d = engine.ctx.model, engine.ctx.data
+    one, two = (_id(engine, mujoco.mjtObj.mjOBJ_BODY, n) for n in ("leaf_panel", "leaf_2_panel"))
+    assert d.xipos[two][0] == pytest.approx(-d.xipos[one][0], abs=1e-6)
+    leaf_lights = [i for i in range(m.nlight) if m.light_bodyid[i] in (one, two)]
+    lights = sorted(leaf_lights, key=lambda i: d.light_xpos[i][0])
+    assert len(lights) == 2
+    assert d.light_xpos[lights[0]][0] == pytest.approx(-d.light_xpos[lights[1]][0], abs=1e-6)
+    assert d.light_xdir[lights[0]][0] == pytest.approx(-d.light_xdir[lights[1]][0], abs=1e-6)

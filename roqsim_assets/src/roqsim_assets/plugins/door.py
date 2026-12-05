@@ -160,21 +160,32 @@ _FRAME_BODY = "frame_frame"
 
 def _mirror_x(spec: mujoco.MjSpec) -> None:
     """Mirror the placement of everything in *spec* across its ``x = 0`` plane: the position and
-    orientation of each body, frame, geom, site, camera and light, a geom's ``fromto`` and each
-    joint's position and axis. A mesh's own vertices are mirrored by its scale; a primitive (a box
-    rail, a cylinder) is symmetric in itself, so its placement is all there is. An orientation
-    stated otherwise than as a quaternion is refused: the compiler reads it in place of ``quat``."""
-    quat = mujoco.mjtOrientation.mjORIENTATION_QUAT
-    for el in [*spec.bodies, *spec.frames, *spec.geoms, *spec.sites, *spec.cameras, *spec.lights]:
-        alt = getattr(el, "alt", None)
-        if alt is not None and alt.type != quat:
-            raise ValueError(
-                f"{el.name or 'an unnamed element'} is oriented by {alt.type.name}; a leaf model "
-                f"mirrored for a double door states its orientations as quat"
-            )
-        el.pos = [-el.pos[0], el.pos[1], el.pos[2]]
+    orientation of each body (its inertial frame too), frame, geom, site and camera, a light's
+    position and direction, a geom's ``fromto`` and each joint's position and axis. A mesh's own
+    vertices are mirrored by its scale; a primitive (a box rail, a cylinder) is symmetric in
+    itself, so its placement is all there is. An orientation stated otherwise than as a quaternion
+    is refused: the compiler reads it in place of ``quat``."""
+
+    def mirrored(q):
         # a rotation seen in a mirror: its axis mirrored and negated, its angle kept
-        el.quat = [el.quat[0], el.quat[1], -el.quat[2], -el.quat[3]]
+        return [q[0], q[1], -q[2], -q[3]]
+
+    quat = mujoco.mjtOrientation.mjORIENTATION_QUAT
+    for el in [*spec.bodies, *spec.frames, *spec.geoms, *spec.sites, *spec.cameras]:
+        for alt in (getattr(el, "alt", None), getattr(el, "ialt", None)):
+            if alt is not None and alt.type != quat:
+                raise ValueError(
+                    f"{el.name or 'an unnamed element'} is oriented by {alt.type.name}; a leaf "
+                    f"model mirrored for a double door states its orientations as quat"
+                )
+        el.pos = [-el.pos[0], el.pos[1], el.pos[2]]
+        el.quat = mirrored(el.quat)
+    for body in spec.bodies:
+        body.ipos = [-body.ipos[0], body.ipos[1], body.ipos[2]]
+        body.iquat = mirrored(body.iquat)
+    for light in spec.lights:
+        light.pos = [-light.pos[0], light.pos[1], light.pos[2]]
+        light.dir = [-light.dir[0], light.dir[1], light.dir[2]]
     for geom in spec.geoms:
         f = list(geom.fromto)
         if not any(math.isnan(v) for v in f):

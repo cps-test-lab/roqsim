@@ -1189,7 +1189,7 @@ def convert(
             report["residuals"].append(
                 {
                     "what": f"door {did}: {o.leaves} leaves in one opening",
-                    "why": "the door plugin hangs one or two leaves; it hangs two as wide",
+                    "why": "the door plugin hangs one or two leaves; it hangs two across the opening",
                 }
             )
             doors_map[str(did)]["leaves"] = 2

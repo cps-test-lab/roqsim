@@ -335,7 +335,7 @@ def opening_placements(
     hinged on the ``left`` -- automatic doors are opt-in), hung ``0.01`` m proud of its wall's face
     (``mount_offset``) so the leaf swings clear of the reveal of a wall of any thickness. A **full-height** door opening
     (``height >= ceiling``) is a true doorway/gate, not a swing door: it gets no leaf (a candidate for
-    a future sliding/double door), reported on stderr so the drop is never silent. Two doors-map keys
+    a future sliding door), reported on stderr so the drop is never silent. Two doors-map keys
     say a door opening is not a swinging door; both leave the cut as it is, only what fills it changes:
 
     * ``{"leaf": false}`` -- a **cased opening** (a *Türblatt*-less door). Forwarded to the plugin, which
