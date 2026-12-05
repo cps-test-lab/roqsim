@@ -164,3 +164,46 @@ def test_the_floor_ends_a_cell_past_the_outer_faces(tmp_path):
     floor = tmp_path / "scene" / "meshes" / "Floor.obj"
     assert _covers(floor, -0.12, 3) and _covers(floor, 6.12, 3)
     assert not _covers(floor, -0.18, 3) and not _covers(floor, 6.18, 3)
+
+
+def test_an_open_hall_beside_a_closed_room_is_refused_naming_its_walls_and_gap(tmp_path):
+    room = [
+        _line(1, (0, 0), (4, 0), thickness_m=0.2),
+        _line(2, (4, 0), (4, 4), thickness_m=0.2),
+        _line(3, (4, 4), (0, 4), thickness_m=0.2),
+        _line(4, (0, 4), (0, 0), thickness_m=0.2),
+    ]
+    hall = [
+        _line(5, (4, 0), (10, 0), thickness_m=0.2),  # open to the east: no wall at x = 10
+        _line(6, (4, 4), (10, 4), thickness_m=0.2),
+    ]
+    with pytest.raises(
+        ValueError,
+        match=r"lines 5, 6 stand outside every room.*line 5's end \(10.00, 0.00\).*line 6's end "
+        r"\(10.00, 4.00\)",
+    ):
+        _generate(tmp_path, {"lines": room + hall})
+    # stated as the rectangle, it builds
+    _generate(tmp_path / "r", {"lines": room + hall}, floor="rect")
+
+
+def test_the_gap_refused_is_up_to_about_a_metre(tmp_path):
+    def west_wall_from(y):
+        return [*L_ROOM[:5], _line(6, (0, 10), (0, y), thickness_m=0.3)]
+
+    # the south wall's inner face is at y = 0.15: gaps of 0.95 m and of 1.25 m
+    with pytest.raises(ValueError, match="outline is open"):
+        _generate(tmp_path / "a", {"lines": west_wall_from(1.1)})
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        fw.generate(
+            {"lines": west_wall_from(1.4)},
+            tmp_path / "b" / "s",
+            "s",
+            tmp_path / "b" / "w.yaml",
+            {},
+            2.5,
+            0.1,
+            2.0,
+        )
+    assert "enclose no room" in out.getvalue()
