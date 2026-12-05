@@ -161,7 +161,8 @@ _FRAME_BODY = "frame_frame"
 def _mirror_x(spec: mujoco.MjSpec) -> None:
     """Mirror the placement of everything in *spec* across its ``x = 0`` plane: the position and
     orientation of each body (its inertial frame too), frame, geom, site and camera, a light's
-    position and direction, a geom's ``fromto`` and each joint's position and axis. A mesh's own
+    position and direction, a geom's or site's ``fromto``, a body's ``fullinertia`` and each joint's
+    position and axis. A mesh's own
     vertices are mirrored by its scale; a primitive (a box rail, a cylinder) is symmetric in
     itself, so its placement is all there is. An orientation stated otherwise than as a quaternion
     is refused: the compiler reads it in place of ``quat``."""
@@ -183,13 +184,17 @@ def _mirror_x(spec: mujoco.MjSpec) -> None:
     for body in spec.bodies:
         body.ipos = [-body.ipos[0], body.ipos[1], body.ipos[2]]
         body.iquat = mirrored(body.iquat)
+        i = list(body.fullinertia)
+        if not any(math.isnan(v) for v in i):
+            # (Ixx, Iyy, Izz, Ixy, Ixz, Iyz): the products with x change sign
+            body.fullinertia = [i[0], i[1], i[2], -i[3], -i[4], i[5]]
     for light in spec.lights:
         light.pos = [-light.pos[0], light.pos[1], light.pos[2]]
         light.dir = [-light.dir[0], light.dir[1], light.dir[2]]
-    for geom in spec.geoms:
-        f = list(geom.fromto)
+    for el in [*spec.geoms, *spec.sites]:
+        f = list(el.fromto)
         if not any(math.isnan(v) for v in f):
-            geom.fromto = [-f[0], f[1], f[2], -f[3], f[4], f[5]]
+            el.fromto = [-f[0], f[1], f[2], -f[3], f[4], f[5]]
     for joint in spec.joints:
         joint.pos = [-joint.pos[0], joint.pos[1], joint.pos[2]]
         a = list(joint.axis)

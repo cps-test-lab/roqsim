@@ -191,3 +191,27 @@ def test_a_leaf_models_light_and_inertia_are_mirrored_with_it(tmp_path):
     assert len(lights) == 2
     assert d.light_xpos[lights[0]][0] == pytest.approx(-d.light_xpos[lights[1]][0], abs=1e-6)
     assert d.light_xdir[lights[0]][0] == pytest.approx(-d.light_xdir[lights[1]][0], abs=1e-6)
+
+
+_TILTED_PANEL = """<mujoco><worldbody>
+  <body name="panel"><inertial pos="0.45 0 1.0" mass="20" fullinertia="2 2.5 1 0.3 0.2 0.1"/>
+    <geom type="box" size="0.45 0.02 1.0" pos="0.45 0 1.0" mass="0"/>
+    <site name="mark" type="capsule" size="0.01" fromto="0.1 0 0.5 0.8 0 1.5"/>
+  </body>
+</worldbody></mujoco>"""
+
+
+def test_a_leaf_models_site_fromto_and_full_inertia_are_mirrored_with_it(tmp_path):
+    (tmp_path / "tilted.xml").write_text(_TILTED_PANEL)
+    engine = _built(tmp_path, {"model": str(tmp_path / "tilted.xml")})
+    m, d = engine.ctx.model, engine.ctx.data
+    one, two = (_id(engine, mujoco.mjtObj.mjOBJ_SITE, n) for n in ("leaf_mark", "leaf_2_mark"))
+    assert d.site_xpos[two][0] == pytest.approx(-d.site_xpos[one][0], abs=1e-6)
+    b1, b2 = (_id(engine, mujoco.mjtObj.mjOBJ_BODY, n) for n in ("leaf_panel", "leaf_2_panel"))
+    mirror = np.diag([-1.0, 1.0, 1.0])
+
+    def world_inertia(b):
+        r = d.ximat[b].reshape(3, 3)
+        return r @ np.diag(m.body_inertia[b]) @ r.T
+
+    np.testing.assert_allclose(world_inertia(b2), mirror @ world_inertia(b1) @ mirror, atol=1e-6)
