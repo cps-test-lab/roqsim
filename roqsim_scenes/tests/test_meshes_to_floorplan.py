@@ -191,6 +191,22 @@ def test_two_leaves_in_one_hole_are_one_opening(tmp_path):
     assert not any("leaves" in r["what"] for r in result.report["residuals"])
 
 
+def test_an_unequal_pair_of_leaves_is_hung_as_halves_and_reported(tmp_path):
+    plan = {"lines": ROOM, "doors": [_hole(3, 0.5, 1.8, 2.1, kind="door")]}
+    leaves = [
+        _box("Leaf_1", (0.6, 0.04, 2.0), (3.4, 5, 1.0)),
+        _box("Leaf_2", (1.2, 0.04, 2.0), (4.3, 5, 1.0)),
+    ]
+    result = _convert(_scene(tmp_path, plan, leaves))
+    assert result.doors_map == {"1": {"leaves": 2}}
+    (residual,) = [r for r in result.report["residuals"] if "leaves of" in r["what"]]
+    # in the order they stand along the wall's line
+    assert residual["what"] in (
+        "door 1: leaves of 0.60 and 1.20 m",
+        "door 1: leaves of 1.20 and 0.60 m",
+    )
+
+
 def test_glass_at_door_height_with_no_leaf_is_ambiguous_until_the_caller_says(tmp_path):
     plan = {"lines": ROOM, "doors": [_hole(4, 0.5, 1.0, 2.1)]}
     pane = _box("Glass", (0.01, 0.9, 1.95), (0, 2.5, 1.06))  # 0.085..2.035
