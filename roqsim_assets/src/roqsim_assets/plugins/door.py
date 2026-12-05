@@ -110,8 +110,9 @@ Double doors. ``leaves: 2`` hangs two leaves of half the width in one casing: th
 drives the first and a joint equality turns the second with it, so the door stays one machine with
 one openness, one ``open`` and ``close`` and one ROS surface; a leaf held back holds both. The two
 leaves meet edge to edge, as a rebated pair does, and do not collide with each other (a contact
-exclude between them). With a leaf ``model`` the second leaf is the first mirrored, so both stand in
-the wall's plane.
+exclude between each body of one and each of the other). With a leaf ``model`` the second leaf is
+the first mirrored, so both stand in the wall's plane; such a model names every body and states its
+orientations as ``quat``, or the door is refused.
 
 Leafless openings. ``leaf: false`` welds the casing but hangs **no leaf** -- a cased opening (German
 *Türblatt*-less door): no hinge joint, no actuator, no ROS surface, nothing to command. Use it where a
@@ -158,13 +159,33 @@ _FRAME_BODY = "frame_frame"
 
 
 def _mirror_x(spec: mujoco.MjSpec) -> None:
-    """Mirror the placement of everything in *spec* across its ``x = 0`` plane: each body's, geom's
-    and site's position and orientation. A mesh's own vertices are mirrored by its scale; a
-    primitive (a box rail, a cylinder) is symmetric in itself, so its placement is all there is."""
-    for el in [*spec.bodies, *spec.geoms, *spec.sites]:
+    """Mirror the placement of everything in *spec* across its ``x = 0`` plane: the position and
+    orientation of each body, frame, geom, site, camera and light, a geom's ``fromto`` and each
+    joint's position and axis. A mesh's own vertices are mirrored by its scale; a primitive (a box
+    rail, a cylinder) is symmetric in itself, so its placement is all there is. An orientation
+    stated otherwise than as a quaternion is refused: the compiler reads it in place of ``quat``."""
+    quat = mujoco.mjtOrientation.mjORIENTATION_QUAT
+    for el in [*spec.bodies, *spec.frames, *spec.geoms, *spec.sites, *spec.cameras, *spec.lights]:
+        alt = getattr(el, "alt", None)
+        if alt is not None and alt.type != quat:
+            raise ValueError(
+                f"{el.name or 'an unnamed element'} is oriented by {alt.type.name}; a leaf model "
+                f"mirrored for a double door states its orientations as quat"
+            )
         el.pos = [-el.pos[0], el.pos[1], el.pos[2]]
         # a rotation seen in a mirror: its axis mirrored and negated, its angle kept
         el.quat = [el.quat[0], el.quat[1], -el.quat[2], -el.quat[3]]
+    for geom in spec.geoms:
+        f = list(geom.fromto)
+        if not any(math.isnan(v) for v in f):
+            geom.fromto = [-f[0], f[1], f[2], -f[3], f[4], f[5]]
+    for joint in spec.joints:
+        joint.pos = [-joint.pos[0], joint.pos[1], joint.pos[2]]
+        a = list(joint.axis)
+        # a slide moves along a direction, which mirrors; a hinge turns about an axis, which mirrors
+        # and turns over
+        slide = joint.type == mujoco.mjtJoint.mjJNT_SLIDE
+        joint.axis = [-a[0], a[1], a[2]] if slide else [a[0], -a[1], -a[2]]
 
 
 class DoorPlugin(MachinePlugin):
@@ -392,7 +413,7 @@ class DoorPlugin(MachinePlugin):
         joint.range = sorted([0.0, self._span])
         joint.limited = True
 
-        self._add_leaf(child, body, leaf_dir, leaf_w, "leaf")
+        first_bodies = self._add_leaf(child, body, leaf_dir, leaf_w, "leaf")
         if self.leaves == 2:
             # The second leaf hangs on the other jamb, on the same face, and turns the other way so
             # both open to the same side; the equality ties its hinge to the first one's.
@@ -405,7 +426,7 @@ class DoorPlugin(MachinePlugin):
             hinge2.axis = [0.0, 0.0, 1.0]
             hinge2.range = sorted([0.0, -self._span])
             hinge2.limited = True
-            self._add_leaf(child, second, -leaf_dir, leaf_w, "leaf_2")
+            second_bodies = self._add_leaf(child, second, -leaf_dir, leaf_w, "leaf_2")
             eq = child.add_equality()
             eq.type = mujoco.mjtEq.mjEQ_JOINT
             eq.name1 = self._SECOND_JOINT
@@ -413,10 +434,10 @@ class DoorPlugin(MachinePlugin):
             eq.data[0:5] = [0.0, -1.0, 0.0, 0.0, 0.0]
             # The two leaves meet edge to edge, as a rebated pair does; their square edges would
             # touch and hold each other shut. They keep their contacts with everything else.
-            ex = child.add_exclude()
-            ex.bodyname1, ex.bodyname2 = (
-                ("leaf_leaf", "leaf_2_leaf") if self.model else (self._ROOT_BODY, self._SECOND_BODY)
-            )
+            for b1 in first_bodies:
+                for b2 in second_bodies:
+                    ex = child.add_exclude()
+                    ex.bodyname1, ex.bodyname2 = b1, b2
         self._add_frame(child)
 
         act = child.add_actuator()
@@ -437,7 +458,7 @@ class DoorPlugin(MachinePlugin):
 
     def _add_leaf(
         self, child: mujoco.MjSpec, body, leaf_dir: float, width: float, name: str
-    ) -> None:
+    ) -> list[str]:
         """Hang the leaf on the hinge body: a textured mesh model if ``model`` is set, else a box.
 
         Convention: a door mesh model's origin is its hinge edge at floor level, leaf along +X, up
@@ -446,6 +467,7 @@ class DoorPlugin(MachinePlugin):
         convention procedurally, so both kinds hang identically. Both are lifted by ``floor_gap`` and
         fitted inside ``height`` with the same clearance top and bottom, so the leaf never scrapes.
         ``width`` is this leaf's (half the opening's on a double door), ``name`` its geom/prefix.
+        Returns the names of the bodies the leaf's geoms hang on, the hinge body's first.
         """
         leaf_h = max(self.height - 2 * self.floor_gap, 0.01)  # clearance top and bottom
         if self.model:
@@ -470,14 +492,25 @@ class DoorPlugin(MachinePlugin):
                 sx = s[0] * width / _MESH_W
                 mesh.scale = [-sx if mirrored else sx, s[1], s[2] * leaf_h / _MESH_H]
             if mirrored:
-                _mirror_x(leaf)
+                try:
+                    _mirror_x(leaf)
+                except ValueError as exc:
+                    raise PluginError(f"door {self.door_name!r}: {exc}") from exc
+            bodies = [b.name for b in leaf.bodies if b.name != "world"]
+            if self.leaves == 2 and not all(bodies):
+                # the two leaves are kept from holding each other shut by an exclude per body pair,
+                # and an exclude names its bodies
+                raise PluginError(
+                    f"door {self.door_name!r}: leaf model {self.model!r} has an unnamed body; a "
+                    f"double door's leaves name every body"
+                )
             frame = body.add_frame()
             frame.pos = [0.0, 0.0, self.floor_gap]
             # +X points from the hinge toward the far edge; flip for a right-hand hinge.
             turned = leaf_dir < 0 and not mirrored
             frame.quat = [0.0, 0.0, 0.0, 1.0] if turned else [1.0, 0.0, 0.0, 0.0]
             child.attach(leaf, prefix=f"{name}_", frame=frame)
-            return
+            return [body.name, *(f"{name}_{b}" for b in bodies)]
 
         if not any(m.name == "door_leaf" for m in child.materials):
             mat = child.add_material()
@@ -489,6 +522,7 @@ class DoorPlugin(MachinePlugin):
         g.size = [width / 2, self.thickness / 2, leaf_h / 2]
         g.pos = [leaf_dir * width / 2, 0.0, self.floor_gap + leaf_h / 2]
         g.material = "door_leaf"
+        return [body.name]
 
     def _add_frame(self, child: mujoco.MjSpec) -> None:
         """Weld a static frame (jamb + lintel casing) around the opening; the leaf hinges inside it.

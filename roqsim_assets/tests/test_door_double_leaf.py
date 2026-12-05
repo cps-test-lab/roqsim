@@ -80,7 +80,7 @@ def test_a_double_door_that_cannot_be_is_refused(tmp_path, extra, match):
 def test_a_mesh_leaf_model_hangs_on_both_jambs(tmp_path):
     engine = _built(tmp_path, {"model": "door_glass"})
     names = [engine.ctx.model.body(b).name for b in range(engine.ctx.model.nbody)]
-    assert any(n.startswith("leaf_2_") or "leaf_2" in n for n in names)
+    assert "leaf_leaf" in names and "leaf_2_leaf" in names  # the model's own body, on each hinge
 
 
 def _leaf_y_extent(engine, body_prefix):
@@ -139,3 +139,34 @@ def test_the_second_leaf_of_a_model_is_the_first_mirrored_whole(tmp_path, model,
 
     first, second = placed("leaf_leaf"), placed("leaf_2_")
     assert first and first == second
+
+
+_PANEL = """<mujoco><worldbody>
+  <body name="{root}"><geom type="box" size="0.45 0.02 1.0" pos="0.45 0 1.0"/>
+    <body name="trim" pos="0.02 0 1.0"><geom type="box" size="0.02 0.03 0.9" {orient}/></body>
+  </body>
+</worldbody></mujoco>"""
+
+
+def _panel(tmp_path, root="panel", orient=""):
+    (tmp_path / "panel.xml").write_text(_PANEL.format(root=root, orient=orient))
+    return str(tmp_path / "panel.xml")
+
+
+def test_a_leaf_model_of_any_body_names_opens_as_a_double_door(tmp_path):
+    # the leaves' bodies are kept from holding each other shut whatever the model names them
+    engine = _built(tmp_path, {"model": _panel(tmp_path), "max_angle": 90})
+    assert engine.ctx.model.nexclude == 9  # (hinge body, panel, trim) of one x those of the other
+    engine.ctx.blackboard.require("machine:door").start("open")
+    for _ in range(3000):
+        engine.step()
+    assert math.degrees(_angle(engine, "hinge")) == pytest.approx(90, abs=3)
+
+
+@pytest.mark.parametrize(
+    ("root", "orient", "match"),
+    [("", "", "unnamed body"), ("panel", 'euler="0 0 30"', "oriented by mjORIENTATION_EULER")],
+)
+def test_a_leaf_model_that_cannot_be_mirrored_is_refused(tmp_path, root, orient, match):
+    with pytest.raises(Exception, match=match):
+        _built(tmp_path, {"model": _panel(tmp_path, root, orient)})
