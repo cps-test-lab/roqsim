@@ -748,15 +748,24 @@ def _loose_ends(lines) -> list:
 
 
 def _slabs(rects, make) -> tuple:
-    """One mesh of the slabs ``make(*rect)`` builds over each rectangle."""
+    """One mesh of the slabs ``make(*rect)`` builds over each rectangle, textured as one surface.
+
+    Each slab is a :func:`~roqsim_scenes.scene_mesh_io.box_uv` box, whose UVs are metres from its own
+    centre in each face's plane; they are moved to metres from the centre of all the rectangles, so
+    the texture runs on across the joins. A single rectangle keeps its UVs."""
     import numpy as np
 
+    xs = [x for r in rects for x in (r[0], r[2])]
+    ys = [y for r in rects for y in (r[1], r[3])]
+    mid = np.array([(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, 0.0])
+    axes = np.array([(u, v) for _, u, v in mio._BOX_FACES], dtype=np.float64)  # (face, u|v, xyz)
     verts, faces, uvs, base = [], [], [], 0
     for rect in rects:
         v, f, uv = make(*rect)
+        shift = np.array([(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, 0.0]) - mid
         verts.append(v)
         faces.append(f + base)
-        uvs.append(uv)
+        uvs.append(uv + np.repeat(axes @ shift, 4, axis=0))  # 4 corners per face, in face order
         base += len(v)
     return np.vstack(verts), np.vstack(faces), np.vstack(uvs)
 

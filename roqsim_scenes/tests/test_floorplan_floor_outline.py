@@ -71,6 +71,31 @@ def test_the_ceiling_follows_the_floor(tmp_path):
     assert _covers(ceiling, 2, 8) and not _covers(ceiling, 8, 8)
 
 
+def _top_uv_offsets(path):
+    """``uv - (x, y)`` at each corner of the mesh's faces lying in its top plane."""
+    offsets = []
+    rows = [ln.split() for ln in path.read_text().splitlines() if ln.strip()]
+    v = np.array([[float(c) for c in r[1:4]] for r in rows if r[0] == "v"])
+    vt = np.array([[float(c) for c in r[1:3]] for r in rows if r[0] == "vt"])
+    top = v[:, 2].max()
+    for r in rows:
+        if r[0] != "f":
+            continue
+        corners = [[int(i) - 1 for i in c.split("/")[:2]] for c in r[1:]]
+        if all(abs(v[a][2] - top) < 1e-9 for a, _ in corners):
+            offsets += [vt[t] - v[a][:2] for a, t in corners]
+    return np.array(offsets)
+
+
+@pytest.mark.parametrize("what", ["Floor", "Ceiling"])
+def test_the_texture_runs_on_across_the_slabs(tmp_path, what):
+    _generate(tmp_path, {"lines": L_ROOM}, floor="outline", ceiling=True)
+    offsets = _top_uv_offsets(tmp_path / "scene" / "meshes" / f"{what}.obj")
+    assert len(offsets) > 4  # more than one slab
+    # one mapping over all of them: the UVs are the position, less one shift common to every slab
+    assert np.ptp(offsets, axis=0).max() < 1e-9
+
+
 def test_the_outline_is_the_default_where_the_walls_enclose_their_rooms(tmp_path):
     _generate(tmp_path, {"lines": L_ROOM})
     assert not _covers(tmp_path / "scene" / "meshes" / "Floor.obj", 8, 8)
