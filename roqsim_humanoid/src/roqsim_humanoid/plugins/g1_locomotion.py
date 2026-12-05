@@ -411,14 +411,18 @@ class G1LocomotionPlugin(Plugin):
         )
 
     def read_odom(self):
-        # Computed on demand at the endpoint rate, from the post-mj_step data. Returns
-        # (x, y, yaw, vx, vy, w, z); z is the pelvis height (~0.7 m), nav2 stays 2D.
-        return planar_odom(self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr)
+        # Computed on demand at the endpoint rate, as the step just taken started (planar_odom).
+        # Returns (x, y, yaw, vx, vy, w, z); z is the pelvis height (~0.7 m), nav2 stays 2D.
+        ctx = self._ctx
+        return planar_odom(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     def read_joint_states(self):
-        # Computed on demand (see read_odom). Fancy-indexing qpos/qvel returns fresh arrays.
-        d = self._ctx.data
-        return (LEG_JOINTS, d.qpos[self._leg_qadr], d.qvel[self._leg_dadr])
+        # Computed on demand (see read_odom), as the step started (ctx.step_start). Fancy-indexing
+        # qpos/qvel returns fresh arrays.
+        s = self._ctx.step_start
+        return (LEG_JOINTS, s.qpos[self._leg_qadr], s.qvel[self._leg_dadr])
 
     def on_reset(self, ctx: SimContext) -> None:
         # spawn_robot.on_reset (runs first) placed the base; put the legs in the default standing

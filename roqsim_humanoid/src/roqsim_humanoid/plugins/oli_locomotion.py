@@ -251,11 +251,15 @@ class OliLocomotionPlugin(Plugin):
 
     def read_odom(self):
         # Computed on demand at the endpoint rate (cf. g1). Trailing z is the pelvis height (~0.9 m).
-        return planar_odom(self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr)
+        ctx = self._ctx
+        return planar_odom(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     def read_joint_states(self):
-        d = self._ctx.data
-        return (JOINTS, d.qpos[self._qadr], d.qvel[self._dadr])
+        # As the step started (ctx.step_start), the instant of the step's other outputs.
+        s = self._ctx.step_start
+        return (JOINTS, s.qpos[self._qadr], s.qvel[self._dadr])
 
     def on_reset(self, ctx: SimContext) -> None:
         # spawn_robot.on_reset (runs first) placed the base; set the default stance so the robot

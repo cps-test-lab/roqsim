@@ -106,3 +106,23 @@ def test_reset_clears_the_velocity_command():
         assert math.hypot(*controller.read_odom()[3:5]) < 0.05
     finally:
         engine.shutdown()
+
+
+def test_odometry_is_the_pose_of_the_step_it_is_stamped_with():
+    """odom describes the state the step just taken started from -- the pose mj_step computed, in
+    data after the step -- like every other output of that step, not the previous step's start,
+    which the controller sensed in pre_step (architecture §2, "One instant per step")."""
+    engine, controller = _flown()
+    try:
+        ctx = engine.ctx
+        body = controller._bid  # the body it flies
+        frame = controller._odom_frame
+        climbed = False
+        for _ in range(400):  # the climb to the hover height: the drone moves every step
+            engine.step()
+            expected = np.array(frame.position(ctx.data.xpos[body]))
+            np.testing.assert_allclose(_xyz(controller), expected, atol=1e-12)
+            climbed |= bool(expected[2] > 0.05)
+        assert climbed
+    finally:
+        engine.shutdown()

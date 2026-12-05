@@ -2558,7 +2558,9 @@ only for a robot spawned at the map origin facing ``+x``.
 and steering as the step started (``ctx.step_start``) and adds each step's start velocity times
 ``dt``: as MuJoCo's semi-implicit Euler gives the start pose that way, ``odom``, ``joint_states``,
 the scan and the ground truth of one stamp describe one instant, one physics step before the stamp
-(architecture §2, "One instant per step").
+(architecture §2, "One instant per step"). A legged base's pose is the body pose ``mj_step``
+computed and its twist the start state's (:func:`roqsim.odometry.planar_odom` takes both), and the
+quadrotor senses its ``odom`` after the step for the same reason.
 
 **A command expires.** ``cmd_vel_timeout`` (seconds of sim time) is how long a command holds; once
 the last one is older, the robot stops, through the same limits as any command to zero; a

@@ -98,16 +98,20 @@ class SpawnFrame:
         return (cw * w - cz * z, cw * x - cz * y, cw * y + cz * x, cw * z + cz * w)
 
 
-def planar_odom(frame: SpawnFrame, data, body: int, dof: int) -> tuple[float, ...]:
+def planar_odom(frame: SpawnFrame, data, start, body: int, dof: int) -> tuple[float, ...]:
     """``(x, y, yaw, vx, vy, w, z)`` of a free-floating base in ``frame``, the twist in the body frame.
 
     ``body`` is the base body and ``dof`` the first dof of its free joint, whose linear velocity is
     world-frame and angular velocity body-frame. The trailing ``z`` is the base height.
+
+    One instant, the state the step just taken started from: the pose from *data*'s body pose,
+    which ``mj_step`` computed at the step's start, and the twist from *start* (``ctx.step_start``),
+    not from ``data.qvel``, which after ``mj_step`` is the step's end (architecture §2).
     """
     quat = data.xquat[body]
     x, y, z = frame.position(data.xpos[body])
     world_yaw = yaw_of(quat)
-    vgx, vgy = data.qvel[dof : dof + 2]
+    vgx, vgy = start.qvel[dof : dof + 2]
     c, s = np.cos(world_yaw), np.sin(world_yaw)
     return (
         x,
@@ -115,6 +119,6 @@ def planar_odom(frame: SpawnFrame, data, body: int, dof: int) -> tuple[float, ..
         frame.yaw(quat),
         float(c * vgx + s * vgy),
         float(-s * vgx + c * vgy),
-        float(data.qvel[dof + 5]),
+        float(start.qvel[dof + 5]),
         z,
     )

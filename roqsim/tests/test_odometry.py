@@ -80,8 +80,13 @@ def test_planar_odom_reports_the_body_twist():
         xpos=np.array([[0.0, 0.0, 0.0], [2.0, 1.0, 0.5]]),
         xquat=np.array([[1.0, 0.0, 0.0, 0.0], rpy_to_quat(0.0, 0.0, yaw)]),
         # world-frame linear velocity 0.4 m/s along the heading, 0.3 rad/s body yaw rate
-        qvel=np.array([0.4 * math.cos(yaw), 0.4 * math.sin(yaw), 0.0, 0.0, 0.0, 0.3]),
+        # The step's end, which the twist must not be read from.
+        qvel=np.full(6, np.nan),
     )
-    x, y, th, vx, vy, w, z = planar_odom(_frame(2.0, 1.0, yaw), data, body=1, dof=0)
+    # The step's start: world-frame linear velocity 0.4 m/s along the heading, 0.3 rad/s yaw rate.
+    start = SimpleNamespace(
+        qvel=np.array([0.4 * math.cos(yaw), 0.4 * math.sin(yaw), 0.0, 0.0, 0.0, 0.3])
+    )
+    x, y, th, vx, vy, w, z = planar_odom(_frame(2.0, 1.0, yaw), data, start, body=1, dof=0)
     assert (x, y, th, z) == pytest.approx((0.0, 0.0, 0.0, 0.5), abs=1e-12)
     assert (vx, vy, w) == pytest.approx((0.4, 0.0, 0.3))
