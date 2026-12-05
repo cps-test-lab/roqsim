@@ -225,3 +225,14 @@ def test_a_leaf_model_with_an_equality_or_actuator_is_refused(tmp_path):
     (tmp_path / "tied.xml").write_text(xml)
     with pytest.raises(Exception, match="holds equalities"):
         _built(tmp_path, {"model": str(tmp_path / "tied.xml")})
+
+
+@pytest.mark.parametrize("model", [None, "door"])
+def test_the_doors_entity_holds_both_leaves(tmp_path, model):
+    from roqsim.presence import entity_geoms
+
+    engine = _built(tmp_path, {"model": model} if model else {})
+    m = engine.ctx.model
+    entity = engine.ctx.entities.get("door")
+    leaf_geoms = {g for g in range(m.ngeom) if "leaf" in m.body(m.geom_bodyid[g]).name}
+    assert leaf_geoms and leaf_geoms <= set(entity_geoms(m, entity))

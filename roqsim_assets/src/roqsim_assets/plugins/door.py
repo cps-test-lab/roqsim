@@ -617,6 +617,8 @@ class DoorPlugin(MachinePlugin):
         self.register_entity(
             ctx,
             body=p + self._ROOT_BODY,
+            # the second leaf is a root body of its own, not below the first: the entity owns it too
+            bodies=(p + self._SECOND_BODY,) if self.leaves == 2 else (),
             hinge_side=self.hinge_side,
             swing=self.swing,
             max_angle=self.max_angle,
