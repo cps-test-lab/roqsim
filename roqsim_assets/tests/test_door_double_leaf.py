@@ -215,3 +215,13 @@ def test_a_leaf_models_site_fromto_and_full_inertia_are_mirrored_with_it(tmp_pat
         return r @ np.diag(m.body_inertia[b]) @ r.T
 
     np.testing.assert_allclose(world_inertia(b2), mirror @ world_inertia(b1) @ mirror, atol=1e-6)
+
+
+def test_a_leaf_model_with_an_equality_or_actuator_is_refused(tmp_path):
+    xml = _PANEL.format(root="panel", orient="").replace(
+        "</worldbody>",
+        '</worldbody><equality><connect body1="trim" body2="panel" anchor="0.1 0 0"/></equality>',
+    )
+    (tmp_path / "tied.xml").write_text(xml)
+    with pytest.raises(Exception, match="holds equalities"):
+        _built(tmp_path, {"model": str(tmp_path / "tied.xml")})

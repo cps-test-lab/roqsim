@@ -110,9 +110,10 @@ Double doors. ``leaves: 2`` hangs two leaves of half the width in one casing: th
 drives the first and a joint equality turns the second with it, so the door stays one machine with
 one openness, one ``open`` and ``close`` and one ROS surface; a leaf held back holds both. The two
 leaves meet edge to edge, as a rebated pair does, and do not collide with each other (a contact
-exclude between each body of one and each of the other). With a leaf ``model`` the second leaf is
-the first mirrored, so both stand in the wall's plane; such a model names every body and states its
-orientations as ``quat``, or the door is refused.
+exclude between each body of one and each of the other). With a leaf ``model`` the leaf reaching
+from the right-hand jamb is the other mirrored, so both stand in the wall's plane; such a model names
+every body, states its orientations as ``quat`` and holds no equality, actuator, tendon, flex or
+skin, or the door is refused.
 
 Leafless openings. ``leaf: false`` welds the casing but hangs **no leaf** -- a cased opening (German
 *Türblatt*-less door): no hinge joint, no actuator, no ROS surface, nothing to command. Use it where a
@@ -165,12 +166,25 @@ def _mirror_x(spec: mujoco.MjSpec) -> None:
     position and axis. A mesh's own
     vertices are mirrored by its scale; a primitive (a box rail, a cylinder) is symmetric in
     itself, so its placement is all there is. An orientation stated otherwise than as a quaternion
-    is refused: the compiler reads it in place of ``quat``."""
+    is refused: the compiler reads it in place of ``quat``; so is a model holding equalities,
+    actuators, tendons, flexes or skins."""
 
     def mirrored(q):
         # a rotation seen in a mirror: its axis mirrored and negated, its angle kept
         return [q[0], q[1], -q[2], -q[3]]
 
+    # what ties a leaf's parts to points or directions of their own (an equality's anchor, a site
+    # actuator's gear, a flex's or skin's vertices) is not mirrored, so a model holding one is refused
+    held = [
+        what
+        for what in ("equalities", "actuators", "tendons", "flexes", "skins")
+        if getattr(spec, what)
+    ]
+    if held:
+        raise ValueError(
+            f"the leaf model holds {', '.join(held)}, which a double door's mirrored leaf cannot "
+            f"carry; give it a leaf model of bodies, geoms, sites, joints, cameras and lights"
+        )
     quat = mujoco.mjtOrientation.mjORIENTATION_QUAT
     for el in [*spec.bodies, *spec.frames, *spec.geoms, *spec.sites, *spec.cameras]:
         for alt in (getattr(el, "alt", None), getattr(el, "ialt", None)):
