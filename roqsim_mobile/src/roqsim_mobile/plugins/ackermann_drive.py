@@ -420,7 +420,10 @@ class AckermannDrivePlugin(Plugin):
     # -- odometry -----------------------------------------------------------------------------
 
     def post_step(self, ctx: SimContext) -> None:
-        m, d = ctx.model, ctx.data
+        # The state the step started from, the instant of the step's poses and scan: after
+        # mj_step, data.qpos/qvel are the step's end (architecture §2). Summing each step's start
+        # velocity times dt gives the start pose, as MuJoCo's semi-implicit Euler does.
+        m, d = ctx.model, ctx.step_start
         speeds = [
             sign * d.qvel[m.jnt_dofadr[j]] * self.r
             for j, sign in zip(self._drive_jid, self._roll_sign, strict=True)

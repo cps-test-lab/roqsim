@@ -356,10 +356,11 @@ def test_joint_states_carries_the_steer_joints_it_actuates():
         _drive(engine, 0.0, 0.0, 0.6)
         joints = ep.read()
         names, pos = joints.names, joints.positions
-        model, data = engine.ctx.model, engine.ctx.data
+        # As the step started, the instant of the step's poses and scan (ctx.step_start).
+        model, start = engine.ctx.model, engine.ctx.step_start
         for name, reported in zip(names, pos, strict=True):
             jid = named(model, mujoco.mjtObj.mjOBJ_JOINT, f"n_{name}")
-            assert reported == pytest.approx(float(data.qpos[model.jnt_qposadr[jid]]))
+            assert reported == pytest.approx(float(start.qpos[model.jnt_qposadr[jid]]))
         assert any(abs(p) > 0.1 for n, p in zip(names, pos, strict=True) if n in steers), (
             "a spin must show up as a non-zero steer angle")
     finally:

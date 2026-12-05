@@ -469,7 +469,10 @@ class OmniDrivePlugin(Plugin):
         return (vx + lat * vy + yaw * (self.lx + self.ly) * wz) / self.r
 
     def post_step(self, ctx: SimContext) -> None:
-        m, d = ctx.model, ctx.data
+        # The state the step started from, the instant of the step's poses and scan: after
+        # mj_step, data.qpos/qvel are the step's end (architecture §2). Summing each step's start
+        # velocity times dt gives the start pose, as MuJoCo's semi-implicit Euler does.
+        m, d = ctx.model, ctx.step_start
         # Achieved twist: linear DOFs are world-frame, angular are body-frame (see docstring).
         vx_w, vy_w = d.qvel[self._vadr], d.qvel[self._vadr + 1]
         wz = float(d.qvel[self._vadr + 5])

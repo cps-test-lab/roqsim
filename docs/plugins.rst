@@ -2554,6 +2554,12 @@ height, so ``base_link`` stands where the robot does. The true pose is not in ``
 core pose endpoint ``sim/entities/<name>/pose`` and the run's recording (:doc:`ground_truth`). A ``map -> odom`` identity is therefore right
 only for a robot spawned at the map origin facing ``+x``.
 
+**Odometry describes the instant of its stamp's other outputs.** A wheeled base reads its wheels
+and steering as the step started (``ctx.step_start``) and adds each step's start velocity times
+``dt``: as MuJoCo's semi-implicit Euler gives the start pose that way, ``odom``, ``joint_states``,
+the scan and the ground truth of one stamp describe one instant, one physics step before the stamp
+(architecture §2, "One instant per step").
+
 **A command expires.** ``cmd_vel_timeout`` (seconds of sim time) is how long a command holds; once
 the last one is older, the robot stops, through the same limits as any command to zero; a
 locomotion policy is given a zero command and walks to a stop. ``0``, the default, holds a command
