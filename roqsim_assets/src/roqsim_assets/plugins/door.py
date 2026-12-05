@@ -629,11 +629,13 @@ class DoorPlugin(MachinePlugin):
             self.step("gave_way", openness=now)
 
     def read_state(self) -> tuple[float, float]:
-        """(openness, d_openness/dt) as fractions -- computed on demand on the physics thread."""
-        d = self._ctx.data
+        """(openness, d_openness/dt) as fractions -- computed on demand on the physics thread, as
+        the step just taken started (``ctx.step_start``): the instant of the step's outputs, and
+        the state the program judges arrival and a stall on (architecture §2)."""
+        s = self._ctx.step_start
         if self._span == 0.0:
             return (0.0, 0.0)
-        return (float(d.qpos[self._qadr]) / self._span, float(d.qvel[self._dadr]) / self._span)
+        return (float(s.qpos[self._qadr]) / self._span, float(s.qvel[self._dadr]) / self._span)
 
     def home_targets(self, home: dict[str, float]) -> dict[str, float]:
         """``home: {openness: f}`` as the hinge target it stands at."""

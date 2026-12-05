@@ -147,7 +147,8 @@ class SlidingDoorPlugin(MachinePlugin):
         blocked = 0.0
         dof = self._actuators["leaf"].dadr
         while not self.reached("leaf"):
-            moving = abs(float(self._ctx.data.qvel[dof])) >= n["stall_speed"]
+            # As the step started, the state reached() judges too (ctx.step_start).
+            moving = abs(float(self._ctx.step_start.qvel[dof])) >= n["stall_speed"]
             blocked = 0.0 if moving else blocked + self._ctx.dt
             if blocked >= n["stall_timeout"]:
                 where = min(max(self.position("leaf"), 0.0), n["width"])  # inside its range
