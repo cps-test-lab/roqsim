@@ -314,7 +314,7 @@ roqsim scenes floorplan-to-world \
 ### Roofing it: `--ceiling`
 
 By default a generated building has no ceiling — an open plan reads better from above, and that is
-what most worlds want. `--ceiling` adds a concrete slab over the whole plan with its **soffit at
+what most worlds want. `--ceiling` adds a concrete slab over the plan's floor with its **soffit at
 `--ceiling-h`** (`meshes/Ceiling.obj`, a `Ceiling` object in `scene.json`) and pulls the bake's
 overhead light under it, since a light left above a solid slab leaves the room black. Take the roof
 back off at run time with the core `ceiling` plugin, which deletes by height rather than by name:
@@ -322,6 +322,11 @@ back off at run time with the core `ceiling` plugin, which deletes by height rat
 ```yaml
 - ceiling: {keep: true, above_z: 2.6}   # --set components.ceiling.keep=false opens the roof
 ```
+
+List that plugin **last**: it can only remove what the plugins before it built, and what hangs under
+a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built by them.
+
+### The floor's extent: `--floor`
 
 The floor and the ceiling cover what the walls enclose, ending about 5 cm past their outer faces (up
 to about 8 cm past a face at an angle), so an L-shaped or a faceted building does not stand on a
@@ -334,9 +339,6 @@ closed room). `--floor rect` or `--floor outline` states it, and a stated floor 
 scene's `floorplan.json` (`"floor"`), so a rebuild keeps it. scene.json records the floor built
 (`"floor": "outline"`, scene manifest version 2, which an older bake refuses rather than draw a
 ground plane round it).
-
-List that plugin **last**: it can only remove what the plugins before it built, and what hangs under
-a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built by them.
 
 ### The look: `--bake-config`
 
