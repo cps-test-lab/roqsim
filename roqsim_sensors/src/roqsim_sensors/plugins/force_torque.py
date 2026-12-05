@@ -462,7 +462,10 @@ class ForceTorquePlugin(Plugin):
             torque = torque - rot.T @ m_world
         if self.bias_f or self.bias_t or self.drift_f or self.drift_t:
             bias_f, bias_t, drift_f, drift_t = self._run_transducer()
-            t = self._ctx.sim_time
+            # The instant sensordata describes, in post_step and in a pre_step that reads it alike:
+            # the start of the step mj_step computed it in (architecture §2), one step before
+            # sim_time.
+            t = self._ctx.step_start.time
             force = force + bias_f + drift_f * t
             torque = torque + bias_t + drift_t * t
         if self.range_f is not None:
