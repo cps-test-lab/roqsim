@@ -635,6 +635,8 @@ class Engine:
             self._timed_physics("mj_step1", mujoco.mj_step1, m, d)
             self._timed_physics("gravity_reaction", self._gravity_reaction.apply, m, d)
             self._timed_physics("mj_step2", mujoco.mj_step2, m, d)
+        for observe in self.ctx.after_physics:
+            observe(self.ctx)
         # 4) the cameras due this tick, as one batch per renderer, read in post_step.
         render = self.ctx.render
         if render.views:
