@@ -67,7 +67,8 @@ end -- rather than ``ctx.step_start``, the instant of the poses (:mod:`roqsim.in
 architecture §2, "One instant per step"). It builds no second engine, its findings are warnings
 (``check: instants``), never a problem, so the exit status and ``ok`` stay what the load decides,
 and ``instants`` in the report gives the steps judged and the seconds it took. ``--no-instants``
-skips it (``{"skipped": true}``).
+skips it (``{"skipped": true}``). The check's engine is a preview, so a plugin that does nothing in
+a preview -- a scenario's program -- is not judged.
 A world that passes here can still behave wrongly; what it cannot do is fail to start, which is the
 failure worth catching before a campaign queues a thousand of them.
 

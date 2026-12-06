@@ -27,6 +27,11 @@ A ``post_step`` that writes ``qpos``, ``qvel`` or ``act`` is a finding too: the 
 same in all three passes as long as no output feeds back into it; a pass whose physics departs from
 pass 2 stops being judged at that step, and the report says so.
 
+It judges what runs on the engine it is given. ``roqsim check`` and the test over the shipped
+worlds give it a preview engine (``Engine(preview=True)``), on which a plugin that does nothing in a
+preview -- a scenario's program, a scenario file -- runs no code and is not judged; such a plugin
+is held to the rule by its own tests on a running engine.
+
 The cost is three resets and ``3 * steps`` steps of the engine already set up, with every output
 read after every step; no second engine is built. ``roqsim check`` runs it as its ``instants``
 stage, and :func:`start_reads` -- the same replay with the instant the outputs describe perturbed on

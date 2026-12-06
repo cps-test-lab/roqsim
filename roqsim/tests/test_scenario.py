@@ -196,7 +196,8 @@ def _block(engine):
 def test_place_puts_the_entity_at_a_world_pose_a_missing_z_being_the_floor(tmp_path, pose, where):
     engine = _placing(tmp_path, pose)
     try:
-        engine.step()
+        engine.step()  # the program asks for the placement in post_step
+        engine.step()  # which is applied as this step starts: its outputs show the block placed
         pos, _quat = _block(engine)
         assert pos == pytest.approx(where, abs=1e-6)
         engine.step()
@@ -210,6 +211,7 @@ def test_place_turns_an_orientation_as_a_world_file_states_it(tmp_path):
         tmp_path, {"position": {"x": 0.0, "y": 0.0, "z": 0.3}, "orientation": {"yaw": 1.0}}
     )
     try:
+        engine.step()
         engine.step()
         _pos, quat = _block(engine)
         assert quat == pytest.approx([0.8775826, 0.0, 0.0, 0.4794255], abs=1e-6)

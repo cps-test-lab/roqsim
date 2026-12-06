@@ -75,7 +75,7 @@ Integrated outputs follow from the integrator. Under ``euler``, ``implicit`` and
 
 A command written in ``pre_step`` acts over the step. Under ``euler``, ``implicit`` and ``implicitfast`` no output of that step shows its effect; the next step's do. Under ``rk4`` the step's own outputs show it. Inside ``pre_step`` itself, ``data.qpos`` is the state about to be stepped, while the poses are those of the previous step's outputs: one step old except under ``rk4``. That is a property of the inputs, not of an output, and is left as it is.
 
-The rule is checked by behaviour, not by reading code, so a plugin outside this package is held to it the same way. :mod:`roqsim.instants` replays the start of a run on a set-up engine three times -- twice plain, once with ``data``'s ``qpos``, ``qvel`` and ``act`` perturbed between ``mj_step`` and the render tick (``ctx.after_physics``, once ``ctx.step_start`` is taken) and restored once the step's outputs are read. It names every ``out`` endpoint whose value follows the perturbation, and every ``post_step`` that wrote the state. ``roqsim check`` runs it on the engine it loaded, its findings warnings (quickstart, "Checking a world"), and a test pins what it finds on every shipped world.
+The rule is checked by behaviour, not by reading code, so a plugin outside this package is held to it the same way. :mod:`roqsim.instants` replays the start of a run on a set-up engine three times -- twice plain, once with ``data``'s ``qpos``, ``qvel`` and ``act`` perturbed between ``mj_step`` and the render tick (``ctx.after_physics``, once ``ctx.step_start`` is taken) and restored once the step's outputs are read. It names every ``out`` endpoint whose value follows the perturbation, and every ``post_step`` that wrote the state. ``roqsim check`` runs it on the engine it loaded, its findings warnings (quickstart, "Checking a world"), and a test pins what it finds on every shipped world. Both give it a preview engine, so a plugin that does nothing in a preview -- a scenario's program, a scenario file -- is not judged there; a scenario writes the state through ``ctx.submit`` (``Scenario.set_entity_state``), applied as the next step starts, and its tests hold it to the rule on a running engine.
 
 A replayed recording keeps the rule: restoring a sample fills ``ctx.step_start`` from the restored state before the plugins run, so ``roqsim state --sensor`` gives the outputs of the instant that state describes.
 
@@ -762,7 +762,8 @@ joined stops the run when the scene ends, and the scene does not end before a ta
 ``self.navigate(nav, poses)`` sends a mover through its navigator's handle (``nav:<name>:handle``, a
 walker's as a robot's) and waits on its route's number;
 ``until``, ``wait`` and ``event`` do what they say, and ``set_entity_state`` puts an entity at a pose as a
-world file writes one (a missing ``z`` is the floor), refusing anything else by name. Tasks advance
+world file writes one (a missing ``z`` is the floor), refusing anything else by name; the placement is
+applied as the next step starts, like any outside command, so every output of that step shows it (§2). Tasks advance
 in the order they were created, so a scene is as deterministic as the machines it drives. A world declares a scenario after
 the machines it drives; a start it makes is applied at the next step whatever the order.
 

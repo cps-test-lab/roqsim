@@ -140,3 +140,70 @@ def test_a_replayed_recording_gives_the_outputs_the_run_gave(tmp_path):
     finally:
         recording.close()
     assert compared >= 3, "samples whose instant the run published"
+
+
+SCENE = """
+from roqsim.scenario import ScenarioPlugin
+
+
+class Teleport(ScenarioPlugin):
+    def program(self):
+        for _ in range(150):  # let the base get going
+            yield
+        yield from self.set_entity_state(
+            "robot", {"position": {"x": 1.0, "y": -1.0, "z": 0.0}, "orientation": {"yaw": 0.5}}
+        )
+        self.event("teleported")
+"""
+
+
+def test_after_a_scenario_teleport_odometry_joints_and_ground_truth_agree(tmp_path):
+    """A scenario's program runs in post_step; its placement is applied as the next step starts, so
+    the step whose ground truth shows the base placed reads its joint states and odometry from the
+    same placed state -- not from the moving base the step before left. Under the placement written
+    in post_step, ground truth showed the new pose beside joints of the old one."""
+    (tmp_path / "scene.py").write_text(SCENE, encoding="utf-8")
+    world = tmp_path / "world.yaml"
+    world.write_text(
+        "sim: {}\n"
+        "components:\n"
+        "  - spawn_robot: {model: turtlebot3_waffle}\n"
+        "    name: robot\n"
+        "    components:\n"
+        "      - diff_drive: {test_cmd: [0.2, 0.5]}\n"
+        f"  - {tmp_path / 'scene.py'}:Teleport: {{}}\n"
+        "    name: scene\n",
+        encoding="utf-8",
+    )
+    engine = Engine(load_config(str(world)))
+    engine.ctx.seed = 3
+    with engine:
+        engine.reset()
+        ctx = engine.ctx
+        m = ctx.model
+        (truth,) = [e for e in ctx.interface.all() if e.name.endswith("entities/robot/pose")]
+        odom, joints = _endpoint(ctx, "odom"), _endpoint(ctx, "joint_states")
+        drive = next(p for p in engine.plugins if type(p).__name__ == "DiffDrivePlugin")
+        base = m.body(ctx.entities.get("robot").body).id
+        qadr = int(m.jnt_qposadr[m.body_jntadr[base]])  # the base's free joint
+        prefix = ctx.entities.get("robot").meta.get("prefix", "")
+        placed = None
+        for k in range(300):
+            engine.step()
+            gt = truth.read()
+            if abs(gt.position[0] - 1.0) < 1e-6 and abs(gt.position[1] + 1.0) < 1e-6:
+                placed = k
+                break
+        assert placed is not None and placed > 100, "the base drove, then was placed"
+        start = ctx.step_start
+        # The state the joint-state outputs read has the base where ground truth shows it...
+        np.testing.assert_allclose(start.qpos[qadr : qadr + 3], gt.position, atol=1e-9)
+        assert np.abs(start.qvel[qadr : qadr + 3]).max() < 1e-9, "placed at rest"
+        # ...and the joint states and odometry twist are read from that state.
+        js = joints.read()
+        for name, pos, vel in zip(js.names, js.positions, js.velocities, strict=True):
+            joint = m.joint(prefix + name)
+            assert pos == start.qpos[joint.qposadr[0]] and vel == start.qvel[joint.dofadr[0]]
+        wl = np.mean([s * start.qvel[m.jnt_dofadr[j]] for j, s in zip(drive._jid_l, drive._sign_l)])
+        wr = np.mean([s * start.qvel[m.jnt_dofadr[j]] for j, s in zip(drive._jid_r, drive._sign_r)])
+        assert odom.read().linear[0] == pytest.approx(drive.r * (wl + wr) / 2.0, abs=1e-12)
