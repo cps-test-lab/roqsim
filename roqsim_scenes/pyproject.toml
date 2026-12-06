@@ -21,8 +21,8 @@ dependencies = [
     "requests>=2.25",     # cli/fuel_fetch.py talks to the Fuel REST API
     "pillow>=9.0",        # cli/sdf_to_scene.py re-encodes JPEG source textures to PNG for MuJoCo
     "lxml>=4.0",          # cli/sdf_to_scene.py + scene_mesh_io.py parse SDF/Collada
-    # 1.11, not 1.13: the only scipy API used anywhere here is `scipy.spatial.ConvexHull` (one local
-    # import in cli/sdf_to_scene.py), stable since scipy 0.x. The floor matters because the ROS base
+    # 1.11, not 1.13: the only scipy APIs used here are `scipy.spatial.ConvexHull` (cli/sdf_to_scene.py,
+    # meshes_to_floorplan.py) and `scipy.ndimage.label` (meshes_to_floorplan.py), stable since scipy 0.x. The floor matters because the ROS base
     # image ships DEBIAN-packaged scipy 1.11.4, which has no RECORD file and pip therefore cannot
     # uninstall -- so a floor above 1.11 makes pip try to replace it and kills any campaign image build
     # with "Cannot uninstall SciPy 1.11.4, RECORD file not found". Keep this floor at the API actually
@@ -30,6 +30,7 @@ dependencies = [
     "scipy>=1.11",        # cli/sdf_to_scene.py hulls each collision part to check it against the
                           # mesh it stands in for. Not optional: skipping that check is how a closed
                           # shell imports as solid, so the import must fail without scipy, not pass.
+                          # meshes_to_floorplan.py hulls footprints and labels the holes in a wall.
 ]
 
 [project.optional-dependencies]

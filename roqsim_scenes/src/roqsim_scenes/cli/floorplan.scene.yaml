@@ -3,8 +3,8 @@
 # -- the plastered-wall texture, a collidable ground plane, and the overhead light + ambient fill --
 # so every generated room matches the reference scene without copying a scene.yaml per room.
 #
-# The generator names its objects `Wall_NN` and `Floor`, which the globs below match. Generated OBJs
-# carry no UVs, so the textures auto-project (texuniform); physical_size sets the real-world tile scale.
+# The generator names its objects `Wall_NN`, `Column_NN`, `Floor` and `Ceiling`, which the globs
+# below match. Generated OBJs carry metric UVs, so physical_size sets the real-world tile scale.
 
 collision: convex        # per-object convex hull colliders (each wall is a solid slab) | none
 ground_plane: true       # flat collidable floor at z ~ 0 under the visible Floor mesh
@@ -18,6 +18,9 @@ materials:               # texture objects by name glob (first match wins); rgba
   - match: "Wall*"
     texture: roqsim_assets:PlasteredWall04
     rgba: [2.2, 2.2, 2.2, 1.0]
+  - match: "Column*"
+    texture: roqsim_assets:PlasteredWall04
+    rgba: [1.8, 1.8, 1.8, 1.0]
   # Only present when generated with --ceiling; harmless otherwise (materials match by object name).
   - match: "Ceiling"
     texture: roqsim_assets:Concrete046

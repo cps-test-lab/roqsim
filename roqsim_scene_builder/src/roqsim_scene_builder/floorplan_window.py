@@ -22,10 +22,16 @@ There are six exclusive **modes** (default *draw*):
   its row of the openings list.
 * **delete** -- a click removes what is under it: a marker, else an opening (only the opening, never
   its wall), else the line.
+* **column** -- click to place a **column** (0.3 x 0.3 m) centred there; its row under *Columns*
+  edits its width, depth and yaw, or a diameter for a round one. Move drags it, Del removes it.
 * **mark** -- click to drop a **prop marker**; type what goes there in its comment ("office table").
   Keep the button held and **drag a direction** out of the point to set the prop's heading (a small
   arrow shows it); a plain click leaves it headingless. The generator maps each marker's comment to a
   model and its heading to the prop's yaw. Markers can also come from 3D-review dots.
+
+Every wall is drawn as a band as thick as it is (its ``thickness_m``, else the generator's default
+0.1 m, at least 2 px), so outer walls and partitions differ at a glance; each wall's row edits its
+thickness (empty: the default), and *Wall thickness* sets the thickness of the walls drawn next.
 
 Lines are independent segments with **stable, monotonic ids** (a split keeps the first half's id and
 mints a new id for the second) so "move line 3 two metres left" always means the same wall. Walls
@@ -47,7 +53,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from roqsim.floorplan_geometry import SKETCH_VERSION, check_sketch
+from roqsim.floorplan_geometry import check_sketch, stamp_sketch
 from roqsim_scene_builder.annotate_ui import (
     BG,
     BORDER,
@@ -74,6 +80,8 @@ _WINDOW_WIDTH_M = 1.2
 _WINDOW_SILL_M = 0.9
 _WINDOW_HEAD_M = 2.1
 _WINDOW_FRAME_M = 0.05  # the frame border of the window the generator fills it with
+_COLUMN_SIZE_M = 0.3  # a column as placed: 0.3 x 0.3 m, edited in its row
+_DRAWN_THICKNESS_M = 0.1  # a wall without its own thickness is drawn as the generator builds it
 _SPLIT_END_MARGIN_M = (
     0.1  # a wall end this close to a line's end snaps to it, not splits (method default)
 )
@@ -91,6 +99,8 @@ class Line:
     y0_m: float
     x1_m: float
     y1_m: float
+    #: The wall's own thickness; ``None`` takes the generator's ``--wall-thickness``.
+    thickness_m: float | None = None
 
     @property
     def label(self) -> str:
@@ -135,6 +145,84 @@ class Door:
         if self.kind == "window":
             return f"window on line {self.line_id}"
         return f"door on line {self.line_id}, {self.width_m:g} m wide"
+
+
+@dataclass
+class Column:
+    """A column: a rectangle ``width_m`` x ``depth_m`` turned by ``yaw_deg`` about its centre, or a
+    round one when ``diameter_m`` is set (then width, depth and yaw are not written)."""
+
+    id: int
+    x_m: float
+    y_m: float
+    width_m: float = _COLUMN_SIZE_M
+    depth_m: float = _COLUMN_SIZE_M
+    yaw_deg: float = 0.0
+    diameter_m: float | None = None
+    comment: str = ""  # unused; lets the shared point rows list columns
+
+    @property
+    def label(self) -> str:
+        if self.diameter_m is not None:
+            return f"({self.x_m:.2f}, {self.y_m:.2f}) m, ø {self.diameter_m:g} m"
+        yaw = f", {self.yaw_deg:g}°" if self.yaw_deg else ""
+        return f"({self.x_m:.2f}, {self.y_m:.2f}) m, {self.width_m:g} x {self.depth_m:g} m{yaw}"
+
+    def footprint(self) -> list[tuple[float, float]]:
+        """The column's outline in metres, counter-clockwise (a round one as 24 sides)."""
+        if self.diameter_m is not None:
+            r = self.diameter_m / 2
+            return [
+                (
+                    self.x_m + r * math.cos(k * math.pi / 12),
+                    self.y_m + r * math.sin(k * math.pi / 12),
+                )
+                for k in range(24)
+            ]
+        c, s = math.cos(math.radians(self.yaw_deg)), math.sin(math.radians(self.yaw_deg))
+        hw, hd = self.width_m / 2, self.depth_m / 2
+        return [
+            (self.x_m + c * u - s * v, self.y_m + s * u + c * v)
+            for u, v in ((-hw, -hd), (hw, -hd), (hw, hd), (-hw, hd))
+        ]
+
+
+def thickness_error(value) -> str | None:
+    """Why a typed wall thickness cannot be taken, or ``None``; empty means the default."""
+    text = str(value).strip()
+    if text == "":
+        return None
+    try:
+        t = float(text)
+    except ValueError:
+        return f"{text!r} is not a thickness in metres."
+    if not math.isfinite(t) or t <= 0:
+        return "A wall must be thicker than 0 m."
+    return None
+
+
+def column_dims_error(width_m, depth_m, yaw_deg, diameter_m) -> str | None:
+    """Why typed column dimensions cannot be taken, or ``None``. A diameter makes it round, and then
+    width, depth and yaw are ignored; otherwise width and depth are both needed."""
+    vals = {}
+    for key, raw in (("width", width_m), ("depth", depth_m), ("yaw", yaw_deg), ("ø", diameter_m)):
+        text = str(raw).strip() if raw is not None else ""
+        if text == "":
+            vals[key] = None
+            continue
+        try:
+            vals[key] = float(text)
+        except ValueError:
+            return f"{key} {text!r} is not a number."
+        if not math.isfinite(vals[key]):
+            return f"{key} must be a finite number."
+    if vals["ø"] is not None:
+        return None if vals["ø"] > 0 else "A round column needs a diameter above 0 m."
+    if vals["width"] is None or vals["depth"] is None:
+        return "A column needs a width and a depth, or a diameter."
+    if vals["width"] <= 0 or vals["depth"] <= 0:
+        return "A column must be wider and deeper than 0 m."
+    return None
 
 
 @dataclass
@@ -303,7 +391,10 @@ class SketchModel:
 
     lines: list[Line] = field(default_factory=list)
     doors: list[Door] = field(default_factory=list)
+    columns: list[Column] = field(default_factory=list)
     markers: list[Marker] = field(default_factory=list)
+    #: The thickness of the walls drawn next; ``None`` leaves it to the generator's default.
+    wall_thickness_m: float | None = None
     room_names: dict = field(default_factory=dict)  # frozenset(line_ids) -> name
     description: str = ""  # floorplan-level object-placement intent
     room_descriptions: dict = field(default_factory=dict)  # frozenset(line_ids) -> description
@@ -313,7 +404,13 @@ class SketchModel:
         return max((line.id for line in self.lines), default=0) + 1
 
     def add_line(
-        self, x0_m: float, y0_m: float, x1_m: float, y1_m: float, line_id: int | None = None
+        self,
+        x0_m: float,
+        y0_m: float,
+        x1_m: float,
+        y1_m: float,
+        line_id: int | None = None,
+        thickness_m: float | None = None,
     ) -> Line:
         if (
             line_id is None
@@ -327,6 +424,7 @@ class SketchModel:
             y0_m=float(y0_m),
             x1_m=float(x1_m),
             y1_m=float(y1_m),
+            thickness_m=None if thickness_m is None else float(thickness_m),
         )
         self.lines.append(line)
         return line
@@ -442,6 +540,55 @@ class SketchModel:
         self.markers = [m for m in self.markers if m.id != marker_id]
         renumber(self.markers)
 
+    def add_column(
+        self,
+        x_m: float,
+        y_m: float,
+        column_id: int | None = None,
+        width_m: float = _COLUMN_SIZE_M,
+        depth_m: float = _COLUMN_SIZE_M,
+        yaw_deg: float = 0.0,
+        diameter_m: float | None = None,
+    ) -> Column:
+        col = Column(
+            id=(
+                max((c.id for c in self.columns), default=0) + 1
+                if column_id is None
+                else int(column_id)
+            ),
+            x_m=float(x_m),
+            y_m=float(y_m),
+            width_m=float(width_m),
+            depth_m=float(depth_m),
+            yaw_deg=float(yaw_deg),
+            diameter_m=None if diameter_m is None else float(diameter_m),
+        )
+        self.columns.append(col)
+        return col
+
+    def delete_column(self, column_id: int) -> None:
+        self.columns = [c for c in self.columns if c.id != column_id]
+
+    def column_at(self, x_m: float, y_m: float, tol_m: float) -> Column | None:
+        """The column whose centre is nearest ``(x_m, y_m)`` within its own size plus ``tol_m``."""
+        best = None
+        for col in self.columns:
+            reach = (col.diameter_m or max(col.width_m, col.depth_m)) / 2 + tol_m
+            d = math.hypot(col.x_m - x_m, col.y_m - y_m)
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, col)
+        return best[1] if best else None
+
+    def set_line_thickness(self, line_id: int, value) -> str | None:
+        """Set a wall's thickness from what was typed (empty: the default); returns why not."""
+        if (error := thickness_error(value)) is not None:
+            return error
+        line = self.line_by_id(line_id)
+        if line is not None:
+            text = str(value).strip()
+            line.thickness_m = None if text == "" else float(text)
+        return None
+
     def line_by_id(self, line_id: int) -> Line | None:
         return next((line for line in self.lines if line.id == line_id), None)
 
@@ -489,8 +636,22 @@ class SketchModel:
         A door on the split line follows by fraction (stays on the first half or moves to the new).
         """
         idx = self.lines.index(line)
-        a = Line(id=line.id, x0_m=line.x0_m, y0_m=line.y0_m, x1_m=px, y1_m=py)
-        b = Line(id=self._next_line_id(), x0_m=px, y0_m=py, x1_m=line.x1_m, y1_m=line.y1_m)
+        a = Line(
+            id=line.id,
+            x0_m=line.x0_m,
+            y0_m=line.y0_m,
+            x1_m=px,
+            y1_m=py,
+            thickness_m=line.thickness_m,
+        )
+        b = Line(
+            id=self._next_line_id(),
+            x0_m=px,
+            y0_m=py,
+            x1_m=line.x1_m,
+            y1_m=line.y1_m,
+            thickness_m=line.thickness_m,
+        )
         for d in self.doors:
             if d.line_id != line.id:
                 continue
@@ -521,7 +682,7 @@ class SketchModel:
         made = []
         for a, b in zip(ordered, ordered[1:], strict=False):
             if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-6:
-                made.append(self.add_line(*a, *b))
+                made.append(self.add_line(*a, *b, thickness_m=self.wall_thickness_m))
         return made
 
     def add_wall(
@@ -588,6 +749,10 @@ def clamp_to_room(x_m: float, y_m: float, width_m: float, height_m: float) -> tu
 _HIT_TOL_PX = 10
 #: What the status line says when a mode is picked whose use is not obvious from its button.
 _MODE_HINTS = {
+    "column": (
+        f"Column: click to place a {_COLUMN_SIZE_M:g} x {_COLUMN_SIZE_M:g} m column; change its size, "
+        "yaw or diameter in its row under Columns. Move drags it, Del removes it."
+    ),
     "window": (
         f"Window: click a wall to place a {_WINDOW_WIDTH_M:g} m window, sill {_WINDOW_SILL_M:g} m, "
         f"head {_WINDOW_HEAD_M:g} m; change them in its row under Doors and windows."
@@ -763,7 +928,7 @@ def hit_line_end(
 def load_sketch(initial: dict | None) -> tuple[SketchModel, str]:
     """Turn an ``initial`` sketch dict into ``(SketchModel, comment)``.
 
-    Reads ``lines`` (ids preserved), ``doors``, ``markers`` (their comments = prop names), room
+    Reads ``lines`` (ids and thicknesses preserved), ``doors``, ``columns``, ``markers`` (their comments = prop names), room
     names, and the object-placement ``description`` (floorplan-level) + per-room ``description``.
     The canvas is unbounded; there are no overall dimensions. The top-level ``comment`` is **not**
     loaded: that box is the human's feedback channel back to the agent, so it always starts empty
@@ -778,7 +943,22 @@ def load_sketch(initial: dict | None) -> tuple[SketchModel, str]:
     model.description = initial.get("description", "") or ""
     for entry in initial.get("lines") or []:
         model.add_line(
-            entry["x0_m"], entry["y0_m"], entry["x1_m"], entry["y1_m"], line_id=entry.get("id")
+            entry["x0_m"],
+            entry["y0_m"],
+            entry["x1_m"],
+            entry["y1_m"],
+            line_id=entry.get("id"),
+            thickness_m=entry.get("thickness_m"),
+        )
+    for entry in initial.get("columns") or []:
+        model.add_column(
+            entry["x_m"],
+            entry["y_m"],
+            column_id=entry.get("id"),
+            width_m=entry.get("width_m", _COLUMN_SIZE_M),
+            depth_m=entry.get("depth_m", _COLUMN_SIZE_M),
+            yaw_deg=entry.get("yaw_deg", 0.0),
+            diameter_m=entry.get("diameter_m"),
         )
     for entry in initial.get("doors") or []:
         model.add_door(
@@ -805,13 +985,23 @@ def load_sketch(initial: dict | None) -> tuple[SketchModel, str]:
     return model, ""
 
 
+def _column_entry(col: Column) -> dict:
+    """A column as the floorplan states it: round by its diameter, else by width, depth and yaw."""
+    entry = {"id": col.id, "x_m": round(col.x_m, 3), "y_m": round(col.y_m, 3)}
+    if col.diameter_m is not None:
+        return {**entry, "diameter_m": round(col.diameter_m, 3)}
+    entry |= {"width_m": round(col.width_m, 3), "depth_m": round(col.depth_m, 3)}
+    return entry | ({"yaw_deg": round(col.yaw_deg, 2)} if col.yaw_deg else {})
+
+
 def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dict:
     """Assemble the sketch result dict and, if ``json_out`` is given, write it there.
 
     Structured **rooms first, then lines** (no overall dimensions -- the canvas is unbounded and the
     generator sizes the floor from the walls): ``rooms`` are the closed loops the walls enclose
     (``line_ids`` + optional ``name``); ``lines`` are the walls (each independent, stable id); each
-    door is attached to a line by ``line_id`` + ``t``; each marker is a prop point
+    door is attached to a line by ``line_id`` + ``t``; a wall with its own thickness carries
+    ``thickness_m``; ``columns`` (only when there are any) are rectangles or round; each marker is a prop point
     ``{id, x_m, y_m, comment, in_room}`` where ``in_room`` is the id of the room that contains it
     (computed, ``null`` if outside every room), plus ``yaw_deg`` **only when the human drew a heading**
     (degrees about +Z, 0 = +x, CCW) -- a headingless marker omits it and the prop is placed
@@ -826,7 +1016,6 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
         return sketch.room_descriptions.get(frozenset(line_ids), "").strip()
 
     result = {
-        "version": SKETCH_VERSION,
         "comment": comment,
         # floorplan-level placement intent -- omitted when empty so sketches without one stay
         # unchanged
@@ -847,6 +1036,11 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
                 "y0_m": round(line.y0_m, 2),
                 "x1_m": round(line.x1_m, 2),
                 "y1_m": round(line.y1_m, 2),
+                **(
+                    {"thickness_m": round(line.thickness_m, 3)}
+                    if line.thickness_m is not None
+                    else {}
+                ),
             }
             for line in sketch.lines
         ],
@@ -864,6 +1058,8 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
             }
             for d in sketch.doors
         ],
+        # only when there are any -- a sketch without columns stays as it was
+        **({"columns": [_column_entry(c) for c in sketch.columns]} if sketch.columns else {}),
         "markers": [
             {
                 "id": m.id,
@@ -877,6 +1073,9 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
             for m in sketch.markers
         ],
     }
+    # at the least version that states it: a sketch with no thickness and no column stays readable
+    # by a roqsim that predates them
+    result = stamp_sketch(result)
     if json_out:
         Path(json_out).write_text(json.dumps(result), encoding="utf-8")
     return result
@@ -941,6 +1140,7 @@ class _SketchApp:
         )
         self._move_ends = None  # (line, end) list sharing the point being dragged in move mode
         self._move_marker = None  # the Marker being dragged in move mode
+        self._move_column = None  # the Column being dragged in move mode
         self._mark_drag = None  # (Marker, press_px) while dragging a heading out of a fresh marker
         self._marker_entries = {}  # marker id -> its comment Entry (for focus-on-place)
         self._undo = []  # (lines, doors) snapshots for ↶
@@ -965,7 +1165,7 @@ class _SketchApp:
 
         self.mode_var = tk.StringVar(
             value="draw"
-        )  # draw | move | door | window | mark | delete (one at a time)
+        )  # draw | move | door | window | column | mark | delete (one at a time)
         self._build(title, message, comment)
         self._redraw()
 
@@ -1056,11 +1256,13 @@ class _SketchApp:
             self._panel_text(inner, message, ("TkDefaultFont", 10), pady=((2 if title else 12), 6))
 
         self._build_tool_row(inner)
+        self._build_thickness_row(inner)
 
         for title, attr in (
             ("Rooms", "room_frame"),
             ("Walls", "line_frame"),
             ("Doors and windows", "door_frame"),
+            ("Columns", "column_frame"),
             ("Markers", "marker_frame"),
         ):
             tk.Label(inner, text=title, bg=PANEL, fg=MUTED, anchor="w").pack(
@@ -1082,6 +1284,7 @@ class _SketchApp:
             ("Move", "move"),
             ("Door", "door"),
             ("Win", "window"),  # the row is narrow: "Window" would be clipped
+            ("Col", "column"),
             ("Mark", "mark"),
             ("Del", "delete"),
         ):
@@ -1120,6 +1323,50 @@ class _SketchApp:
                 bd=0,
             ).pack(side="left", expand=True, fill="x", padx=1, ipady=self._BTN_IPADY)
 
+    def _build_thickness_row(self, panel) -> None:
+        """*Wall thickness*: the thickness of the walls drawn next, empty for the default."""
+        tk = self.tk
+        row = tk.Frame(panel, bg=PANEL)
+        row.pack(fill="x", padx=12, pady=(6, 0))
+        tk.Label(
+            row, text="Wall thickness (m)", bg=PANEL, fg=MUTED, font=("TkDefaultFont", 8)
+        ).pack(side="left")
+        entry = self._small_entry(row, self.model.wall_thickness_m)
+        entry.pack(side="left", padx=(4, 0))
+        for seq in ("<Return>", "<FocusOut>"):
+            entry.bind(seq, lambda e, en=entry: self._apply_default_thickness(en))
+        self.thickness_entry = entry
+
+    def _small_entry(self, parent, value, width: int = 5):
+        entry = self.tk.Entry(
+            parent,
+            width=width,
+            bg=ENTRY_BG,
+            fg=FG,
+            insertbackground=FG,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=("TkDefaultFont", 8),
+        )
+        entry.insert(0, "" if value is None else f"{value:g}")
+        return entry
+
+    def _apply_default_thickness(self, entry) -> bool:
+        try:
+            text = entry.get().strip()
+        except self.tk.TclError:
+            return True
+        if (error := thickness_error(text)) is not None:
+            self.status.config(text=f"Wall thickness: {error}")
+            entry.delete(0, "end")
+            current = self.model.wall_thickness_m
+            entry.insert(0, "" if current is None else f"{current:g}")
+            return False
+        self.model.wall_thickness_m = None if text == "" else float(text)
+        self.status.config(text="")
+        return True
+
     def _on_mode_change(self) -> None:
         self.canvas.delete("door_preview")  # clear a stale door hover when leaving door mode
         self.canvas.delete("wall_preview")  # and a pending two-click wall
@@ -1138,7 +1385,11 @@ class _SketchApp:
 
     # -- undo/redo (snapshots of the whole model geometry) --
     def _snapshot(self):
-        return copy.deepcopy(self.model.lines), copy.deepcopy(self.model.doors)
+        return (
+            copy.deepcopy(self.model.lines),
+            copy.deepcopy(self.model.doors),
+            copy.deepcopy(self.model.columns),
+        )
 
     def _push_undo(self) -> None:
         self._undo.append(self._snapshot())
@@ -1149,7 +1400,7 @@ class _SketchApp:
             self.status.config(text="Nothing to undo.")
             return
         self._redo.append(self._snapshot())
-        self.model.lines, self.model.doors = self._undo.pop()
+        self.model.lines, self.model.doors, self.model.columns = self._undo.pop()
         self._after_history()
 
     def _redo_edit(self) -> None:
@@ -1157,7 +1408,7 @@ class _SketchApp:
             self.status.config(text="Nothing to redo.")
             return
         self._undo.append(self._snapshot())
-        self.model.lines, self.model.doors = self._redo.pop()
+        self.model.lines, self.model.doors, self.model.columns = self._redo.pop()
         self._after_history()
 
     def _after_history(self) -> None:
@@ -1193,6 +1444,9 @@ class _SketchApp:
         for m in self.model.markers:
             xs.append(m.x_m)
             ys.append(m.y_m)
+        for c in self.model.columns:
+            xs.append(c.x_m)
+            ys.append(c.y_m)
         return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
     def _fit_initial(self) -> None:
@@ -1205,7 +1459,9 @@ class _SketchApp:
             self._off_x, self._off_y = self.width / 2, self.height / 2  # origin at canvas centre
 
     def _has_content(self) -> bool:
-        return bool(self.model.lines or self.model.doors or self.model.markers)
+        return bool(
+            self.model.lines or self.model.doors or self.model.columns or self.model.markers
+        )
 
     # -- zoom / pan --
     def _on_wheel(self, event) -> None:
@@ -1237,6 +1493,8 @@ class _SketchApp:
             self._delete_at(event)
         elif mode in ("door", "window"):
             self._place_door(event)
+        elif mode == "column":
+            self._place_column(event)
         elif mode == "mark":
             self._begin_marker(event)
         elif mode == "move":
@@ -1252,6 +1510,10 @@ class _SketchApp:
             return
         if self._move_marker is not None:  # move mode: drag a marker
             self._move_marker.x_m, self._move_marker.y_m = self._to_m(event.x, event.y)
+            self._redraw()
+            return
+        if self._move_column is not None:  # move mode: drag a column by its centre
+            self._move_column.x_m, self._move_column.y_m = self._to_m(event.x, event.y)
             self._redraw()
             return
         if self._move_ends is not None:  # move mode: drag the shared point (all its endpoints)
@@ -1274,8 +1536,8 @@ class _SketchApp:
         if self._mark_drag is not None:  # finished dragging the marker's heading
             self._finish_marker()
             return
-        if self._move_marker is not None:
-            self._move_marker = None
+        if self._move_marker is not None or self._move_column is not None:
+            self._move_marker = self._move_column = None
             self._rebuild_rows()
             self._redraw()
             return
@@ -1336,6 +1598,25 @@ class _SketchApp:
         if marker is not None:
             self._push_undo()
             self._move_marker = marker
+            return
+        column = self.model.column_at(x_m, y_m, tol)
+        if column is not None:
+            self._push_undo()
+            self._move_column = column
+
+    # -- column mode: a click places a column centred there --
+    def _place_column(self, event) -> None:
+        self._push_undo()
+        self.model.add_column(*self._to_m(event.x, event.y))
+        self.status.config(text="")
+        self._rebuild_rows()
+        self._redraw()
+
+    def _delete_column(self, column_id: int) -> None:
+        self._push_undo()
+        self.model.delete_column(column_id)
+        self._rebuild_rows()
+        self._redraw()
 
     def _marker_at(self, x_m: float, y_m: float, tol_m: float) -> Marker | None:
         for m in reversed(self.model.markers):  # topmost wins
@@ -1548,6 +1829,11 @@ class _SketchApp:
             self._rebuild_rows()
             self._redraw()
             return
+        column = self.model.column_at(x_m, y_m, tol)
+        if column is not None:
+            self._delete_column(column.id)
+            self.status.config(text="")
+            return
         for d in reversed(
             self.model.doors
         ):  # a door sits on top of its wall -> erase only the door
@@ -1580,6 +1866,7 @@ class _SketchApp:
         self._draw_grid()
         self._draw_rooms()
         self._draw_lines()
+        self._draw_columns()
         self._draw_doors()
         self._draw_markers()
         self._draw_legend()
@@ -1639,7 +1926,11 @@ class _SketchApp:
             hexc = rgba_hex(color_for(line.id))
             x0, y0 = self._to_px(*line.endpoint(0))
             x1, y1 = self._to_px(*line.endpoint(1))
-            self.canvas.create_line(x0, y0, x1, y1, fill=hexc, width=2)
+            # a band as thick as the wall, so outer walls and partitions read apart at any zoom
+            thick = line.thickness_m if line.thickness_m is not None else _DRAWN_THICKNESS_M
+            self.canvas.create_line(
+                x0, y0, x1, y1, fill=hexc, width=max(2.0, thick * self._scale), capstyle="butt"
+            )
             self._dot(x0, y0, hexc)
             self._dot(x1, y1, hexc)
             self.canvas.create_text(
@@ -1648,6 +1939,20 @@ class _SketchApp:
                 text=str(line.id),
                 fill=hexc,
                 font=("TkDefaultFont", 9, "bold"),
+            )
+
+    def _draw_columns(self) -> None:
+        for col in self.model.columns:
+            flat = [c for p in col.footprint() for c in self._to_px(*p)]
+            self.canvas.create_polygon(*flat, fill="#c8c8c8", outline="#141414")
+            x, y = self._to_px(col.x_m, col.y_m)
+            self.canvas.create_text(
+                x + 10,
+                y - 10,
+                text=f"C{col.id}",
+                fill="#c8c8c8",
+                anchor="w",
+                font=("TkDefaultFont", 8, "bold"),
             )
 
     def _draw_markers(self) -> None:
@@ -1682,6 +1987,7 @@ class _SketchApp:
         self._rebuild_room_rows()
         self._rebuild_line_rows()
         self._rebuild_opening_rows()
+        self._rebuild_column_rows()
         # markers carry an editable comment (the prop name); keep the entries for focus-on-place.
         self._marker_entries = build_point_rows(
             self.tk, self.marker_frame, self.model.markers, self._delete_marker
@@ -1732,6 +2038,91 @@ class _SketchApp:
                 for seq in ("<Return>", "<FocusOut>"):
                     entry.bind(seq, lambda e, d=door, f=fields: self._apply_window_dims(d, f))
             self._window_fields.append((door, fields))
+
+    def _rebuild_column_rows(self) -> None:
+        """One row per column, editing its width, depth and yaw, or a diameter for a round one."""
+        tk = self.tk
+        build_point_rows(
+            tk, self.column_frame, self.model.columns, self._delete_column, with_comment=False
+        )
+        self._column_fields = []
+        for col, row in zip(self.model.columns, self.column_frame.winfo_children(), strict=True):
+            dims = tk.Frame(row, bg=PANEL)
+            dims.pack(fill="x", pady=(2, 0))
+            round_ = col.diameter_m is not None
+            fields = {}
+            for key, value in (
+                ("width", None if round_ else col.width_m),
+                ("depth", None if round_ else col.depth_m),
+                ("yaw", None if round_ else col.yaw_deg),
+                ("ø", col.diameter_m),
+            ):
+                tk.Label(dims, text=key, bg=PANEL, fg=MUTED, font=("TkDefaultFont", 8)).pack(
+                    side="left", padx=(0, 2)
+                )
+                entry = self._small_entry(dims, value, width=4)
+                entry.pack(side="left", padx=(0, 4))
+                fields[key] = entry
+            for entry in fields.values():
+                for seq in ("<Return>", "<FocusOut>"):
+                    entry.bind(seq, lambda e, c=col, f=fields: self._apply_column_dims(c, f))
+            self._column_fields.append((col, fields))
+
+    def _apply_column_dims(self, col: Column, fields: dict) -> bool:
+        """Take a column row's typed dimensions, or say why not and show the kept values."""
+        if not any(c is col for c in self.model.columns):
+            return True
+        try:
+            values = {k: e.get().strip() for k, e in fields.items()}
+        except self.tk.TclError:
+            return True
+        error = column_dims_error(values["width"], values["depth"], values["yaw"], values["ø"])
+        if error is not None:
+            self.status.config(text=f"C{col.id}: {error}")
+            round_ = col.diameter_m is not None
+            kept = {
+                "width": None if round_ else col.width_m,
+                "depth": None if round_ else col.depth_m,
+                "yaw": None if round_ else col.yaw_deg,
+                "ø": col.diameter_m,
+            }
+            for key, entry in fields.items():
+                entry.delete(0, "end")
+                entry.insert(0, "" if kept[key] is None else f"{kept[key]:g}")
+            return False
+        if values["ø"]:
+            new = (col.width_m, col.depth_m, col.yaw_deg, float(values["ø"]))
+        else:
+            yaw = float(values["yaw"]) if values["yaw"] else 0.0
+            new = (float(values["width"]), float(values["depth"]), yaw, None)
+        if new == (col.width_m, col.depth_m, col.yaw_deg, col.diameter_m):
+            return True
+        self._push_undo()
+        col.width_m, col.depth_m, col.yaw_deg, col.diameter_m = new
+        self.status.config(text="")
+        self._redraw()
+        return True
+
+    def _apply_line_thickness(self, line: Line, entry) -> bool:
+        """Take a wall row's typed thickness (empty: the default), or say why not."""
+        if not any(ln is line for ln in self.model.lines):
+            return True
+        try:
+            text = entry.get().strip()
+        except self.tk.TclError:
+            return True
+        if (error := thickness_error(text)) is not None:
+            self.status.config(text=f"Wall {line.id}: {error}")
+            entry.delete(0, "end")
+            entry.insert(0, "" if line.thickness_m is None else f"{line.thickness_m:g}")
+            return False
+        new = None if text == "" else float(text)
+        if new != line.thickness_m:
+            self._push_undo()
+            self.model.set_line_thickness(line.id, text)
+            self._redraw()
+        self.status.config(text="")
+        return True
 
     def _apply_window_dims(self, door: Door, fields: dict) -> bool:
         """Take a window row's typed width/sill/head, or say why not and show the kept values.
@@ -1818,6 +2209,7 @@ class _SketchApp:
         tk = self.tk
         for child in self.line_frame.winfo_children():
             child.destroy()
+        self._line_fields = []  # (line, its thickness entry), read again on Send
         for line in self.model.lines:
             hexc = rgba_hex(color_for(line.id))
             row = tk.Frame(self.line_frame, bg=PANEL)
@@ -1840,6 +2232,15 @@ class _SketchApp:
                 pady=0,
                 font=("TkDefaultFont", 9),
             ).pack(side="right")
+            # its thickness, empty for the generator's default
+            entry = self._small_entry(row, line.thickness_m, width=4)
+            entry.pack(side="right", padx=(2, 2))
+            for seq in ("<Return>", "<FocusOut>"):
+                entry.bind(seq, lambda e, ln=line, en=entry: self._apply_line_thickness(ln, en))
+            self._line_fields.append((line, entry))
+            tk.Label(row, text="t", bg=PANEL, fg=MUTED, font=("TkDefaultFont", 8)).pack(
+                side="right"
+            )
             # the wall's length in metres, right after its id.
             tk.Label(
                 row,
@@ -1875,6 +2276,12 @@ class _SketchApp:
         # A value typed into a window row and not yet confirmed (Send takes no focus) is taken
         # now; one the generator would refuse keeps the window open with the reason shown.
         if not all(self._apply_window_dims(d, f) for d, f in list(self._window_fields)):
+            return
+        if not all(self._apply_line_thickness(ln, e) for ln, e in list(self._line_fields)):
+            return
+        if not all(self._apply_column_dims(c, f) for c, f in list(self._column_fields)):
+            return
+        if not self._apply_default_thickness(self.thickness_entry):
             return
         self.model.description = self.description.get("1.0", "end-1c").strip()
         write_result(self.json_out, self.comment.get("1.0", "end-1c"), self.model)

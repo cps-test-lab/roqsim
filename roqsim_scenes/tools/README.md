@@ -21,6 +21,7 @@ published format   sdf-to-scene / usd-to-scene   ->  scene.json + world-space OB
 occupancy grid     gridmap-to-world              ->  world YAML + map.pgm/map.yaml   (obstacles)
                    gridmap-to-floorplan          ->  floorplan.json                  (architecture)
 a drawn plan       dxf-to-floorplan              ->  floorplan.json
+a building's meshes  meshes-to-floorplan         ->  floorplan.json + doors_map.json + report.json
 only a picture     mapimage-to-floorplan         ->  floorplan.json
 
 then:  floorplan.json --floorplan-to-world-->  scene + world
