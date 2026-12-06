@@ -2558,8 +2558,8 @@ only for a robot spawned at the map origin facing ``+x``.
 
 **Odometry describes the instant of its stamp's other outputs** (architecture §2, "One instant per
 step"): the step's start, or its end under ``rk4``. A wheeled base reads its wheels and steering at
-that instant (``ctx.step_start``) and adds each step's velocity of it times ``dt``. Under every
-integrator but ``rk4``, whose semi-implicit update reaches the start pose the same way,
+that instant (``ctx.step_start``) and adds each step's velocity of it times ``dt``. Every
+integrator but ``rk4`` updates positions semi-implicitly, reaching the start pose the same way, so
 ``odom``, ``joint_states``, the scan and the ground truth of one stamp describe one instant, one
 physics step before the stamp; under ``rk4`` the sum reaches the poses' instant to first order in
 ``dt``. A legged base's pose is the body pose ``mj_step`` left and its twist that instant's
