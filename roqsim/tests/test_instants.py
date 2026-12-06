@@ -74,6 +74,22 @@ class PoseReader(_Box):
         self._ctx = ctx
 
 
+class SensorReader(_Box):
+    def build(self, spec, ctx):
+        super().build(spec, ctx)
+        site = spec.body(f"{self.name}_box").add_site(name=f"{self.name}_site")
+        sensor = spec.add_sensor(name=f"{self.name}_pos", type=mujoco.mjtSensor.mjSENS_FRAMEPOS)
+        sensor.objtype = mujoco.mjtObj.mjOBJ_SITE
+        sensor.objname = site.name
+
+    def configure(self, ctx):
+        self._ctx = ctx
+
+    @endpoint.out(rate=50.0)
+    def sensed(self) -> float:
+        return float(self._ctx.data.sensordata[-1])
+
+
 class Status(_Box):
     @endpoint.out(rate=50.0)
     def mode(self) -> str:
@@ -86,9 +102,9 @@ class Writer(_Box):
 """
 
 
-def _world(tmp_path, *components: str):
+def _world(tmp_path, *components: str, sim: str = "{}"):
     (tmp_path / "fixture_plugins.py").write_text(PLUGINS, encoding="utf-8")
-    lines = ["sim: {}", "components:"]
+    lines = [f"sim: {sim}", "components:"]
     for i, name in enumerate(components):
         lines.append(f"  - fixture_plugins.py:{name}: {{}}")
         lines.append(f"    name: p{i}")
@@ -113,6 +129,20 @@ def test_an_output_read_from_the_steps_end_is_found_and_one_from_its_start_is_no
     assert "ctx.step_start" in found.messages()[0]
 
 
+def test_under_rk4_the_probe_follows_the_poses_and_sets_sensor_data_apart(tmp_path):
+    """RK4 leaves the poses at the step's end and sensor data at its start: a pose and a joint read
+    from ctx.step_start follow the outputs' instant, and the sensor data does not."""
+    world = _world(tmp_path, "PoseReader", "StartReader", "SensorReader", sim="{integrator: rk4}")
+    with _engine(world) as engine:
+        engine.reset()
+        assert end_reads(engine).ok
+        assert start_reads(engine) == {
+            "p0/height": "follows",
+            "p1/position": "follows",
+            "p2/sensed": "unaffected",
+        }
+
+
 def test_a_post_step_writing_the_state_is_a_finding(tmp_path):
     with _engine(_world(tmp_path, "Writer")) as engine:
         engine.reset()
@@ -125,8 +155,8 @@ def test_the_start_probe_tells_a_pose_and_a_joint_from_a_status(tmp_path):
     with _engine(_world(tmp_path, "PoseReader", "StartReader", "Status")) as engine:
         engine.reset()
         assert start_reads(engine) == {
-            "p0/height": "start",
-            "p1/position": "start",
+            "p0/height": "follows",
+            "p1/position": "follows",
             "p2/mode": "unaffected",
         }
 

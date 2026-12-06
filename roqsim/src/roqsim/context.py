@@ -624,9 +624,9 @@ class SimContext:
         #: :mod:`roqsim.instants` hides the step's end from the step's outputs.
         self.after_physics: list[Callable[[SimContext], None]] = []
 
-        #: The state the last step started from (:mod:`roqsim.step_start`): the instant every output
-        #: of the step describes. An output reads joint state here, never from ``data.qpos``,
-        #: ``data.qvel`` or ``data.act``, which after ``mj_step`` are the step's end.
+        #: The joint state of the instant every output of the last step describes, the instant of
+        #: its poses (:mod:`roqsim.step_start`). An output reads joint state here, never from
+        #: ``data.qpos``, ``data.qvel`` or ``data.act``, which after ``mj_step`` are the step's end.
         from .step_start import StepStart
 
         self.step_start = StepStart()

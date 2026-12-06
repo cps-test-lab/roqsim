@@ -160,7 +160,7 @@ class PushButtonPlugin(Plugin):
         self.count = 0
 
     def post_step(self, ctx: SimContext) -> None:
-        # As the step started (ctx.step_start), the instant of the step's other outputs.
+        # At the instant of the step's other outputs (ctx.step_start).
         self.travel_now = float(ctx.step_start.qpos[self._qadr])
         s = self.settings
         # a snap action: pressed past the threshold, released only back under the release point, so a

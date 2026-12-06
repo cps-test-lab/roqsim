@@ -151,8 +151,9 @@ class JointStatePublisherPlugin(Plugin):
         self._read(ctx.data.qpos, ctx.data.qvel, ctx.data)
 
     def post_step(self, ctx: SimContext) -> None:
-        # The state the step started from, the instant of the step's poses, scans and frames: after
-        # mj_step, data.qpos and data.qvel are the step's end (architecture §2).
+        # The instant of the step's poses, scans and frames (ctx.step_start: the step's start, its
+        # end under rk4); after mj_step, data.qpos and data.qvel are the step's end (architecture
+        # §2).
         self._read(ctx.step_start.qpos, ctx.step_start.qvel, ctx.data)
 
     def _read(self, qpos, qvel, d) -> None:
@@ -160,5 +161,6 @@ class JointStatePublisherPlugin(Plugin):
         self._pos[:] = qpos[self._qpos]
         self._vel[:] = qvel[self._dof]
         # The generalised actuator force on each DOF: what a real driver reports as effort for
-        # a driven joint, and zero for a passive one. Computed inside mj_step, so the step's start.
+        # a driven joint, and zero for a passive one. Computed inside mj_step: the step's start,
+        # under rk4 too.
         self._eff[:] = d.qfrc_actuator[self._dof]

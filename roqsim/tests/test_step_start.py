@@ -9,8 +9,8 @@ from roqsim.config import load_config_from_dict
 from roqsim.engine import Engine
 
 
-def _engine():
-    engine = Engine(load_config_from_dict({"sim": {}, "components": [{"dummy": {}, "name": "d"}]}))
+def _engine(**sim):
+    engine = Engine(load_config_from_dict({"sim": sim, "components": [{"dummy": {}, "name": "d"}]}))
     engine.ctx.seed = 1
     return engine
 
@@ -66,3 +66,25 @@ def test_its_arrays_are_read_only():
         for array in (engine.ctx.step_start.qpos, engine.ctx.step_start.qvel):
             with pytest.raises(ValueError):
                 array[0] = 1.0
+
+
+def test_under_rk4_it_is_the_steps_end_the_instant_rk4_leaves_the_poses_at():
+    """RK4's mj_step leaves the poses at the step's end -- as its last stage computed them, within
+    a fraction of the step's travel -- so the outputs describe the end, and the engine takes
+    ctx.step_start right after mj_step."""
+    with _engine(integrator="rk4") as engine:
+        engine.reset()
+        ctx = engine.ctx
+        assert ctx.step_start.after_step
+        seen = []
+        ctx.before_physics.append(lambda c: seen.append(c.data.qpos.copy()))
+        ctx.post(_push)
+        for _ in range(5):
+            engine.step()
+            np.testing.assert_array_equal(ctx.step_start.qpos, ctx.data.qpos)
+            assert not np.array_equal(ctx.step_start.qpos, seen[-1]), "the step moved the box"
+            assert ctx.step_start.time == ctx.sim_time
+            body = ctx.model.body("d_box").id
+            to_end = np.abs(ctx.data.xpos[body] - ctx.step_start.qpos[:3]).max()
+            to_start = np.abs(ctx.data.xpos[body] - seen[-1][:3]).max()
+            assert to_end < 0.05 * to_start

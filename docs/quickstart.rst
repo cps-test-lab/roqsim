@@ -248,14 +248,17 @@ it. A world that passes can still behave wrongly, but it cannot fail to *start*,
 failure worth catching before a campaign queues a thousand of them.
 
 Once a world resets, the check steps it, briefly, to judge its outputs' instants: every output of
-a step describes the state the step started from (architecture, "One instant per step"), and a
-plugin that reads ``data.qpos``, ``qvel`` or ``act`` after the step publishes the step's end beside
-a scan and a ground truth of its start. On the engine already loaded -- no second one is built --
-it replays the first 0.05 s of a run three times, the last with the step's end hidden from the
-outputs, and names every output that changed and every ``post_step`` that wrote the state::
+a step describes the instant of the poses -- the state the step started from, or its end under
+``rk4`` (architecture, "One instant per step") -- and reads joint state from ``ctx.step_start``.
+A plugin that reads ``data.qpos``, ``qvel`` or ``act`` after the step publishes the step's end
+beside a scan and a ground truth of its start. On the engine already loaded -- no second one is
+built -- it replays the first 0.05 s of a run three times, the last with ``data``'s joint state
+hidden from the outputs, and names every output that changed and every ``post_step`` that wrote
+the state::
 
    WARN  [instants] robot/arm/joint_states (robot.arm) reads the step's end: its value changed from
-         step 1 with qpos/qvel/act after mj_step hidden; read joint state from ctx.step_start instead
+         step 1 with data's qpos/qvel/act after mj_step hidden; read joint state from
+         ctx.step_start instead
 
 A finding is a warning, so it never changes ``ok`` or the exit status of a world that loads. The
 report's ``instants`` gives the steps judged and the seconds it took -- a few hundredths on most

@@ -2556,13 +2556,15 @@ height, so ``base_link`` stands where the robot does. The true pose is not in ``
 core pose endpoint ``sim/entities/<name>/pose`` and the run's recording (:doc:`ground_truth`). A ``map -> odom`` identity is therefore right
 only for a robot spawned at the map origin facing ``+x``.
 
-**Odometry describes the instant of its stamp's other outputs.** A wheeled base reads its wheels
-and steering as the step started (``ctx.step_start``) and adds each step's start velocity times
-``dt``: as MuJoCo's semi-implicit Euler gives the start pose that way, ``odom``, ``joint_states``,
-the scan and the ground truth of one stamp describe one instant, one physics step before the stamp
-(architecture §2, "One instant per step"). A legged base's pose is the body pose ``mj_step``
-computed and its twist the start state's (:func:`roqsim.odometry.planar_odom` takes both), and the
-quadrotor senses its ``odom`` after the step for the same reason.
+**Odometry describes the instant of its stamp's other outputs** (architecture §2, "One instant per
+step"): the step's start, or its end under ``rk4``. A wheeled base reads its wheels and steering at
+that instant (``ctx.step_start``) and adds each step's velocity of it times ``dt``. Under ``euler``,
+``implicit`` and ``implicitfast``, whose semi-implicit update reaches the start pose the same way,
+``odom``, ``joint_states``, the scan and the ground truth of one stamp describe one instant, one
+physics step before the stamp; under ``rk4`` the sum reaches the poses' instant to first order in
+``dt``. A legged base's pose is the body pose ``mj_step`` left and its twist that instant's
+(:func:`roqsim.odometry.planar_odom` takes both), and the quadrotor senses its ``odom`` after the
+step for the same reason.
 
 **A command expires.** ``cmd_vel_timeout`` (seconds of sim time) is how long a command holds; once
 the last one is older, the robot stops, through the same limits as any command to zero; a

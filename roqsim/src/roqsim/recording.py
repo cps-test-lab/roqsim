@@ -413,7 +413,8 @@ class Recording:
         mujoco.mj_forward(model, self._data)
         self._data.time = t
         if ctx is not None:
-            # The state the step started from, as the live step kept it for its outputs.
+            # The state the step started from, as a live step under euler/implicit/implicitfast
+            # kept it for its outputs.
             ctx.step_start.take(self._data)
         # As mj_step advances it, so the stamp is the run's to the last bit.
         self._data.time += model.opt.timestep

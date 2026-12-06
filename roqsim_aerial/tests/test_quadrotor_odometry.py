@@ -19,9 +19,9 @@ X0, Y0, YAW0 = 1.5, -1.0, 2.0
 HOVER = [X0, Y0, 1.0]
 
 
-def _flown(**controller):
+def _flown(integrator="rk4", **controller):
     world = {
-        "sim": {"integrator": "rk4", "density": 1.225, "viscosity": 1.8e-5},
+        "sim": {"integrator": integrator, "density": 1.225, "viscosity": 1.8e-5},
         "components": [
             {
                 "spawn_robot": {
@@ -108,21 +108,28 @@ def test_reset_clears_the_velocity_command():
         engine.shutdown()
 
 
-def test_odometry_is_the_pose_of_the_step_it_is_stamped_with():
-    """odom describes the state the step just taken started from -- the pose mj_step computed, in
-    data after the step -- like every other output of that step, not the previous step's start,
-    which the controller sensed in pre_step (architecture §2, "One instant per step")."""
-    engine, controller = _flown()
+@pytest.mark.parametrize("integrator, instant", [("rk4", "end"), ("implicitfast", "start")])
+def test_odometry_is_the_instant_the_poses_describe(integrator, instant):
+    """odom describes the instant every output of the step describes, the instant of the poses
+    mj_step leaves: the state the step started from under implicitfast, its end under rk4
+    (architecture §2, "One instant per step"). The base's free-joint position before and after the
+    step tells the two apart; the previous step's start, two steps before the stamp, is neither."""
+    engine, controller = _flown(integrator=integrator)
     try:
         ctx = engine.ctx
-        body = controller._bid  # the body it flies
+        m = ctx.model
+        qadr = int(m.jnt_qposadr[m.body_jntadr[controller._bid]])  # the flown body's free joint
         frame = controller._odom_frame
+        before = {}
+        ctx.before_physics.append(lambda c: before.update(q=c.data.qpos[qadr : qadr + 3].copy()))
         climbed = False
         for _ in range(400):  # the climb to the hover height: the drone moves every step
             engine.step()
-            expected = np.array(frame.position(ctx.data.xpos[body]))
-            np.testing.assert_allclose(_xyz(controller), expected, atol=1e-12)
-            climbed |= bool(expected[2] > 0.05)
-        assert climbed
+            states = {"start": before["q"], "end": ctx.data.qpos[qadr : qadr + 3]}
+            expected = np.array(frame.position(states[instant]))
+            other = np.array(frame.position(states["end" if instant == "start" else "start"]))
+            np.testing.assert_allclose(_xyz(controller), expected, atol=1e-9)
+            climbed |= bool(np.abs(expected - other).max() > 1e-6)
+        assert climbed, "the drone moved within a step, so the two instants differ"
     finally:
         engine.shutdown()

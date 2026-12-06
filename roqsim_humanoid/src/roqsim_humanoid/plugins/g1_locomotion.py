@@ -419,8 +419,8 @@ class G1LocomotionPlugin(Plugin):
         )
 
     def read_joint_states(self):
-        # Computed on demand (see read_odom), as the step started (ctx.step_start). Fancy-indexing
-        # qpos/qvel returns fresh arrays.
+        # Computed on demand (see read_odom), at the outputs' instant (ctx.step_start).
+        # Fancy-indexing qpos/qvel returns fresh arrays.
         s = self._ctx.step_start
         return (LEG_JOINTS, s.qpos[self._leg_qadr], s.qvel[self._leg_dadr])
 

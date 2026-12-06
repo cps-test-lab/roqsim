@@ -244,8 +244,8 @@ class GnssPlugin(Plugin):
         self._fix = None
 
     def post_step(self, ctx: SimContext) -> None:
-        """Sample after the step, from the poses ``mj_step`` computed: the state the step started
-        from, the instant of every output of the step (architecture §2, "One instant per step")."""
+        """Sample after the step, from the poses ``mj_step`` left: the instant of every output of
+        the step, its start or its end under ``rk4`` (architecture §2, "One instant per step")."""
         # A thousandth of a step short still counts, as for every other sensor: float drift in the
         # summed clock would otherwise push a period the timestep divides to the step after it.
         if ctx.sim_time - self._last_sample < 1.0 / float(self.cfg("rate")) - 1e-3 * ctx.dt:

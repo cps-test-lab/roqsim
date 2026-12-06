@@ -400,9 +400,10 @@ class DiffDrivePlugin(Plugin):
             ctx.data.ctrl[aid] = sign * self._cmd_wr
 
     def post_step(self, ctx: SimContext) -> None:
-        # The state the step started from, the instant of the step's poses and scan: after
-        # mj_step, data.qpos/qvel are the step's end (architecture §2). Summing each step's start
-        # velocity times dt gives the start pose, as MuJoCo's semi-implicit Euler does.
+        # The instant of the step's poses and scan (ctx.step_start: the step's start, its end under
+        # rk4); after mj_step, data.qpos/qvel are the step's end (architecture §2). Summing each
+        # step's velocity of that instant times dt gives the start pose, as the semi-implicit
+        # update of euler/implicit/implicitfast does; under rk4, the end pose to first order.
         m, d = ctx.model, ctx.step_start
         # Per-side wheel angular velocity: average across that side's wheels (>1 for skid-steer).
         # The same roll signs the command used, so odometry reads the wheel the way it was driven.

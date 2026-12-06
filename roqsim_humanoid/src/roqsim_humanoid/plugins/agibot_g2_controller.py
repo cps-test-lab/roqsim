@@ -128,7 +128,7 @@ class AgibotG2ControllerPlugin(Plugin):
         self.set_targets(names, positions)
 
     def read_joint_states(self):
-        # As the step started (ctx.step_start), the instant of the step's other outputs.
+        # At the instant of the step's other outputs (ctx.step_start).
         m, s = self._ctx.model, self._ctx.step_start
         pos = np.array([s.qpos[m.jnt_qposadr[j]] for j in self._jids])
         vel = np.array([s.qvel[m.jnt_dofadr[j]] for j in self._jids])

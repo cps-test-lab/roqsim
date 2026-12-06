@@ -62,12 +62,12 @@ does not run.
 
 It steps the simulation only to judge its outputs' instants, after everything else is known:
 ``instants`` replays the first ``0.05`` s of a run three times on the engine already set up and
-names every output that reads the step's end -- ``data.qpos``, ``qvel`` or ``act`` after
-``mj_step`` -- rather than the state the step started from (:mod:`roqsim.instants`; architecture
-§2, "One instant per step"). It builds no second engine, its findings are warnings (``check:
-instants``), never a problem, so the exit status and ``ok`` stay what the load decides, and
-``instants`` in the report gives the steps judged and the seconds it took. ``--no-instants`` skips
-it (``{"skipped": true}``).
+names every output that reads ``data.qpos``, ``qvel`` or ``act`` after ``mj_step`` -- the step's
+end -- rather than ``ctx.step_start``, the instant of the poses (:mod:`roqsim.instants`;
+architecture §2, "One instant per step"). It builds no second engine, its findings are warnings
+(``check: instants``), never a problem, so the exit status and ``ok`` stay what the load decides,
+and ``instants`` in the report gives the steps judged and the seconds it took. ``--no-instants``
+skips it (``{"skipped": true}``).
 A world that passes here can still behave wrongly; what it cannot do is fail to start, which is the
 failure worth catching before a campaign queues a thousand of them.
 

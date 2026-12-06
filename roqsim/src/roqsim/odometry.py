@@ -104,9 +104,10 @@ def planar_odom(frame: SpawnFrame, data, start, body: int, dof: int) -> tuple[fl
     ``body`` is the base body and ``dof`` the first dof of its free joint, whose linear velocity is
     world-frame and angular velocity body-frame. The trailing ``z`` is the base height.
 
-    One instant, the state the step just taken started from: the pose from *data*'s body pose,
-    which ``mj_step`` computed at the step's start, and the twist from *start* (``ctx.step_start``),
-    not from ``data.qvel``, which after ``mj_step`` is the step's end (architecture §2).
+    One instant, the one every output of the step describes: the pose from *data*'s body pose as
+    ``mj_step`` left it (the step's start, its end under ``rk4``), and the twist from *start*
+    (``ctx.step_start``, that instant's state), not from ``data.qvel``, which after ``mj_step`` is
+    the step's end (architecture §2).
     """
     quat = data.xquat[body]
     x, y, z = frame.position(data.xpos[body])

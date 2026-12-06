@@ -1,17 +1,24 @@
-"""The state the last step started from: the instant every output of a step describes.
+"""The joint state of the instant every output of a step describes: the instant of the poses.
 
-After ``mj_step``, ``data`` holds two instants. ``qpos``, ``qvel``, ``act`` and ``time`` are the
-step's end; everything ``mj_forward`` computed inside the step -- body, site, geom and camera poses,
-``cvel``, ``sensordata``, contacts, the generalised forces -- is the state the step started from. A
-step's outputs describe that start state (architecture §2, "One instant per step"), so a plugin that
-publishes joint state reads it here, where the engine keeps a copy of it, and never from
-``data.qpos``, ``data.qvel`` or ``data.act`` in ``post_step`` or an endpoint's reader.
+After ``mj_step``, ``data.qpos``, ``qvel``, ``act`` and ``time`` are the step's end, and the poses
+MuJoCo leaves -- body, site, geom and camera poses, ``cvel``, contacts -- depend on the integrator:
+
+* under ``euler``, ``implicit`` and ``implicitfast`` they, ``sensordata`` and the generalised forces
+  are what ``mj_forward`` computed inside the step, the state the step started from;
+* under ``rk4`` they are the step's end, as RK4's last stage computes them (a small fraction of the
+  step's travel from the end where contacts act), while ``sensordata`` is still the step's start.
+
+A step's outputs describe the instant of the poses (architecture §2, "One instant per step"), so a
+plugin that publishes joint state reads it here, where the engine keeps it, and never from
+``data.qpos``, ``data.qvel`` or ``data.act`` in ``post_step`` or an endpoint's reader: the rule
+holds under every integrator.
 
 The engine fills it (:meth:`StepStart.take`) between the last ``pre_step`` and ``mj_step`` -- the
-state ``mj_step`` receives, commands and controller writes included -- and wherever it leaves
-``data`` consistent at one moment: after ``setup()``'s and ``reset()``'s closing ``mj_forward`` and
-after an ``idle()`` that ran a command. Inside ``pre_step`` it still holds the previous step's start:
-a controller reads ``data.qpos``, the state it is about to step.
+state ``mj_step`` receives, commands and controller writes included -- or, under ``rk4``
+(:attr:`StepStart.after_step`), right after ``mj_step``; and wherever it leaves ``data`` consistent
+at one moment: after ``setup()``'s and ``reset()``'s closing ``mj_forward`` and after an ``idle()``
+that ran a command. Inside ``pre_step`` it holds the previous step's instant: a controller reads
+``data.qpos``, the state it is about to step.
 
 Its arrays are read-only views of buffers the engine owns, refilled in place: a reader that keeps
 one across steps keeps a view that changes, and copies what it means to hold.
@@ -19,32 +26,38 @@ one across steps keeps a view that changes, and copies what it means to hold.
 
 from __future__ import annotations
 
+import mujoco
 import numpy as np
 
 
 class StepStart:
-    """Joint positions, velocities, actuator activations and time of the last step's start."""
+    """Joint positions, velocities, actuator activations and time of the instant the poses
+    describe: the start of the last step, or its end under ``rk4``."""
 
     def __init__(self) -> None:
+        #: Whether it is filled after ``mj_step`` (``rk4``, which leaves the poses at the step's
+        #: end) rather than before it.
+        self.after_step = False
         self._bind(0, 0, 0)
 
     def _bind(self, nq: int, nv: int, na: int) -> None:
         self._qpos = np.zeros(nq)
         self._qvel = np.zeros(nv)
         self._act = np.zeros(na)
-        #: ``data.qpos`` as the step started (read-only).
+        #: ``data.qpos`` at the instant (read-only).
         self.qpos = _read_only(self._qpos)
-        #: ``data.qvel`` as the step started (read-only).
+        #: ``data.qvel`` at the instant (read-only).
         self.qvel = _read_only(self._qvel)
-        #: ``data.act`` as the step started (read-only).
+        #: ``data.act`` at the instant (read-only).
         self.act = _read_only(self._act)
-        #: ``data.time`` as the step started: the instant the outputs describe, one physics step
-        #: before their stamp (``ctx.sim_time``).
+        #: ``data.time`` at the instant: one physics step before the outputs' stamp
+        #: (``ctx.sim_time``), or the stamp itself under ``rk4``.
         self.time = 0.0
 
     def bind(self, model) -> None:
-        """Size the buffers for *model*; called once the model is compiled."""
+        """Size the buffers for *model*, and take its integrator; called once the model compiles."""
         self._bind(int(model.nq), int(model.nv), int(model.na))
+        self.after_step = int(model.opt.integrator) == int(mujoco.mjtIntegrator.mjINT_RK4)
 
     def take(self, data) -> None:
         """Copy the state *data* holds now."""

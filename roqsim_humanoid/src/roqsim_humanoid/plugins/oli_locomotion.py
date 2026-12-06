@@ -257,7 +257,7 @@ class OliLocomotionPlugin(Plugin):
         )
 
     def read_joint_states(self):
-        # As the step started (ctx.step_start), the instant of the step's other outputs.
+        # At the instant of the step's other outputs (ctx.step_start).
         s = self._ctx.step_start
         return (JOINTS, s.qpos[self._qadr], s.qvel[self._dadr])
 

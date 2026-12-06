@@ -344,9 +344,9 @@ class QuadrotorControllerPlugin(Plugin):
         return pos, rot, vel, omega
 
     def post_step(self, ctx: SimContext) -> None:
-        # What odom reports: the pose and twist mj_step computed, the state the step started from
-        # and the instant of the step's other outputs. Sensed in pre_step alone, it would be the
-        # previous step's start, two steps before its stamp. The next pre_step senses the same.
+        # What odom reports: the pose and twist mj_step left, the instant of the step's other
+        # outputs (the step's start, its end under rk4). Sensed in pre_step alone, it would be the
+        # previous step's instant. The next pre_step senses the same.
         self._sense(ctx.model, ctx.data)
 
     def pre_step(self, ctx: SimContext) -> None:

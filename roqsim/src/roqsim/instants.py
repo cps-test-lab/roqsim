@@ -1,10 +1,12 @@
 """Which outputs read the step's end? The check that every output describes one instant.
 
-Every output of a step describes the state the step started from (architecture §2, "One instant
-per step"): ``data``'s poses, sensor data and contacts, and ``ctx.step_start`` for joint state.
-After ``mj_step``, ``data.qpos``, ``data.qvel`` and ``data.act`` are the step's end, so an output
-that reads them describes another instant than the frame, the scan and the ground truth stamped
-with it.
+Every output of a step describes the instant of the poses MuJoCo leaves after ``mj_step``
+(architecture §2, "One instant per step"): the state the step started from under ``euler``,
+``implicit`` and ``implicitfast``, the step's end under ``rk4``. An output reads ``data``'s poses,
+contacts and sensor data, and ``ctx.step_start`` for joint state, which holds that instant under
+every integrator. After ``mj_step``, ``data.qpos``, ``data.qvel`` and ``data.act`` are the step's
+end, so an output that reads them there describes another instant than the frame, the scan and the
+ground truth stamped with it under the first three, and breaks the rule under any.
 
 :func:`end_reads` finds such outputs on any world, by behaviour rather than by reading code: it
 names no plugin, world or payload field, so it holds a plugin outside this package to the rule by
@@ -15,9 +17,10 @@ step, as a transport would:
 1. plain;
 2. plain again -- an endpoint that differs from pass 1 does not replay after a reset (a value
    carried across runs, a wall clock) and is set aside, named, rather than judged;
-3. with the step's end hidden: between ``mj_step`` and the render tick (``ctx.after_physics``)
-   ``qpos``, ``qvel`` and ``act`` are perturbed, and they are restored once the step's outputs
-   are read. An endpoint that differs from pass 2 read them: that is a finding.
+3. with ``data``'s joint state hidden: between ``mj_step`` and the render tick
+   (``ctx.after_physics``, after ``ctx.step_start`` is taken under every integrator) ``qpos``,
+   ``qvel`` and ``act`` are perturbed, and they are restored once the step's outputs are read. An
+   endpoint that differs from pass 2 read them: that is a finding.
 
 A ``post_step`` that writes ``qpos``, ``qvel`` or ``act`` is a finding too: the lifecycle gives
 ``post_step`` the data to read, and a write there is what the restore would undo. Physics is the
@@ -26,9 +29,9 @@ pass 2 stops being judged at that step, and the report says so.
 
 The cost is three resets and ``3 * steps`` steps of the engine already set up, with every output
 read after every step; no second engine is built. ``roqsim check`` runs it as its ``instants``
-stage, and :func:`start_reads` -- the same replay with the start state perturbed on the first step
-instead -- tells an output that describes the start state from one that is unaffected by it, which
-the test over every shipped world pins.
+stage, and :func:`start_reads` -- the same replay with the instant the outputs describe perturbed on
+the first step instead -- tells an output that follows that instant from one that is unaffected by
+it, which the test over every shipped world pins.
 """
 
 from __future__ import annotations
@@ -55,7 +58,9 @@ MIN_STEPS = 10
 #: threshold an output compares against, small enough to keep a quaternion a rotation.
 SCALE = 0.1
 
-#: The derived quantities of the start state :func:`start_reads` perturbs.
+#: The quantities :func:`start_reads` perturbs, those that describe the instant a step's outputs do:
+#: under ``euler``, ``implicit`` and ``implicitfast`` all that ``mj_forward`` computed inside the
+#: step, the state the step started from.
 DERIVED = (
     "xpos",
     "xquat",
@@ -77,6 +82,10 @@ DERIVED = (
     "qfrc_bias",
     "qfrc_passive",
 )
+#: The same under ``rk4``, which leaves the poses, velocities and centres of mass at the step's end
+#: but ``sensordata`` at its start and the constraint forces at neither: those are left out, so an
+#: output that reads them is not counted as following the instant.
+DERIVED_RK4 = DERIVED[: DERIVED.index("sensordata")]
 
 
 @dataclass
@@ -106,8 +115,8 @@ class InstantReport:
         """One line per finding, naming the endpoint and the plugin that produces it."""
         lines = [
             f"{path} ({self.producers.get(path) or '?'}) reads the step's end: its value changed "
-            f"from step {step} with qpos/qvel/act after mj_step hidden; read joint state from "
-            "ctx.step_start instead"
+            f"from step {step} with data's qpos/qvel/act after mj_step hidden; read joint state "
+            "from ctx.step_start instead"
             for path, step in sorted(self.end_reads.items())
         ]
         lines += [
@@ -160,11 +169,12 @@ def end_reads(engine, steps: int | None = None) -> InstantReport:
 
 
 def start_reads(engine) -> dict[str, str]:
-    """Each ``out`` endpoint's instant on the first step after a reset: ``"start"`` when it changes
-    with the start state perturbed -- its derived quantities (:data:`DERIVED`) and
-    ``ctx.step_start`` -- ``"unaffected"`` when it does not (configuration, a status, a command, or
-    a sensor with nothing in view on that step), and ``"unreplayable"`` when two plain replays
-    differ.
+    """Each ``out`` endpoint's instant on the first step after a reset: ``"follows"`` when it
+    changes with the instant the step's outputs describe perturbed -- the derived quantities of that
+    instant (:data:`DERIVED`, :data:`DERIVED_RK4` under ``rk4``) and ``ctx.step_start`` --
+    ``"unaffected"`` when it does not (configuration, a status, a command, a sensor with nothing in
+    view on that step, or under ``rk4`` one read from ``sensordata``), and ``"unreplayable"`` when
+    two plain replays differ.
 
     *engine* is set up; it is reset three times and stepped once per pass.
     """
@@ -179,7 +189,7 @@ def start_reads(engine) -> dict[str, str]:
         if first.outputs[path] != second.outputs[path]:
             instants[path] = "unreplayable"
         elif second.outputs[path] != third.outputs[path]:
-            instants[path] = "start"
+            instants[path] = "follows"
         else:
             instants[path] = "unaffected"
     return instants
@@ -264,19 +274,21 @@ class _EndPerturbation:
 
 
 class _StartPerturbation:
-    """Perturb the start state after the first ``mj_step``: its derived quantities, which the next
-    ``mj_step`` recomputes, and the engine's copy of its joint state (``ctx.step_start``), which the
-    next step retakes -- so nothing needs restoring."""
+    """Perturb the instant the outputs describe after the first ``mj_step``: its derived quantities,
+    which the next ``mj_step`` recomputes, and the engine's copy of its joint state
+    (``ctx.step_start``), which the next step retakes -- so nothing needs restoring."""
 
     def __init__(self, model) -> None:
         self._rng = np.random.default_rng(20261)
         self.step = 0
+        rk4 = int(model.opt.integrator) == int(mujoco.mjtIntegrator.mjINT_RK4)
+        self._derived = DERIVED_RK4 if rk4 else DERIVED
 
     def apply(self, ctx) -> None:
         if self.step != 1:
             return
         d = ctx.data
-        for name in DERIVED:
+        for name in self._derived:
             array = getattr(d, name)
             if array.size:
                 array[...] += self._rng.normal(0.0, SCALE, array.shape)

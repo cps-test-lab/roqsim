@@ -442,9 +442,10 @@ class TricycleDrivePlugin(Plugin):
     # -- odometry -----------------------------------------------------------------------------
 
     def post_step(self, ctx: SimContext) -> None:
-        # The state the step started from, the instant of the step's poses and scan: after
-        # mj_step, data.qpos/qvel are the step's end (architecture §2). Summing each step's start
-        # velocity times dt gives the start pose, as MuJoCo's semi-implicit Euler does.
+        # The instant of the step's poses and scan (ctx.step_start: the step's start, its end under
+        # rk4); after mj_step, data.qpos/qvel are the step's end (architecture §2). Summing each
+        # step's velocity of that instant times dt gives the start pose, as the semi-implicit
+        # update of euler/implicit/implicitfast does; under rk4, the end pose to first order.
         m, d = ctx.model, ctx.step_start
         delta = self._measured_steer(ctx, d)
         if self.drive_mode == "axle":

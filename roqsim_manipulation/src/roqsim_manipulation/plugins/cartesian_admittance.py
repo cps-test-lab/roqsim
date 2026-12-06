@@ -627,7 +627,7 @@ class CartesianAdmittancePlugin(Plugin):
         controller took the arm at -- the same anchor the stiffness term pulls toward.
         """
         err = -self._deflection()
-        # The feed-forward as of the instant the pose describes: the step's start.
+        # The feed-forward as of the instant the pose describes (ctx.step_start).
         ff = self._goal_velocity(self._ctx.step_start.time)
         return TrackingError(
             linear=tuple(float(v) for v in err[:3]),

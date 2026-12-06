@@ -1074,8 +1074,9 @@ class ArmControllerPlugin(Plugin):
         Only those, not everything ``joint_states`` reports: the state describes the control loop,
         and a joint with no actuator (a mimicked finger) has no setpoint to state.
         """
-        # The measured joints as the step started: the instant of the step's other outputs, and the
-        # state the held target was written against in that step's pre_step.
+        # The measured joints at the instant of the step's other outputs (ctx.step_start): the
+        # state the held target was written against in that step's pre_step, or under rk4 the
+        # state that target drove the joints to.
         m, s = self._ctx.model, self._ctx.step_start
         desired = [self._target[n] for n in self._ctrl_names]
         actual = [float(s.qpos[m.jnt_qposadr[jid]]) for _, jid in self._joint_acts]
@@ -1444,7 +1445,7 @@ class ArmControllerPlugin(Plugin):
         return joint_effort(self._ctx.model, self._ctx.data, self._grip_dofadr)
 
     def read_gripper_state(self):
-        # Computed on demand, as the step started (see read_state).
+        # Computed on demand, at the instant of the step's outputs (see read_state).
         s = self._ctx.step_start
         return (float(s.qpos[self._grip_qposadr]), float(s.qvel[self._grip_dofadr]))
 
