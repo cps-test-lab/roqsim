@@ -82,3 +82,61 @@ def test_a_holonomic_bases_odometry_is_the_ground_truth_of_its_stamp():
             # small fraction of the step's travel that separates the start from the end.
             assert to_start < 0.1 * to_end
         assert np.linalg.norm(d.xpos[base][:2] - origin[:2]) > 0.05, "it drove"
+
+
+def test_a_replayed_recording_gives_the_outputs_the_run_gave(tmp_path):
+    """A recording's state, restored with its sensors run (``roqsim state --sensor``), gives the joint
+    states and odometry twist the run published for the instant that state describes: the message
+    stamped one step after it, since a live step's outputs describe the state it started from."""
+    from roqsim.capture import StateRecorder, snap_fps
+    from roqsim.recording import open_recording
+
+    # The demo's base, publishing every step, so each recorded state has its message.
+    world = tmp_path / "world.yaml"
+    world.write_text(
+        "sim: {}\n"
+        "components:\n"
+        "  - spawn_robot: {model: turtlebot3_waffle}\n"
+        "    name: robot\n"
+        "    components:\n"
+        "      - diff_drive: {test_cmd: [0.12, 0.4], odom_rate_hz: 500.0}\n",
+        encoding="utf-8",
+    )
+    engine = Engine(load_config(str(world)))
+    engine.ctx.seed = 3
+    with engine:
+        engine.reset()
+        dt = engine.ctx.dt
+        rec = StateRecorder(engine.ctx, tmp_path / "run.mcap", snap_fps(25, dt), world=str(world))
+        for _ in range(400):
+            engine.step()
+            rec.sample(engine.ctx)
+        rec.close()
+
+    recording = open_recording(tmp_path / "run.mcap")
+    recording.enable_sensors()
+    paths = {p.rsplit("/", 1)[-1]: p for p in recording.outputs()}
+    live = {name: dict(recording.output(paths[name])) for name in ("joint_states", "odom")}
+    compared = 0
+    try:
+        for index, t in enumerate(recording.times):
+            stamp = min(live["joint_states"], key=lambda s: abs(s - (t + dt)))
+            if abs(stamp - (t + dt)) > 1e-9 or stamp not in live["odom"]:
+                continue
+            sample = recording.sample(index)
+            ctx = recording._ctx
+            js, od = _endpoint(ctx, "joint_states"), _endpoint(ctx, "odom")
+            assert sample.sim_time == pytest.approx(t)
+            # The state is stored as float32, so values agree to its precision.
+            np.testing.assert_allclose(
+                js.read().positions, live["joint_states"][stamp].positions, rtol=1e-5, atol=1e-5
+            )
+            np.testing.assert_allclose(
+                js.read().velocities, live["joint_states"][stamp].velocities, rtol=1e-4, atol=1e-4
+            )
+            np.testing.assert_allclose(od.read().linear, live["odom"][stamp].linear, atol=1e-4)
+            np.testing.assert_allclose(od.read().angular, live["odom"][stamp].angular, atol=1e-4)
+            compared += 1
+    finally:
+        recording.close()
+    assert compared >= 3, "samples whose instant the run published"
