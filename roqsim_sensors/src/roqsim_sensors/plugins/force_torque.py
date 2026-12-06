@@ -463,7 +463,7 @@ class ForceTorquePlugin(Plugin):
         if self.bias_f or self.bias_t or self.drift_f or self.drift_t:
             bias_f, bias_t, drift_f, drift_t = self._run_transducer()
             # The instant the step's outputs describe (architecture §2), in post_step and in a
-            # pre_step that reads it alike: under euler/implicit/implicitfast the start of the step
+            # pre_step that reads it alike: under every integrator but rk4 the start of the step
             # mj_step computed the sensor data in, one step before sim_time. Under rk4 it is the
             # step's end, while the sensor data stays at the start.
             t = self._ctx.step_start.time

@@ -472,7 +472,7 @@ class OmniDrivePlugin(Plugin):
         # The instant of the step's poses and scan (ctx.step_start: the step's start, its end under
         # rk4); after mj_step, data.qpos/qvel are the step's end (architecture §2). Summing each
         # step's velocity of that instant times dt gives the start pose, as the semi-implicit
-        # update of euler/implicit/implicitfast does; under rk4, the end pose to first order.
+        # update of every integrator but rk4 does; under rk4, the end pose to first order.
         m, d = ctx.model, ctx.step_start
         # Achieved twist: linear DOFs are world-frame, angular are body-frame (see docstring).
         vx_w, vy_w = d.qvel[self._vadr], d.qvel[self._vadr + 1]

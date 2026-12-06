@@ -3,7 +3,7 @@
 After ``mj_step``, ``data.qpos``, ``qvel``, ``act`` and ``time`` are the step's end, and the poses
 MuJoCo leaves -- body, site, geom and camera poses, ``cvel``, contacts -- depend on the integrator:
 
-* under ``euler``, ``implicit`` and ``implicitfast`` they, ``sensordata`` and the generalised forces
+* under every integrator but ``rk4`` they, ``sensordata`` and the generalised forces
   are what ``mj_forward`` computed inside the step, the state the step started from;
 * under ``rk4`` they are the step's end, as RK4's last stage computes them (a small fraction of the
   step's travel from the end where contacts act), while ``sensordata`` is still the step's start.

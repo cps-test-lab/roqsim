@@ -1,8 +1,8 @@
 """Which outputs read the step's end? The check that every output describes one instant.
 
 Every output of a step describes the instant of the poses MuJoCo leaves after ``mj_step``
-(architecture §2, "One instant per step"): the state the step started from under ``euler``,
-``implicit`` and ``implicitfast``, the step's end under ``rk4``. An output reads ``data``'s poses,
+(architecture §2, "One instant per step"): the state the step started from under every
+integrator but ``rk4``, the step's end under ``rk4``. An output reads ``data``'s poses,
 contacts and sensor data, and ``ctx.step_start`` for joint state, which holds that instant under
 every integrator. After ``mj_step``, ``data.qpos``, ``data.qvel`` and ``data.act`` are the step's
 end, so an output that reads them there describes another instant than the frame, the scan and the
@@ -64,7 +64,7 @@ MIN_STEPS = 10
 SCALE = 0.1
 
 #: The quantities :func:`start_reads` perturbs, those that describe the instant a step's outputs do:
-#: under ``euler``, ``implicit`` and ``implicitfast`` all that ``mj_forward`` computed inside the
+#: under every integrator but ``rk4`` all that ``mj_forward`` computed inside the
 #: step, the state the step started from.
 DERIVED = (
     "xpos",
