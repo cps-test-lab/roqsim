@@ -49,7 +49,7 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
   leaves -- its start under every integrator but rk4, its end under rk4: `data`'s poses and
   contacts, and `ctx.step_start` for joint state; never `data.qpos`, `qvel` or `act` in `post_step`
   or an endpoint's reader, and no state write in `post_step`. Stamps stay the step's end.
-  `roqsim check` holds every world to it (`roqsim.instants`). Architecture §2.
+  `roqsim check` names what breaks it (`roqsim.instants`). Architecture §2.
 - **A capability is declared by the plugin, never listed in the core.** Consumers ask a class attribute
   (`transport_only`, `provides_world`, `parallel_safe`); a name list in core would silently serve only
   our own plugins. Architecture §3.

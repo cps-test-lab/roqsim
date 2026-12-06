@@ -6,7 +6,7 @@ integrator but ``rk4``, the step's end under ``rk4``. An output reads ``data``'s
 contacts and sensor data, and ``ctx.step_start`` for joint state, which holds that instant under
 every integrator. After ``mj_step``, ``data.qpos``, ``data.qvel`` and ``data.act`` are the step's
 end, so an output that reads them there describes another instant than the frame, the scan and the
-ground truth stamped with it under the first three, and breaks the rule under any.
+ground truth stamped with it under all but ``rk4``, and breaks the rule under any.
 
 :func:`end_reads` finds such outputs on any world, by behaviour rather than by reading code: it
 names no plugin, world or payload field, so it holds a plugin outside this package to the rule by

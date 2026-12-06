@@ -528,9 +528,21 @@ class ScenarioPlugin(Plugin):
         position, quat = parse_pose(pose)
         x, y, z = position
         where = [x, y, 0.0 if z is None else z]
-        placed = self._ctx.submit(lambda ctx: set_state(ctx, entity, where, quat))
+
+        def place(ctx):
+            # Returned, not raised: nobody waits on the future while the queue drains, so a raise
+            # would be logged there as well as raised here.
+            try:
+                set_state(ctx, entity, where, quat)
+            except Exception as exc:  # noqa: BLE001 - raised in the program below
+                return exc
+            return None
+
+        placed = self._ctx.submit(place)
         yield
-        placed.result(0)
+        error = placed.result(0)
+        if error is not None:
+            raise error
 
     def event(self, name: str, /, **fields) -> dict:
         """Emit an event of the scene, with the scenario as its source."""

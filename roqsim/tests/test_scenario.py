@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 import yaml
 
@@ -238,6 +240,24 @@ def test_place_refuses_what_is_no_world_pose_naming_what_is_wrong(tmp_path, pose
         assert "raised in scenario scene's program" in "".join(getattr(exc.value, "__notes__", []))
         pos, _quat = _block(engine)
         assert pos == pytest.approx([2.0, 2.0, 0.5], abs=1e-6), "not moved"
+    finally:
+        engine.shutdown()
+
+
+def test_place_of_an_entity_the_world_lacks_raises_once_in_the_program(tmp_path, caplog):
+    from roqsim.entity_control import UnknownEntity
+
+    (tmp_path / "block.xml").write_text(BLOCK)
+    spawn = {"spawn_model": {"model": str(tmp_path / "block.xml")}, "name": "block"}
+    engine = _engine(
+        spawn,
+        {"scenario_fixtures:Place": {"pose": {"position": {"x": 0.0, "y": 0.0}}, "entity": "nope"}},
+    )
+    try:
+        engine.step()  # the program asks for the placement in post_step
+        with caplog.at_level(logging.ERROR), pytest.raises(UnknownEntity):
+            engine.step()  # it is refused as this step starts, and raised in the program
+        assert "posted command raised" not in caplog.text, "reported twice"
     finally:
         engine.shutdown()
 

@@ -794,7 +794,7 @@ The incoming codebase is monolithic MuJoCo scripts. Rework them into plugins as 
 +---------------------------------------------------------------------------+---------------------------+--------------------------------------+
 | sets ``data.ctrl``, ``data.qfrc_applied``, mocap poses each step          | ``pre_step``              | the only place to write actuation    |
 +---------------------------------------------------------------------------+---------------------------+--------------------------------------+
-| reads ``data.qpos``/sensordata, renders, publishes, logs                  | ``post_step``             | read-only w.r.t. the sim             |
+| reads ``ctx.step_start``, poses, sensordata; renders, publishes, logs     | ``post_step``             | read-only w.r.t. the sim             |
 +---------------------------------------------------------------------------+---------------------------+--------------------------------------+
 | re-homes/reseeds state at run start                                       | ``on_reset``              | after ``mj_resetData``               |
 +---------------------------------------------------------------------------+---------------------------+--------------------------------------+
