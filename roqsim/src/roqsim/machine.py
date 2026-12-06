@@ -733,13 +733,13 @@ class MachinePlugin(Plugin):
         return float(ramp[0]) if ramp is not None else float(self._cmd[name])
 
     def position(self, name: str) -> float:
-        """Where an actuator's joint is: as the step just taken started, the instant the step's
-        outputs describe (``ctx.step_start``)."""
+        """Where an actuator's joint is at the instant the step's outputs describe
+        (``ctx.step_start``): the step just taken's start, its end under rk4."""
         return float(self._ctx.step_start.qpos[self._actuators[name].qadr])
 
     def reached(self, name: str, still: bool = False) -> bool:
         """Whether ``name`` has arrived where it was sent (and, with ``still``, is at rest), judged
-        on the state the step just taken started from, as the step's outputs are."""
+        at the instant the step's outputs describe (``ctx.step_start``), as they are."""
         self._check_driven(name)
         if name in self._ramps:
             return False

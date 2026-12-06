@@ -411,7 +411,7 @@ class G1LocomotionPlugin(Plugin):
         )
 
     def read_odom(self):
-        # Computed on demand at the endpoint rate, as the step just taken started (planar_odom).
+        # Computed on demand at the endpoint rate, at the instant of the step's poses (planar_odom).
         # Returns (x, y, yaw, vx, vy, w, z); z is the pelvis height (~0.7 m), nav2 stays 2D.
         ctx = self._ctx
         return planar_odom(

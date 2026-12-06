@@ -3252,8 +3252,8 @@ What a program has:
   each setpoint keeps its value;
 - ``self.value(name)``, ``self.goal(name)``, ``self.position(name)``, ``self.reached(name)``,
   ``self.at_home(*names)``. A program runs in ``post_step``, so ``position``, ``reached`` and
-  ``at_home`` -- and every wait built on them -- judge the state the step just taken started from
-  (``ctx.step_start``), the instant that step's outputs describe; a program reading a joint itself
+  ``at_home`` -- and every wait built on them -- judge the instant that step's outputs describe
+  (``ctx.step_start``: its start, its end under rk4); a program reading a joint itself
   reads ``ctx.step_start.qpos``/``qvel`` too (architecture §2, "One instant per step").
 
 ``SETPOINTS = {"speed": "m/s"}`` declares a quantity the plugin applies itself -- read

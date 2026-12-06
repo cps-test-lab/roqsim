@@ -435,7 +435,7 @@ class ArmHandle:
     trajectory naming a subset of joints works; a joint with a motion limit ramps to its position
     rather than taking it at once. ``read_state`` returns the latest
     ``(names, positions, velocities, efforts)`` for all arm joints — effort included because a real
-    driver reports it — as the step just taken started, the instant the step's outputs describe;
+    driver reports it — at the instant the step's outputs describe (its start, its end under rk4);
     a controller seeding a command from the state about to be stepped passes ``ctx.data``. Both run
     on the physics thread.
     """

@@ -630,7 +630,7 @@ class DoorPlugin(MachinePlugin):
 
     def read_state(self) -> tuple[float, float]:
         """(openness, d_openness/dt) as fractions -- computed on demand on the physics thread, as
-        the step just taken started (``ctx.step_start``): the instant of the step's outputs, and
+        of the instant the step's outputs describe (``ctx.step_start``; its end under rk4), and
         the state the program judges arrival and a stall on (architecture §2)."""
         s = self._ctx.step_start
         if self._span == 0.0:
