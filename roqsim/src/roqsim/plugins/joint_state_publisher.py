@@ -161,6 +161,6 @@ class JointStatePublisherPlugin(Plugin):
         self._pos[:] = qpos[self._qpos]
         self._vel[:] = qvel[self._dof]
         # The generalised actuator force on each DOF: what a real driver reports as effort for
-        # a driven joint, and zero for a passive one. Computed inside mj_step: the step's start,
-        # under rk4 too.
+        # a driven joint, and zero for a passive one. Computed inside mj_step with the poses: the
+        # step's start, or under rk4 its last stage, at the step's end.
         self._eff[:] = d.qfrc_actuator[self._dof]

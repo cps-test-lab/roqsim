@@ -1,11 +1,11 @@
 """Every output of every world this repository ships describes one instant per step.
 
-Every output of a step describes the state the step started from (architecture §2, "One instant
-per step"). For each world ``make smoke`` runs (``<package>/src/*/worlds/*.yaml``),
+Every output of a step describes the instant of its poses: the state the step started from, or
+its end under rk4 (architecture §2, "One instant per step"). For each world ``make smoke`` runs (``<package>/src/*/worlds/*.yaml``),
 :func:`roqsim.instants.end_reads` must find no output that reads the step's end and no
 ``post_step`` that writes the state -- a new plugin that does fails here, whatever it is called --
 and :func:`roqsim.instants.start_reads` must find the instant ``data/instants.tsv`` pins for each
-output, so an output that stops following the start state (a pose sensed a step early, a value
+output, so an output that stops following that instant (a pose sensed a step early, a value
 computed in ``pre_step``) fails too.
 
 A world whose package is installed without its declared requirements is left out, as ``make test``
@@ -46,7 +46,7 @@ def _pinned() -> dict[str, dict[str, str]]:
 
 
 @pytest.mark.parametrize("world", WORLDS)
-def test_every_output_describes_the_state_the_step_started_from(world):
+def test_every_output_describes_the_instant_of_the_poses(world):
     if why := not_testable(Path(world).parts[0]):
         pytest.skip(f"{world}: {why}")
     pins = _pinned().get(world)

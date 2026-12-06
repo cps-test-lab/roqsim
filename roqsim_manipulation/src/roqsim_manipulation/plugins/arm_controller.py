@@ -1383,11 +1383,11 @@ class ArmControllerPlugin(Plugin):
     def read_state(self, state=None):
         """``(names, positions, velocities, efforts)`` of every reported joint.
 
-        Positions and velocities come from *state*: ``ctx.step_start`` by default, the state the
-        step just taken started from and the instant of every output of that step (architecture §2,
-        "One instant per step"); a controller seeding a command from the state about to be stepped
-        passes ``ctx.data``. The effort is the actuator force ``mj_step`` computed: the step's
-        start too.
+        Positions and velocities come from *state*: ``ctx.step_start`` by default, the instant of
+        every output of the step just taken -- its start, its end under rk4 (architecture §2, "One
+        instant per step"); a controller seeding a command from the state about to be stepped
+        passes ``ctx.data``. The effort is the actuator force ``mj_step`` computed with the poses:
+        the same instant.
         """
         # Computed on demand: the bridge calls this only at the joint_states rate, not every physics
         # step, so there is no per-step cost. Runs on the physics thread inside the bridge's post_step.
