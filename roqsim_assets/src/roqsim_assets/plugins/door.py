@@ -493,7 +493,8 @@ class DoorPlugin(MachinePlugin):
 
         Convention: a door mesh model's origin is its hinge edge at floor level, leaf along +X, up
         +Z. We attach it into the hinge body via a frame; ``leaf_dir < 0`` (a right-hand hinge)
-        turns it 180 deg about +Z so it still spans into the opening. A box leaf reproduces the same
+        turns it 180 deg about +Z so it still spans into the opening, except on a double door, whose
+        leaf reaching along -X is mirrored instead (:func:`_mirror_x`). A box leaf reproduces the same
         convention procedurally, so both kinds hang identically. Both are lifted by ``floor_gap`` and
         fitted inside ``height`` with the same clearance top and bottom, so the leaf never scrapes.
         ``width`` is this leaf's (half the opening's on a double door), ``name`` its geom/prefix.
