@@ -523,6 +523,29 @@ def _intersect(p, u, q, v):
 _JOIN_REACH_M = 0.4
 
 
+def _third_wall_at(lines: list[_Line], pair: tuple, p) -> bool:
+    """Whether a wall other than the two of ``pair`` meets at ``p``: passes within its own
+    half-thickness of it, or ends within join reach of it and nearer it than any other end of the
+    pair. A joint there is a T or a corner of three, which the other rules settle, not a step
+    between two walls."""
+    others = [q for k in pair for q in (lines[k].p0, lines[k].p1)]
+    for k, ln in enumerate(lines):
+        if k in pair or ln.length <= 0:
+            continue
+        t = float(np.clip((p - ln.p0) @ ln.u, 0.0, ln.length))
+        if float(np.linalg.norm(ln.p0 + t * ln.u - p)) <= ln.thickness / 2 + 0.02:
+            return True
+        for q in (ln.p0, ln.p1):
+            d = float(np.linalg.norm(q - p))
+            if d <= _JOIN_REACH_M and all(
+                d < float(np.linalg.norm(q - o))
+                for o in others
+                if float(np.linalg.norm(o - p)) > 0.05
+            ):
+                return True
+    return False
+
+
 def _join(lines: list[_Line]) -> None:
     """Make walls that meet share a point: two ends near each other become one corner where their
     midlines cross, and an end near another wall's side ends on that wall's midline (a T)."""
@@ -556,11 +579,24 @@ def _join(lines: list[_Line]) -> None:
             continue
         a, b = lines[i], lines[j]
         if abs(a.u[0] * b.u[1] - a.u[1] * b.u[0]) < 1e-3:
-            # parallel: in line they meet halfway, side by side they are two walls that do not meet
+            # parallel: in line they meet halfway; one continuing the other with a jog inside the
+            # thicker wall -- a wall that steps down to a thinner one -- meets at the thicker's end;
+            # side by side they are two walls that do not meet
             n = np.array([-a.u[1], a.u[0]])
-            if abs(float((end(j, m) - end(i, k)) @ n)) > 0.01:
+            lateral = abs(float((end(j, m) - end(i, k)) @ n))
+            away_i = (lines[i].p1 if k == 0 else lines[i].p0) - end(i, k)
+            away_j = (lines[j].p1 if m == 0 else lines[j].p0) - end(j, m)
+            continues = float(away_i @ away_j) < 0
+            if lateral <= 0.01:
+                p = (end(i, k) + end(j, m)) / 2
+            elif (
+                continues
+                and lateral <= max(a.thickness, b.thickness) / 2
+                and not _third_wall_at(lines, (i, j), (end(i, k) + end(j, m)) / 2)
+            ):
+                p = end(i, k) if a.thickness >= b.thickness else end(j, m)
+            else:
                 continue
-            p = (end(i, k) + end(j, m)) / 2
         else:
             p = _intersect(a.p0, a.u, b.p0, b.u)
             reach = max((a.thickness + b.thickness) / 2 + 0.05, _JOIN_REACH_M)

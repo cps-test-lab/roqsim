@@ -645,3 +645,21 @@ def test_the_floorplan_is_written_at_version_2_for_its_thicknesses(tmp_path):
     # every wall read from meshes has its thickness: what version 2 added
     fp = _convert(_scene(tmp_path, {"lines": ROOM})).floorplan
     assert list(fp)[0] == "version" and fp["version"] == 2
+
+
+def test_a_wall_stepping_down_to_a_thinner_one_is_joined_at_the_step(tmp_path):
+    # one mesh: a 0.38 m wall and, continuing it in line, a 0.2 m wall flush with its outer face --
+    # the midlines are parallel, 9 cm apart, and the step between them is one corner
+    thick = _box("t", (3.0, 0.38, 2.5), (2.5, 2.5, 1.25))
+    thin = _box("n", (1.0, 0.2, 2.5), (4.5, 2.41, 1.25))
+    room = _scene(tmp_path, {"lines": ROOM}, [_merged("Stepped", [thick, thin])])
+    result = _convert(room)
+    stepped = [
+        result.floorplan["lines"][r["id"] - 1]
+        for r in result.report["lines"]
+        if "Stepped" in r["from"]
+    ]
+    assert len(stepped) == 2
+    ends = [p for ln in stepped for p in ((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"]))]
+    shared = [p for p in ends if sum(math.dist(p, q) < 1e-6 for q in ends) == 2]
+    assert len(shared) == 2  # the two lines share the step's point
