@@ -618,7 +618,15 @@ def _outside(walls):
 
 
 def outline_rects(
-    lines, whole, columns, bbox, cell: float = _OUTLINE_CELL_M, gap: float = _OPEN_GAP_M
+    lines,
+    whole,
+    columns,
+    bbox,
+    cell: float = _OUTLINE_CELL_M,
+    gap: float = _OPEN_GAP_M,
+    *,
+    wall_thickness: float = 0.1,
+    column_ids=None,
 ) -> list:
     """The building's footprint as rectangles ``(x0, y0, x1, y1)``: what the walls and columns
     enclose and the walls themselves, traced on a ``cell`` grid over ``bbox``: it ends about a cell
@@ -629,8 +637,14 @@ def outline_rects(
     on the 5 cm grid), so a thinner one still closes the trace; the floor round it then ends as it
     would round a 7.5 cm wall on the same line, a few centimetres further past its face. Walls that enclose nothing raise :class:`NoOutline`. Walls
     that would enclose a room but for a gap of up to about ``gap`` metres -- an outline left open
-    -- raise ``ValueError`` naming where it is open, and so does a wall standing outside every room
-    the walls enclose (an open hall beside a closed room), naming the walls and their loose ends.
+    -- raise ``ValueError`` naming where it is open. So does a wall standing outside every room the
+    walls enclose for more than ``gap`` metres (an open hall beside a closed room), naming the walls
+    and their loose ends; a shorter stretch -- a fin, a wall run on past a corner -- is floored. A
+    column with the outside all round it is refused too, rather than given a patch of floor.
+
+    Cost: the trace and the probes grow with the plan's area and the walls' length -- each probe
+    looks other walls up in a 1 m grid, never all of them -- measured at about 0.3 s for 312 lines
+    and 0.6 s for 1249 (a 100 x 96 m grid of rooms).
     """
     import numpy as np
     from scipy import ndimage
@@ -657,7 +671,7 @@ def outline_rects(
         ii, jj = np.nonzero(open_room)
         xs, ys = ox + (jj + 0.5) * cell, oy + (ii + 0.5) * cell
         where = f"x {xs.min():.1f}..{xs.max():.1f}, y {ys.min():.1f}..{ys.max():.1f} m"
-        ends = _loose_ends(lines)
+        ends = _loose_ends(lines, wall_thickness)
         near = sorted(
             ends,
             key=lambda e: min(
@@ -676,43 +690,73 @@ def outline_rects(
     # closed room -- where the outside lies on both its sides: probed a cell and a half beyond each
     # face, at each step along it. Within that probe's reach of another wall a point is in a corner
     # or a joint, whatever its angle -- at a sharp corner the inner probe passes the other wall into
-    # the outside -- and is not taken for a wall standing alone.
-    loose = []
+    # the outside -- and is not taken for a wall standing alone. A stretch standing alone no longer
+    # than `gap` -- a fin, a wall run on past a corner -- is floored like the rest of the wall; a
+    # longer one is refused. The probes look other walls up in a grid of `index` cells, so the cost
+    # grows with the walls' length, not with the square of their number.
     ny, nx = outside.shape
     segs = [((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])) for ln in lines]
-    for k, line in enumerate(lines):
-        p0, p1 = (line["x0_m"], line["y0_m"]), (line["x1_m"], line["y1_m"])
+    widths = [max(line_thickness(ln, wall_thickness), 1.5 * cell) for ln in lines]
+    index_m = 1.0
+    reach_m = max(widths) / 2 + 1.5 * cell
+    buckets: dict[tuple[int, int], list[int]] = {}
+    for m, ((ax, ay), (bx, by)) in enumerate(segs):
+        for gx in range(int(math.floor((min(ax, bx) - reach_m) / index_m)),
+                        int(math.floor((max(ax, bx) + reach_m) / index_m)) + 1):  # fmt: skip
+            for gy in range(int(math.floor((min(ay, by) - reach_m) / index_m)),
+                            int(math.floor((max(ay, by) + reach_m) / index_m)) + 1):  # fmt: skip
+                buckets.setdefault((gx, gy), []).append(m)
+
+    def is_outside(px, py):
+        i, j = int((py - oy) / cell), int((px - ox) / cell)
+        return not (0 <= i < ny and 0 <= j < nx) or bool(outside[i, j])
+
+    loose = []
+    for k, (p0, p1) in enumerate(segs):
         length = math.dist(p0, p1)
         if length <= 0:
             continue
         ux, uy = (p1[0] - p0[0]) / length, (p1[1] - p0[1]) / length
-        half = max(whole[k][4], 1.5 * cell) / 2 + 1.5 * cell
-        for f in np.linspace(0.0, 1.0, max(2, int(length / cell) + 1)):
+        half = widths[k] / 2 + 1.5 * cell
+        run = longest = 0.0
+        steps = max(2, int(length / cell) + 1)
+        for f in np.linspace(0.0, 1.0, steps):
             x, y = p0[0] + f * (p1[0] - p0[0]), p0[1] + f * (p1[1] - p0[1])
-            if any(_distance_to((x, y), segs[m]) < half for m in range(len(lines)) if m != k):
-                continue
-            sides = []
-            for side in (1.0, -1.0):
-                px, py = x - side * uy * half, y + side * ux * half
-                i, j = int((py - oy) / cell), int((px - ox) / cell)
-                sides.append(
-                    0 <= i < ny
-                    and 0 <= j < nx
-                    and outside[i, j]
-                    or not (0 <= i < ny and 0 <= j < nx)
-                )
-            if all(sides):
-                loose.append(k)
-                break
+            near = buckets.get((int(math.floor(x / index_m)), int(math.floor(y / index_m))), [])
+            alone = not any(m != k and _distance_to((x, y), segs[m]) < half for m in near)
+            if alone and all(is_outside(x - sd * uy * half, y + sd * ux * half) for sd in (1, -1)):
+                run += length / (steps - 1)
+                longest = max(longest, run)
+            else:
+                run = 0.0
+        if longest > gap:
+            loose.append(k)
     if loose:
         ids = [lines[k].get("id", k + 1) for k in loose]
-        ends = [e for e in _loose_ends(lines) if e[0] in ids]
+        ends = [e for e in _loose_ends(lines, wall_thickness) if e[0] in ids]
         named = ", ".join(f"line {lid}'s end ({q[0]:.2f}, {q[1]:.2f})" for lid, q in ends[:4])
         raise ValueError(
             f"lines {', '.join(str(i) for i in ids)} stand outside every room the walls enclose, "
             "so an outline floor would leave them off it"
             + (f"; their outline is open at {named}" if named else "")
             + "; close it, or say --floor rect"
+        )
+    # a column is probed as a wall is: one with the outside all round it stands alone
+    lone = []
+    for c, (foot, _, _) in enumerate(columns):
+        cx = sum(q[0] for q in foot) / len(foot)
+        cy = sum(q[1] for q in foot) / len(foot)
+        r = max(math.dist((cx, cy), q) for q in foot) + 1.5 * cell
+        around = [
+            (cx + r * math.cos(a), cy + r * math.sin(a))
+            for a in np.linspace(0, 2 * math.pi, 9)[:-1]
+        ]
+        if all(is_outside(px, py) for px, py in around):
+            lone.append(column_ids[c] if column_ids else c + 1)
+    if lone:
+        raise ValueError(
+            f"column {', '.join(str(c) for c in lone)} stands outside every room the walls enclose, "
+            "so an outline floor would leave it on a patch of its own; move it in, or say --floor rect"
         )
     covered = ~outside
     rects, runs_above = [], {}
@@ -749,26 +793,18 @@ def _distance_to(p, seg) -> float:
     return math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy)
 
 
-def _loose_ends(lines) -> list:
-    """``(line id, point)`` of each wall end no other wall meets: not shared, not on another wall."""
+def _loose_ends(lines, wall_thickness: float = 0.1) -> list:
+    """``(line id, point)`` of each wall end no other wall meets: none within its half-thickness and
+    2 cm, the reach at which walls are joined, so a corner a few centimetres short still counts."""
     out = []
     pts = [((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])) for ln in lines]
     for i, ln in enumerate(lines):
         for p in pts[i]:
-            met = False
-            for j, (a, b) in enumerate(pts):
-                if j == i:
-                    continue
-                if math.dist(p, a) < 1e-3 or math.dist(p, b) < 1e-3:
-                    met = True
-                    break
-                n = math.dist(a, b)
-                if n > 0:
-                    t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / n / n
-                    d = abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / n
-                    if 0 <= t <= 1 and d < 1e-3:
-                        met = True
-                        break
+            met = any(
+                _distance_to(p, pts[j]) <= line_thickness(lines[j], wall_thickness) / 2 + 0.02
+                for j in range(len(lines))
+                if j != i
+            )
             if not met:
                 out.append((ln.get("id"), p))
     return out
@@ -925,7 +961,13 @@ def generate(
         # whole walls: a doorway, with a lintel or without, does not open the outline
         whole = wall_boxes(lines, [], ceiling_h, opening_h, thickness=wall_thickness)
         try:
-            rects, kind = outline_rects(lines, whole, columns, bbox), "outline"
+            ids = [c.get("id") for c in floorplan.get("columns") or []]
+            rects, kind = (
+                outline_rects(
+                    lines, whole, columns, bbox, wall_thickness=wall_thickness, column_ids=ids
+                ),
+                "outline",
+            )
         except NoOutline:
             if stated == "outline":
                 raise ValueError(

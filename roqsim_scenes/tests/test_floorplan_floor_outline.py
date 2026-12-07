@@ -298,3 +298,36 @@ def test_the_gap_refused_is_the_same_at_any_angle(tmp_path, degrees):
             2.0,
         )  # a 1.25 m gap: an open plan
     assert "enclose no room" in out.getvalue()
+
+
+BOX = _poly([(0, 0), (6, 0), (6, 6), (0, 6)])
+
+
+def test_a_wall_line_shorter_than_a_piece_keeps_the_trace_in_step(tmp_path):
+    plan = {"lines": [*BOX, _line(5, (3, 3), (3.02, 3), thickness_m=0.2)]}
+    _generate(tmp_path, plan)
+    assert _covers(tmp_path / "scene" / "meshes" / "Floor.obj", 1, 1)
+
+
+def test_a_wall_stepping_down_unjoined_at_a_corner_is_floored(tmp_path):
+    # a 0.97 m wall continuing the south wall past the corner, its midline 9 cm off the other's
+    lines = [*_poly([(0, 0), (6, 0), (6, 6), (0, 6)], thickness=0.38)]
+    lines.append(_line(5, (6.0, -0.09), (6.97, -0.09), thickness_m=0.2))
+    _generate(tmp_path, {"lines": lines})
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert _covers(floor, 6.6, -0.09) and _covers(floor, 3, 3)
+
+
+@pytest.mark.parametrize("past", [0.3, 0.9])
+def test_a_wall_run_on_past_a_corner_is_floored_not_refused(tmp_path, past):
+    lines = [*BOX[:3], _line(4, (0, 6), (0, -past), thickness_m=0.2)]
+    _generate(tmp_path, {"lines": lines})
+    assert _covers(tmp_path / "scene" / "meshes" / "Floor.obj", 0, -past + 0.05)
+
+
+def test_a_column_outside_every_room_is_refused_one_inside_is_floored(tmp_path):
+    inside = {"id": 1, "x_m": 3, "y_m": 3, "width_m": 0.3, "depth_m": 0.3}
+    _generate(tmp_path / "in", {"lines": BOX, "columns": [inside]})
+    outside = {"id": 2, "x_m": 9, "y_m": 3, "width_m": 0.3, "depth_m": 0.3}
+    with pytest.raises(ValueError, match="column 2 stands outside every room"):
+        _generate(tmp_path / "out", {"lines": BOX, "columns": [inside, outside]})

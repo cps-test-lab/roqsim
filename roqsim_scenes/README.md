@@ -336,7 +336,8 @@ a wall is traced at least 7.5 cm thick, so a thinner one still closes it, and th
 it as it would past a 7.5 cm wall. Walls that enclose nothing keep the bounding rectangle, and
 the generator says so. Refused, naming where: walls that would enclose a room but for a gap of up
 to about 1 m, at any angle, and walls standing outside every room the others enclose (an open hall
-beside a closed room); a corner of any angle is no such wall. `--floor rect` or `--floor outline` states it, and a stated floor is kept in the
+beside a closed room) for more than about 1 m -- a shorter fin, or a wall run on past a corner, is
+floored -- and a column with the outside all round it; a corner of any angle is no such wall. `--floor rect` or `--floor outline` states it, and a stated floor is kept in the
 scene's `floorplan.json` (`"floor"`), so a rebuild keeps it. scene.json records the floor built
 (`"floor": "outline"`, scene manifest version 2, which an older bake refuses rather than draw a
 ground plane round it).
