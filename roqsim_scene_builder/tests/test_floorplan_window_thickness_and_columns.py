@@ -18,7 +18,7 @@ from roqsim_scene_builder.floorplan_window import (
     write_result,
 )
 
-from roqsim.floorplan_geometry import SKETCH_VERSION, check_sketch
+from roqsim.floorplan_geometry import check_sketch
 
 SEED = {
     "version": 2,
