@@ -55,9 +55,9 @@ Exit status (``roqsim.exit_status``): ``0`` and one line naming the world and th
 floorplan or map file that is missing or is not JSON, a floorplan with no walls, a marker without a
 model, a map entry for a marker or door the floorplan has not or with a key nothing reads, an opening
 on a line that is not there, wider than its line, overlapping another on that line, with its sill not
-below its head or its head above the wall top, a door leaf on an opening above the floor, an
-outline left open by a gap of up to about 1 m, a wall standing outside every room the others
-enclose, or ``--floor outline`` asked of walls that enclose nothing. A caller in a loop greps that
+below its head or its head above the wall top, a door leaf on an opening above the floor, or with
+``--floor outline``: walls that enclose nothing, an outline left open by a gap of up to about 1 m,
+or a wall or a column standing outside every room the walls enclose. A caller in a loop greps that
 line; it does not read a traceback.
 """
 
@@ -617,6 +617,23 @@ def _outside(walls):
     return np.isin(labels, np.unique(border[border > 0]))
 
 
+def _steps(seed, free, most):
+    """How many cell steps through ``free`` each cell lies from ``seed``, up to ``most`` (else inf)."""
+    import numpy as np
+    from scipy import ndimage
+
+    ring = np.ones((3, 3), bool)
+    out = np.full(seed.shape, np.inf)
+    reached, front = seed.copy(), seed
+    for n in range(1, most + 1):
+        front = ndimage.binary_dilation(front, ring) & free & ~reached
+        if not front.any():
+            break
+        out[front] = n
+        reached |= front
+    return out
+
+
 def outline_rects(
     lines,
     whole,
@@ -629,22 +646,17 @@ def outline_rects(
     column_ids=None,
 ) -> list:
     """The building's footprint as rectangles ``(x0, y0, x1, y1)``: what the walls and columns
-    enclose and the walls themselves, traced on a ``cell`` grid over ``bbox``: it ends about a cell
-    past their outer faces, up to one and a half past a face at an angle to the grid.
+    enclose and the walls themselves, traced on a ``cell`` grid over ``bbox``. It ends 3.5 to 8 cm
+    past their outer faces, as measured, the step depending on how a face lies across the grid.
 
     ``whole`` are the wall boxes with no opening cut, so neither a door to the outside nor a doorway
     without a lintel lets the outside in. A wall is traced at least a cell and a half thick (7.5 cm
-    on the 5 cm grid), so a thinner one still closes the trace; the floor round it then ends as it
-    would round a 7.5 cm wall on the same line, a few centimetres further past its face. Walls that enclose nothing raise :class:`NoOutline`. Walls
-    that would enclose a room but for a gap of up to about ``gap`` metres -- an outline left open
-    -- raise ``ValueError`` naming where it is open. So does a wall standing outside every room the
-    walls enclose for more than ``gap`` metres (an open hall beside a closed room), naming the walls
-    and their loose ends; a shorter stretch -- a fin, a wall run on past a corner -- is floored. A
-    column with the outside all round it is refused too, rather than given a patch of floor.
-
-    Cost: the trace and the probes grow with the plan's area and the walls' length -- each probe
-    looks other walls up in a 1 m grid, never all of them -- measured at about 0.3 s for 312 lines
-    and 0.6 s for 1249 (a 100 x 96 m grid of rooms).
+    on the 5 cm grid), so a thinner one still closes the trace. What it cannot floor cleanly is
+    refused, not guessed: walls that enclose nothing raise :class:`NoOutline`; walls that would
+    enclose a room but for a gap of up to about ``gap`` metres raise ``ValueError`` naming the gap;
+    and so does any wall with the outside on both its faces anywhere along it (an open hall beside
+    a closed room, a fin, a wall run on past a corner), naming the walls, and any column with the
+    outside all round it.
     """
     import numpy as np
     from scipy import ndimage
@@ -668,32 +680,33 @@ def outline_rects(
     leaking = _outside(bridged) | bridged
     open_room = ~leaking & outside
     if open_room.sum() * cell * cell >= 1.0:
-        ii, jj = np.nonzero(open_room)
-        xs, ys = ox + (jj + 0.5) * cell, oy + (ii + 0.5) * cell
-        where = f"x {xs.min():.1f}..{xs.max():.1f}, y {ys.min():.1f}..{ys.max():.1f} m"
-        ends = _loose_ends(lines, wall_thickness)
-        near = sorted(
-            ends,
-            key=lambda e: min(
-                math.hypot(e[1][0] - x, e[1][1] - y) for x, y in ((xs.mean(), ys.mean()),)
-            ),
-        )[:2]
-        named = " and ".join(f"line {lid}'s end ({p[0]:.2f}, {p[1]:.2f})" for lid, p in near)
+        # The gap: the narrowest bridging that closes the room closes it there, so the cells that
+        # bridging adds between the room and the outside lie in the gap, and set its width.
+        dist = ndimage.distance_transform_edt(~walls)
+        for r in range(1, reach + 1):
+            shut = dist <= r
+            room = ~_outside(shut) & ~shut & outside
+            if (room & open_room).any():
+                break
+        # one step narrower they still met: the shortest way between them then runs through it
+        far = _outside(shut)
+        free = (dist > r - 1) & ~room & ~far
+        steps = _steps(room, free, 4 * reach) + _steps(far, free, 4 * reach)
+        ii, jj = np.nonzero(steps == steps.min())
+        cx = float(ox + (jj.mean() + 0.5) * cell)
+        cy = float(oy + (ii.mean() + 0.5) * cell)
+        width = 2 * (r + 1) * cell  # the walls were grown a cell each side
         raise ValueError(
-            f"the outline is open: the walls round {where} leave a gap"
-            + (f", between {named}" if named else "")
-            + "; close it, or say --floor rect"
+            f"the outline is open: a gap of about {width:.2f} m at ({cx:.2f}, {cy:.2f}) leaves a "
+            "room unclosed; close it, or say --floor rect"
         )
     if enclosed < 1.0:
         raise NoOutline("the walls enclose no floor")
-    # Every wall must border what is enclosed. A wall stands outside it -- an open hall beside a
-    # closed room -- where the outside lies on both its sides: probed a cell and a half beyond each
-    # face, at each step along it. Within that probe's reach of another wall a point is in a corner
-    # or a joint, whatever its angle -- at a sharp corner the inner probe passes the other wall into
-    # the outside -- and is not taken for a wall standing alone. A stretch standing alone no longer
-    # than `gap` -- a fin, a wall run on past a corner -- is floored like the rest of the wall; a
-    # longer one is refused. The probes look other walls up in a grid of `index` cells, so the cost
-    # grows with the walls' length, not with the square of their number.
+    # Every wall must border what is enclosed. A wall stands outside it where the outside lies on
+    # both its faces: probed a cell and a half beyond each, at each step along it. Within that
+    # probe's reach of another wall a point is in a corner or a joint, whatever its angle -- at a
+    # sharp corner the inner probe passes the other wall into the outside -- and is not taken for a
+    # wall standing alone. The probes look other walls up in a grid of `index_m` cells.
     ny, nx = outside.shape
     segs = [((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])) for ln in lines]
     widths = [max(line_thickness(ln, wall_thickness), 1.5 * cell) for ln in lines]
@@ -718,28 +731,21 @@ def outline_rects(
             continue
         ux, uy = (p1[0] - p0[0]) / length, (p1[1] - p0[1]) / length
         half = widths[k] / 2 + 1.5 * cell
-        run = longest = 0.0
         steps = max(2, int(length / cell) + 1)
         for f in np.linspace(0.0, 1.0, steps):
             x, y = p0[0] + f * (p1[0] - p0[0]), p0[1] + f * (p1[1] - p0[1])
             near = buckets.get((int(math.floor(x / index_m)), int(math.floor(y / index_m))), [])
             alone = not any(m != k and _distance_to((x, y), segs[m]) < half for m in near)
             if alone and all(is_outside(x - sd * uy * half, y + sd * ux * half) for sd in (1, -1)):
-                run += length / (steps - 1)
-                longest = max(longest, run)
-            else:
-                run = 0.0
-        if longest > gap:
-            loose.append(k)
+                loose.append(k)
+                break
     if loose:
         ids = [lines[k].get("id", k + 1) for k in loose]
-        ends = [e for e in _loose_ends(lines, wall_thickness) if e[0] in ids]
-        named = ", ".join(f"line {lid}'s end ({q[0]:.2f}, {q[1]:.2f})" for lid, q in ends[:4])
+        named = ", ".join(str(i) for i in ids)
         raise ValueError(
-            f"lines {', '.join(str(i) for i in ids)} stand outside every room the walls enclose, "
-            "so an outline floor would leave them off it"
-            + (f"; their outline is open at {named}" if named else "")
-            + "; close it, or say --floor rect"
+            (f"line {named} stands" if len(ids) == 1 else f"lines {named} stand")
+            + " outside every room the walls enclose, where an outline floor cannot reach it; "
+            "close it into a room or take it out, or say --floor rect"
         )
     # a column is probed as a wall is: one with the outside all round it stands alone
     lone = []
@@ -791,23 +797,6 @@ def _distance_to(p, seg) -> float:
     n2 = dx * dx + dy * dy
     t = 0.0 if n2 == 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / n2))
     return math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy)
-
-
-def _loose_ends(lines, wall_thickness: float = 0.1) -> list:
-    """``(line id, point)`` of each wall end no other wall meets: none within its half-thickness and
-    2 cm, the reach at which walls are joined, so a corner a few centimetres short still counts."""
-    out = []
-    pts = [((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])) for ln in lines]
-    for i, ln in enumerate(lines):
-        for p in pts[i]:
-            met = any(
-                _distance_to(p, pts[j]) <= line_thickness(lines[j], wall_thickness) / 2 + 0.02
-                for j in range(len(lines))
-                if j != i
-            )
-            if not met:
-                out.append((ln.get("id"), p))
-    return out
 
 
 def _slabs(rects, make) -> tuple:
@@ -913,11 +902,10 @@ def generate(
     """Emit floorplan.json + scene.json + OBJs, bake the MJCF, write the world YAML. Returns it.
 
     ``floor`` is what the floor and a ceiling cover: ``rect``, the walls' bounding rectangle, or
-    ``outline``, what the walls enclose, ending about 5 cm past their outer faces (up to about
-    8 cm past one at an angle). Unset, it is the
-    floorplan's own ``floor``, else the outline where the walls enclose their rooms and the
-    rectangle where they enclose nothing, which is reported. A stated ``floor`` is written into
-    the scene's floorplan.json, so a rebuild keeps it; the floor built is in scene.json."""
+    ``outline``, what the walls enclose, ending 3.5 to 8 cm past their outer faces
+    (:func:`outline_rects`, which says what it refuses). Unset, it is the floorplan's own ``floor``,
+    else ``rect``. A stated ``floor`` is written into the scene's floorplan.json, so a rebuild
+    keeps it; an outline floor is recorded in scene.json."""
     import tempfile
 
     import yaml
@@ -953,11 +941,11 @@ def generate(
     )
     if floor is not None and floor not in FLOOR_KINDS:
         raise ValueError(f"--floor {floor!r} is not one of {', '.join(FLOOR_KINDS)}")
-    stated = floor or floorplan.get("floor")
+    stated = floor or floorplan.get("floor") or "rect"
     if floor is not None:
         floorplan = {**floorplan, "floor": floor}
-    rects, kind = None, stated or "rect"
-    if stated != "rect":
+    rects, kind = None, "rect"
+    if stated == "outline":
         # whole walls: a doorway, with a lintel or without, does not open the outline
         whole = wall_boxes(lines, [], ceiling_h, opening_h, thickness=wall_thickness)
         try:
@@ -969,11 +957,9 @@ def generate(
                 "outline",
             )
         except NoOutline:
-            if stated == "outline":
-                raise ValueError(
-                    "--floor outline: the walls enclose no floor (an open plan); use --floor rect"
-                ) from None
-            print("  floor: the walls' bounding rectangle -- they enclose no room to follow")
+            raise ValueError(
+                "--floor outline: the walls enclose no floor (an open plan); use --floor rect"
+            ) from None
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_geometry(out_dir, bbox, pieces, columns, ceiling_h if ceiling else None, rects)
     # The floorplan is the single source of truth: write it verbatim beside scene.json and reference
@@ -1094,12 +1080,12 @@ def main(argv: list | None = None) -> int:
         "--floor",
         choices=FLOOR_KINDS,
         default=None,
-        help="what the floor, and a --ceiling, cover: 'outline', what the walls enclose, ending "
-        "about 5 cm past their outer faces (up to about 8 cm past one at an angle), or 'rect', the "
-        "walls' bounding rectangle. Default: the floorplan's own 'floor', else the outline where "
-        "the walls enclose their rooms and the rectangle where they enclose nothing (reported). An "
-        "outline left open by a gap of up to about 1 m, or walls standing outside every room "
-        "enclosed, are refused, naming where. Stated, it is kept in the scene's floorplan.json",
+        help="what the floor, and a --ceiling, cover: 'rect', the walls' bounding rectangle, or "
+        "'outline', what the walls enclose, ending 3.5 to 8 cm past their outer faces with no "
+        "ground plane drawn round it. Default: the floorplan's own 'floor', else 'rect'. 'outline' "
+        "refuses, naming the gap or the walls, a plan it cannot floor cleanly: walls enclosing "
+        "nothing, an outline left open by a gap of up to about 1 m, a wall or a column outside "
+        "every room enclosed. Stated, it is kept in the scene's floorplan.json",
     )
     ap.add_argument(
         "--bake-config",

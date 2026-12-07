@@ -328,19 +328,19 @@ a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built b
 
 ### The floor's extent: `--floor`
 
-The floor and the ceiling cover what the walls enclose, ending about 5 cm past their outer faces (up
-to about 8 cm past a face at an angle), so an L-shaped or a faceted building does not stand on a
-floor reaching out round it, and the bake draws no ground plane round them (the ground plane under
-the scene still collides). The outline is traced over whole walls, doorways closed, on a 5 cm grid;
-a wall is traced at least 7.5 cm thick, so a thinner one still closes it, and the floor ends past
-it as it would past a 7.5 cm wall. Walls that enclose nothing keep the bounding rectangle, and
-the generator says so. Refused, naming where: walls that would enclose a room but for a gap of up
-to about 1 m, at any angle, and walls standing outside every room the others enclose (an open hall
-beside a closed room) for more than about 1 m -- a shorter fin, or a wall run on past a corner, is
-floored -- and a column with the outside all round it; a corner of any angle is no such wall. `--floor rect` or `--floor outline` states it, and a stated floor is kept in the
-scene's `floorplan.json` (`"floor"`), so a rebuild keeps it. scene.json records the floor built
-(`"floor": "outline"`, scene manifest version 2, which an older bake refuses rather than draw a
-ground plane round it).
+By default the floor and the ceiling cover the walls' bounding rectangle. `--floor outline` makes
+them cover what the walls enclose instead, ending 3.5 to 8 cm past their outer faces (as measured;
+the step depends on how a face lies across the 5 cm trace), with no ground plane drawn round them
+(the one under the scene still collides). The outline is traced over whole walls, doorways closed,
+and a wall is traced at least 7.5 cm thick, so a thinner one still closes it.
+
+What it cannot floor cleanly it refuses rather than guesses, naming where: walls that enclose
+nothing; an outline left open by a gap of up to about 1 m, naming the gap; and any wall with the
+outside on both its faces (an open hall beside a closed room, a fin, a wall run on past a corner)
+or any column with the outside all round it, naming them. A corner of any angle is no such wall.
+`--floor rect` builds all of these. A stated floor is kept in the scene's `floorplan.json`
+(`"floor"`), so a rebuild keeps it; scene.json records an outline floor (`"floor": "outline"`, scene
+manifest version 2, which an older bake refuses rather than draw a ground plane round it).
 
 ### The look: `--bake-config`
 

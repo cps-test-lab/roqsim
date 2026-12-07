@@ -36,7 +36,7 @@ SKETCH_VERSION = 3
 _ADDED_IN = {2: ((None, "columns"), ("lines", "thickness_m")), 3: ((None, "floor"),)}
 
 #: What a sketch's ``floor`` says the floor (and a ceiling) covers: the walls' bounding rectangle, or
-#: what they enclose. Absent, the generator takes the outline where the walls enclose their rooms.
+#: what they enclose. Absent, the generator takes the rectangle.
 FLOOR_KINDS = ("rect", "outline")
 
 #: Every key a sketch carries, by level. A key outside these is refused: nothing reads it, so a
