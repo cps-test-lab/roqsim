@@ -55,8 +55,10 @@ Exit status (``roqsim.exit_status``): ``0`` and one line naming the world and th
 floorplan or map file that is missing or is not JSON, a floorplan with no walls, a marker without a
 model, a map entry for a marker or door the floorplan has not or with a key nothing reads, an opening
 on a line that is not there, wider than its line, overlapping another on that line, with its sill not
-below its head or its head above the wall top, or a door leaf on an opening above the floor. A caller
-in a loop greps that line; it does not read a traceback.
+below its head or its head above the wall top, a door leaf on an opening above the floor, an
+outline left open by a gap of up to about 1 m, a wall standing outside every room the others
+enclose, or ``--floor outline`` asked of walls that enclose nothing. A caller in a loop greps that
+line; it does not read a traceback.
 """
 
 from __future__ import annotations
@@ -623,8 +625,9 @@ def outline_rects(
     past their outer faces, up to one and a half past a face at an angle to the grid.
 
     ``whole`` are the wall boxes with no opening cut, so neither a door to the outside nor a doorway
-    without a lintel lets the outside in; a wall thinner than a cell is traced a cell and a half
-    thick, so it still closes the trace. Walls that enclose nothing raise :class:`NoOutline`. Walls
+    without a lintel lets the outside in. A wall is traced at least a cell and a half thick (7.5 cm
+    on the 5 cm grid), so a thinner one still closes the trace; the floor round it then ends as it
+    would round a 7.5 cm wall on the same line, a few centimetres further past its face. Walls that enclose nothing raise :class:`NoOutline`. Walls
     that would enclose a room but for a gap of up to about ``gap`` metres -- an outline left open
     -- raise ``ValueError`` naming where it is open, and so does a wall standing outside every room
     the walls enclose (an open hall beside a closed room), naming the walls and their loose ends.
@@ -644,8 +647,10 @@ def outline_rects(
     enclosed = (~outside & ~walls).sum() * cell * cell
     # the same walls with every gap up to `gap` bridged: a room they then close is one left open.
     # The walls are already a cell wider each side, so each side grows half the gap less a cell.
+    # A round step, so a gap is bridged to the same width whichever way it runs.
     reach = max(1, int(round(gap / cell / 2)) - 1)
-    bridged = ndimage.binary_dilation(walls, iterations=reach)
+    yy, xx = np.mgrid[-reach : reach + 1, -reach : reach + 1]
+    bridged = ndimage.binary_dilation(walls, structure=xx * xx + yy * yy <= reach * reach)
     leaking = _outside(bridged) | bridged
     open_room = ~leaking & outside
     if open_room.sum() * cell * cell >= 1.0:
@@ -667,23 +672,36 @@ def outline_rects(
         )
     if enclosed < 1.0:
         raise NoOutline("the walls enclose no floor")
-    # every wall must border what is enclosed: a wall standing outside it -- an open hall beside a
-    # closed room -- would stand off the floor
-    inside = ~outside & ~walls
-    thickest = max([t for *_, t in whole] + [cell])
-    held = ndimage.binary_dilation(
-        inside,
-        structure=np.ones((3, 3), dtype=bool),  # a square step: a cell's diagonal counts as one
-        iterations=int(math.ceil(thickest / cell)) + 2,
-    )
+    # Every wall must border what is enclosed. A wall stands outside it -- an open hall beside a
+    # closed room -- where the outside lies on both its sides: probed a cell and a half beyond each
+    # face, at each step along it. Within that probe's reach of another wall a point is in a corner
+    # or a joint, whatever its angle -- at a sharp corner the inner probe passes the other wall into
+    # the outside -- and is not taken for a wall standing alone.
     loose = []
+    ny, nx = outside.shape
+    segs = [((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])) for ln in lines]
     for k, line in enumerate(lines):
         p0, p1 = (line["x0_m"], line["y0_m"]), (line["x1_m"], line["y1_m"])
-        n = max(2, int(math.dist(p0, p1) / cell) + 1)
-        for f in np.linspace(0.0, 1.0, n):
+        length = math.dist(p0, p1)
+        if length <= 0:
+            continue
+        ux, uy = (p1[0] - p0[0]) / length, (p1[1] - p0[1]) / length
+        half = max(whole[k][4], 1.5 * cell) / 2 + 1.5 * cell
+        for f in np.linspace(0.0, 1.0, max(2, int(length / cell) + 1)):
             x, y = p0[0] + f * (p1[0] - p0[0]), p0[1] + f * (p1[1] - p0[1])
-            i, j = int((y - oy) / cell), int((x - ox) / cell)
-            if not held[i, j]:
+            if any(_distance_to((x, y), segs[m]) < half for m in range(len(lines)) if m != k):
+                continue
+            sides = []
+            for side in (1.0, -1.0):
+                px, py = x - side * uy * half, y + side * ux * half
+                i, j = int((py - oy) / cell), int((px - ox) / cell)
+                sides.append(
+                    0 <= i < ny
+                    and 0 <= j < nx
+                    and outside[i, j]
+                    or not (0 <= i < ny and 0 <= j < nx)
+                )
+            if all(sides):
                 loose.append(k)
                 break
     if loose:
@@ -720,6 +738,15 @@ def outline_rects(
     for (j0, j1), start in runs_above.items():
         rects.append((ox + j0 * cell, oy + start * cell, ox + j1 * cell, oy + ny * cell))
     return rects
+
+
+def _distance_to(p, seg) -> float:
+    """The distance from point ``p`` to the segment ``seg``."""
+    (ax, ay), (bx, by) = seg
+    dx, dy = bx - ax, by - ay
+    n2 = dx * dx + dy * dy
+    t = 0.0 if n2 == 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / n2))
+    return math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy)
 
 
 def _loose_ends(lines) -> list:

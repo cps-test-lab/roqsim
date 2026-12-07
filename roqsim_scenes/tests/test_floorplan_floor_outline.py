@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 
 import numpy as np
 import pytest
@@ -231,4 +232,69 @@ def test_the_gap_refused_is_up_to_about_a_metre(tmp_path):
             0.1,
             2.0,
         )
+    assert "enclose no room" in out.getvalue()
+
+
+def _poly(points, thickness=0.2):
+    n = len(points)
+    return [_line(i + 1, points[i], points[(i + 1) % n], thickness_m=thickness) for i in range(n)]
+
+
+SHARP = {
+    "triangle": _poly([(0, 0), (8, 0), (1, 5)]),
+    "corners_of_45_degrees": _poly([(0, 0), (8, 0), (4, 4)]),
+    "trapezoid": _poly([(0, 0), (10, 0), (7, 4), (3, 4)]),
+    "diagonal_partition": [
+        *_poly([(0, 0), (8, 0), (8, 6), (0, 6)]),
+        _line(5, (0, 0), (8, 6), thickness_m=0.12),
+    ],
+}
+
+
+@pytest.mark.parametrize("name", SHARP)
+def test_rooms_with_sharp_corners_build_with_their_outline(tmp_path, name):
+    _generate(tmp_path, {"lines": SHARP[name]})
+    manifest = json.loads((tmp_path / "scene" / "scene.json").read_text())
+    assert manifest.get("floor") == "outline"
+    lines = SHARP[name]
+    xs = [p for ln in lines for p in (ln["x0_m"], ln["x1_m"])]
+    ys = [p for ln in lines for p in (ln["y0_m"], ln["y1_m"])]
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert not _covers(floor, max(xs) - 0.3, max(ys) - 0.3) or name == "diagonal_partition"
+
+
+def _rotated(lines, degrees, about=(0.0, 0.0)):
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+
+    def rot(x, y):
+        x, y = x - about[0], y - about[1]
+        return round(c * x - s * y, 6), round(s * x + c * y, 6)
+
+    out = []
+    for ln in lines:
+        x0, y0 = rot(ln["x0_m"], ln["y0_m"])
+        x1, y1 = rot(ln["x1_m"], ln["y1_m"])
+        out.append({**ln, "x0_m": x0, "y0_m": y0, "x1_m": x1, "y1_m": y1})
+    return out
+
+
+@pytest.mark.parametrize("degrees", [0, 30])
+def test_the_gap_refused_is_the_same_at_any_angle(tmp_path, degrees):
+    def west_wall_from(y):
+        return _rotated([*L_ROOM[:5], _line(6, (0, 10), (0, y), thickness_m=0.3)], degrees)
+
+    with pytest.raises(ValueError, match="outline is open"):
+        _generate(tmp_path / "a", {"lines": west_wall_from(1.1)})  # a 0.95 m gap
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        fw.generate(
+            {"lines": west_wall_from(1.4)},
+            tmp_path / "b" / "s",
+            "s",
+            tmp_path / "b" / "w.yaml",
+            {},
+            2.5,
+            0.1,
+            2.0,
+        )  # a 1.25 m gap: an open plan
     assert "enclose no room" in out.getvalue()

@@ -8,7 +8,8 @@ plugin. It bakes, once and offline:
 - per-object colours or textured materials (textures resolved via :mod:`roqsim.textures`, UVs scaled
   to honour ``physical_size`` -- MuJoCo ignores ``texrepeat`` on a UV'd mesh; a ``materials`` entry
   may also set ``reflectance`` and ``emission``),
-- a ground plane + hemispherical light,
+- a ground plane + hemispherical light (the plane is not drawn round a scene whose own floor
+  follows its outline, ``"floor": "outline"`` in ``scene.json``; it still collides),
 - optional extra props dropped in with ``--prop PATH,X,Y[,YAW]`` (footprint centre at X,Y, YAW in
   radians about it).
 
@@ -219,6 +220,9 @@ def _add_ground_plane(
     They are separate because they answer to different constraints. The collider must sit exactly at
     the ground height; the visual must never hide the floor a scene brought of its own. One geom
     doing both makes a drawn plane z-fight with a scene's own floor mesh across the whole room.
+
+    A scene whose ``scene.json`` says ``"floor": "outline"`` brings a floor that ends just past its
+    outer walls; it gets the collider alone, since a drawn plane would carry the floor on round it.
     """
     if not config.get("ground_plane", True):
         return

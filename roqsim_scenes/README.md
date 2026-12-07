@@ -331,11 +331,12 @@ a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built b
 The floor and the ceiling cover what the walls enclose, ending about 5 cm past their outer faces (up
 to about 8 cm past a face at an angle), so an L-shaped or a faceted building does not stand on a
 floor reaching out round it, and the bake draws no ground plane round them (the ground plane under
-the scene still collides). The outline is traced over whole walls, doorways closed, and a wall
-thinner than the trace still closes it. Walls that enclose nothing keep the bounding rectangle, and
+the scene still collides). The outline is traced over whole walls, doorways closed, on a 5 cm grid;
+a wall is traced at least 7.5 cm thick, so a thinner one still closes it, and the floor ends past
+it as it would past a 7.5 cm wall. Walls that enclose nothing keep the bounding rectangle, and
 the generator says so. Refused, naming where: walls that would enclose a room but for a gap of up
-to about 1 m, and walls standing outside every room the others enclose (an open hall beside a
-closed room). `--floor rect` or `--floor outline` states it, and a stated floor is kept in the
+to about 1 m, at any angle, and walls standing outside every room the others enclose (an open hall
+beside a closed room); a corner of any angle is no such wall. `--floor rect` or `--floor outline` states it, and a stated floor is kept in the
 scene's `floorplan.json` (`"floor"`), so a rebuild keeps it. scene.json records the floor built
 (`"floor": "outline"`, scene manifest version 2, which an older bake refuses rather than draw a
 ground plane round it).
