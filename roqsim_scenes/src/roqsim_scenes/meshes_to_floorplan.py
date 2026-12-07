@@ -523,9 +523,36 @@ def _intersect(p, u, q, v):
 _JOIN_REACH_M = 0.4
 
 
-def _join(lines: list[_Line]) -> None:
+def _third_wall_at(lines: list[_Line], pair: tuple, p) -> bool:
+    """Whether a wall other than the two of ``pair`` meets at ``p``: passes within its own
+    half-thickness of it, or ends within join reach of it and nearer it than any other end of the
+    pair. A joint there is a T or a corner of three, which the other rules settle, not a step
+    between two walls."""
+    others = [q for k in pair for q in (lines[k].p0, lines[k].p1)]
+    for k, ln in enumerate(lines):
+        if k in pair or ln.length <= 0:
+            continue
+        t = float(np.clip((p - ln.p0) @ ln.u, 0.0, ln.length))
+        if float(np.linalg.norm(ln.p0 + t * ln.u - p)) <= ln.thickness / 2 + 0.02:
+            return True
+        for q in (ln.p0, ln.p1):
+            d = float(np.linalg.norm(q - p))
+            if d <= _JOIN_REACH_M and all(
+                d < float(np.linalg.norm(q - o))
+                for o in others
+                if float(np.linalg.norm(o - p)) > 0.05
+            ):
+                return True
+    return False
+
+
+def _join(lines: list[_Line]) -> list[_Line]:
     """Make walls that meet share a point: two ends near each other become one corner where their
-    midlines cross, and an end near another wall's side ends on that wall's midline (a T)."""
+    midlines cross, and an end near another wall's side ends on that wall's midline (a T).
+
+    A wall that steps down to a thinner one in line with it, flush with one face, keeps both walls
+    on their own midlines: a short wall across the step, as thick as the thinner one, joins their
+    ends. Returns these step walls, appended to ``lines``."""
     ends = [(i, k) for i in range(len(lines)) for k in (0, 1)]
 
     def end(i, k):
@@ -539,6 +566,7 @@ def _join(lines: list[_Line]) -> None:
 
     # corners first: the two nearest ends of different lines within reach of each other
     taken = set()
+    steps: list[_Line] = []
     pairs = []
     for a in range(len(ends)):
         for b in range(a + 1, len(ends)):
@@ -556,11 +584,46 @@ def _join(lines: list[_Line]) -> None:
             continue
         a, b = lines[i], lines[j]
         if abs(a.u[0] * b.u[1] - a.u[1] * b.u[0]) < 1e-3:
-            # parallel: in line they meet halfway, side by side they are two walls that do not meet
+            # parallel: in line they meet halfway; one continuing the other with a jog inside the
+            # thicker wall -- a wall that steps down to a thinner one -- is joined across the step;
+            # side by side they are two walls that do not meet
             n = np.array([-a.u[1], a.u[0]])
-            if abs(float((end(j, m) - end(i, k)) @ n)) > 0.01:
+            lateral = abs(float((end(j, m) - end(i, k)) @ n))
+            if lateral <= 0.01:
+                p = (end(i, k) + end(j, m)) / 2
+            else:
+                away_i = (a.p1 if k == 0 else a.p0) - end(i, k)
+                away_j = (b.p1 if m == 0 else b.p0) - end(j, m)
+                if (
+                    float(away_i @ away_j) >= 0
+                    or lateral > max(a.thickness, b.thickness) / 2
+                    or _third_wall_at(lines, (i, j), (end(i, k) + end(j, m)) / 2)
+                ):
+                    continue
+                (t, tk), (h, hk) = (
+                    ((i, k), (j, m)) if a.thickness >= b.thickness else ((j, m), (i, k))
+                )
+                thick, thin = lines[t], lines[h]
+                # Both ends move back from the step into the thicker wall by half the step wall's
+                # thickness, each along its own midline; each then runs on by the other's
+                # half-thickness at its corner, so the walls end at the step and on both faces, as
+                # the mesh does, with nothing showing past them.
+                inward = (thick.p1 if tk == 0 else thick.p0) - end(t, tk)
+                inward = inward / max(float(np.linalg.norm(inward)), 1e-12)
+                p = end(t, tk) + inward * thin.thickness / 2
+                q = end(h, hk) + inward * (float((p - end(h, hk)) @ inward))
+                set_end(t, tk, p)
+                set_end(h, hk, q)
+                steps.append(
+                    _Line(
+                        p.copy(),
+                        q.copy(),
+                        thin.thickness,
+                        thick.sources + [x for x in thin.sources if x not in thick.sources],
+                    )
+                )
+                taken.update({(i, k), (j, m)})
                 continue
-            p = (end(i, k) + end(j, m)) / 2
         else:
             p = _intersect(a.p0, a.u, b.p0, b.u)
             reach = max((a.thickness + b.thickness) / 2 + 0.05, _JOIN_REACH_M)
@@ -594,6 +657,8 @@ def _join(lines: list[_Line]) -> None:
                 best = (d, q)
         if best is not None:
             set_end(i, k, best[1])
+    lines += steps
+    return steps
 
 
 def wall_lines(walls: list[SceneObject], tol: Tolerances) -> tuple[list[_Line], list[dict]]:
@@ -614,8 +679,9 @@ def wall_lines(walls: list[SceneObject], tol: Tolerances) -> tuple[list[_Line], 
         lines += _drop_crosswise(found, others, tol)
     # a wall built of pieces (beside and over its openings) is one line again
     lines = _merge_in_line(lines, tol)
-    _join(lines)
-    return [ln for ln in lines if ln.length >= 0.02], unpaired
+    steps = {id(ln) for ln in _join(lines)}
+    # a step wall is as long as the step, which may be shorter than a line is otherwise kept
+    return [ln for ln in lines if ln.length >= 0.02 or id(ln) in steps], unpaired
 
 
 # --- holes to openings ----------------------------------------------------------------------------

@@ -645,3 +645,56 @@ def test_the_floorplan_is_written_at_version_2_for_its_thicknesses(tmp_path):
     # every wall read from meshes has its thickness: what version 2 added
     fp = _convert(_scene(tmp_path, {"lines": ROOM})).floorplan
     assert list(fp)[0] == "version" and fp["version"] == 2
+
+
+def _footprint(boxes, xs, ys):
+    """Which of the grid points (xs, ys) the boxes' footprints cover; each box an OBJ's vertices."""
+    from roqsim_scenes.floorplan_geometry import point_in_polygon
+
+    out = np.zeros((len(ys), len(xs)), dtype=bool)
+    for v in boxes:
+        lo = v[:, 2].min()
+        foot = v[np.isclose(v[:, 2], lo)][:, :2]
+        centre = foot.mean(axis=0)
+        ring = foot[np.argsort(np.arctan2(foot[:, 1] - centre[1], foot[:, 0] - centre[0]))]
+        ring = [tuple(p) for p in dict.fromkeys(map(tuple, np.round(ring, 9)))]
+        for r, y in enumerate(ys):
+            for c, x in enumerate(xs):
+                out[r, c] |= point_in_polygon(ring, x, y)
+    return out
+
+
+def test_a_wall_stepping_down_to_a_thinner_one_is_joined_across_the_step(tmp_path):
+    # one mesh: a 0.38 m wall and, continuing it in line, a 0.2 m wall flush with its south face --
+    # the midlines are parallel and 9 cm apart, and the step lies at x = 4
+    thick = _box("t", (3.0, 0.38, 2.5), (2.5, 2.5, 1.25))
+    thin = _box("n", (1.0, 0.2, 2.5), (4.5, 2.41, 1.25))
+    room = _scene(tmp_path, {"lines": ROOM}, [_merged("Stepped", [thick, thin])])
+    result = _convert(room)
+    stepped = [
+        result.floorplan["lines"][r["id"] - 1]
+        for r in result.report["lines"]
+        if "Stepped" in r["from"]
+    ]
+    assert len(stepped) == 3  # the two walls and the step between them
+    # each wall stays on its own midline: neither is slanted to meet the other
+    along = sorted((ln for ln in stepped if ln["y0_m"] == ln["y1_m"]), key=lambda ln: ln["y0_m"])
+    assert [ln["y0_m"] for ln in along] == pytest.approx([2.41, 2.5], abs=0.005)
+    (step,) = [ln for ln in stepped if ln["y0_m"] != ln["y1_m"]]
+    assert step["x0_m"] == step["x1_m"]
+    ends = [p for ln in stepped for p in ((ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"]))]
+    shared = [p for p in ends if sum(math.dist(p, q) < 1e-6 for q in ends) == 2]
+    assert len(shared) == 4  # the step wall shares a point with each
+
+    # built again, the walls round the step cover what the mesh does and nothing past it
+    plan = tmp_path / "plan"
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        fw.generate(result.floorplan, plan, "p", tmp_path / "p.yaml", {}, 2.5, 0.1, 2.0)
+    built = [
+        np.vstack([s.verts for s in mio.read_obj(plan / "meshes" / f"Wall_{i:02d}.obj")])
+        for i in range(1, len(result.floorplan["lines"]) + 1)
+    ]
+    xs = np.arange(3.5, 4.6, 0.01) + 0.005
+    ys = np.arange(2.2, 2.8, 0.01) + 0.005
+    mesh = _footprint([thick[1], thin[1]], xs, ys)
+    assert (_footprint(built, xs, ys) == mesh).all()
