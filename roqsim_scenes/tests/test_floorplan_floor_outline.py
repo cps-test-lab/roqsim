@@ -181,6 +181,33 @@ def test_the_floor_ends_a_cell_past_the_outer_faces(tmp_path):
     assert not _covers(floor, -0.18, 3) and not _covers(floor, 6.18, 3)
 
 
+@pytest.mark.parametrize("degrees", [10, 25, 45])
+@pytest.mark.parametrize("thickness", [0.1, 0.38])
+def test_the_floor_reaches_every_outer_face_and_at_most_8_cm_past_it_at_any_angle(
+    tmp_path, degrees, thickness
+):
+    # a 6 m square turned off the trace's grid and set off it by part of a cell
+    a = math.radians(degrees)
+    corners = [
+        (0.013 + x * math.cos(a) - y * math.sin(a), 0.031 + x * math.sin(a) + y * math.cos(a))
+        for x, y in [(0, 0), (6, 0), (6, 6), (0, 6)]
+    ]
+    walls = [
+        _line(k + 1, corners[k], corners[(k + 1) % 4], thickness_m=thickness) for k in range(4)
+    ]
+    _generate(tmp_path, {"lines": walls}, floor="outline")
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    centre = np.mean(corners, axis=0)
+    for k in range(4):
+        p, q = np.array(corners[k]), np.array(corners[(k + 1) % 4])
+        n = np.array([q[1] - p[1], p[0] - q[0]]) / np.linalg.norm(q - p)
+        n = n if n @ (p - centre) > 0 else -n
+        for f in np.linspace(0.2, 0.8, 13):
+            face = p + f * (q - p) + n * thickness / 2
+            assert _covers(floor, *face)
+            assert not _covers(floor, *(face + n * 0.081))
+
+
 def test_an_open_hall_beside_a_closed_room_is_refused_naming_its_walls(tmp_path):
     room = [
         _line(1, (0, 0), (4, 0), thickness_m=0.2),

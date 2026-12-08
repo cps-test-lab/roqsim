@@ -329,8 +329,9 @@ a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built b
 ### The floor's extent: `--floor`
 
 By default the floor and the ceiling cover the walls' bounding rectangle. `--floor outline` makes
-them cover what the walls enclose instead, ending 3.5 to 8 cm past their outer faces (as measured;
-the step depends on how a face lies across the 5 cm trace), with no ground plane drawn round them
+them cover what the walls enclose instead, ending up to 8 cm past their outer faces (as measured;
+5 cm past a face along the 5 cm trace, down to flush where a face runs across it at an angle, and
+up to 11 cm past a wall thinner than 7.5 cm), with no ground plane drawn round them
 (the one under the scene still collides). The outline is traced over whole walls, doorways closed,
 and a wall is traced at least 7.5 cm thick, so a thinner one still closes it.
 

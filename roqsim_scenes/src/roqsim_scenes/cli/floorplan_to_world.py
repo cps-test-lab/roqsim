@@ -646,8 +646,9 @@ def outline_rects(
     column_ids=None,
 ) -> list:
     """The building's footprint as rectangles ``(x0, y0, x1, y1)``: what the walls and columns
-    enclose and the walls themselves, traced on a ``cell`` grid over ``bbox``. It ends 3.5 to 8 cm
-    past their outer faces, as measured, the step depending on how a face lies across the grid.
+    enclose and the walls themselves, traced on a ``cell`` grid over ``bbox``. It ends up to 8 cm
+    past their outer faces, as measured: a cell past a face along the grid, down to flush with one
+    running across it at an angle, and up to 11 cm past a wall thinner than its traced 7.5 cm.
 
     ``whole`` are the wall boxes with no opening cut, so neither a door to the outside nor a doorway
     without a lintel lets the outside in. A wall is traced at least a cell and a half thick (7.5 cm
@@ -902,7 +903,7 @@ def generate(
     """Emit floorplan.json + scene.json + OBJs, bake the MJCF, write the world YAML. Returns it.
 
     ``floor`` is what the floor and a ceiling cover: ``rect``, the walls' bounding rectangle, or
-    ``outline``, what the walls enclose, ending 3.5 to 8 cm past their outer faces
+    ``outline``, what the walls enclose, ending up to 8 cm past their outer faces
     (:func:`outline_rects`, which says what it refuses). Unset, it is the floorplan's own ``floor``,
     else ``rect``. A stated ``floor`` is written into the scene's floorplan.json, so a rebuild
     keeps it; an outline floor is recorded in scene.json."""
@@ -1081,7 +1082,7 @@ def main(argv: list | None = None) -> int:
         choices=FLOOR_KINDS,
         default=None,
         help="what the floor, and a --ceiling, cover: 'rect', the walls' bounding rectangle, or "
-        "'outline', what the walls enclose, ending 3.5 to 8 cm past their outer faces with no "
+        "'outline', what the walls enclose, ending up to 8 cm past their outer faces with no "
         "ground plane drawn round it. Default: the floorplan's own 'floor', else 'rect'. 'outline' "
         "refuses, naming the gap or the walls, a plan it cannot floor cleanly: walls enclosing "
         "nothing, an outline left open by a gap of up to about 1 m, a wall or a column outside "
