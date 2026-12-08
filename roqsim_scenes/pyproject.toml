@@ -23,7 +23,8 @@ dependencies = [
     "lxml>=4.0",          # cli/sdf_to_scene.py + scene_mesh_io.py parse SDF/Collada
     # 1.11, not 1.13: the only scipy APIs used here are `scipy.spatial.ConvexHull` (cli/sdf_to_scene.py,
     # meshes_to_floorplan.py) and `scipy.ndimage.label` / `binary_dilation` (meshes_to_floorplan.py,
-    # cli/floorplan_to_world.py), stable since scipy 0.x. The floor matters because the ROS base
+    # cli/floorplan_to_world.py) / `distance_transform_edt` (cli/floorplan_to_world.py), stable since
+    # scipy 0.x. The floor matters because the ROS base
     # image ships DEBIAN-packaged scipy 1.11.4, which has no RECORD file and pip therefore cannot
     # uninstall -- so a floor above 1.11 makes pip try to replace it and kills any campaign image build
     # with "Cannot uninstall SciPy 1.11.4, RECORD file not found". Keep this floor at the API actually
