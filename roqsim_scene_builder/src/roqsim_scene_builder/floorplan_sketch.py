@@ -41,8 +41,8 @@ def sketch_floorplan_by_human(
     **delete** a wall/opening/marker. The canvas is an unbounded plane (wheel zooms,
     right-drag pans, a scale bar shows the length legend) -- there is no overall room size. When the
     human clicks Send you get back a **finished, structured** sketch (no raw-stroke round to process):
-    it goes straight to the deterministic generator (``roqsim scenes floorplan-to-world``, which lays
-    the floor round what the walls enclose); do not hand-build the world yourself. Props can be marked here (Mark mode) and/or
+    it goes straight to the deterministic generator (``roqsim scenes floorplan-to-world``, whose floor
+    covers the walls' bounding rectangle unless the sketch says ``floor: outline``); do not hand-build the world yourself. Props can be marked here (Mark mode) and/or
     added later from comment dots in the 3D review (``review_scene_by_human``).
 
     Walls are **lines**: each an independent segment ``{"id", "x0_m", "y0_m", "x1_m", "y1_m"}`` (plus
