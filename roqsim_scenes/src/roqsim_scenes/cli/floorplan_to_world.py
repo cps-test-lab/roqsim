@@ -566,7 +566,7 @@ def _box_corners(p0, p1, thickness: float) -> list[tuple[float, float]]:
     return [(x0 + nx, y0 + ny), (x0 - nx, y0 - ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny)]
 
 
-#: m: the cell an outline floor is traced on, and how far it reaches past the walls' outer faces.
+#: m: the cell an outline floor is traced on, and about how far it reaches past the walls' outer faces.
 _OUTLINE_CELL_M = 0.05
 
 
@@ -679,8 +679,12 @@ def outline_rects(
     yy, xx = np.mgrid[-reach : reach + 1, -reach : reach + 1]
     bridged = ndimage.binary_dilation(walls, structure=xx * xx + yy * yy <= reach * reach)
     leaking = _outside(bridged) | bridged
-    open_room = ~leaking & outside
-    if open_room.sum() * cell * cell >= 1.0:
+    # each pocket the bridging closes is judged on its own: the small pockets left where separate
+    # buildings stand close together are no room, however many of them there are
+    pockets, _ = ndimage.label(~leaking & outside)
+    sizes = np.bincount(pockets.ravel())[1:] * cell * cell
+    open_room = np.isin(pockets, 1 + np.nonzero(sizes >= 1.0)[0])
+    if open_room.any():
         # The gap: the narrowest bridging that closes the room closes it there, so the cells that
         # bridging adds between the room and the outside lie in the gap, and set its width.
         dist = ndimage.distance_transform_edt(~walls)
@@ -748,17 +752,15 @@ def outline_rects(
             + " outside every room the walls enclose, where an outline floor cannot reach it; "
             "close it into a room or take it out, or say --floor rect"
         )
-    # a column is probed as a wall is: one with the outside all round it stands alone
+    # a column stands alone where the floor round it is a patch reaching no enclosed room
+    parts, _ = ndimage.label(~outside)
+    with_room = set(np.unique(parts[~outside & ~walls]).tolist()) - {0}
     lone = []
     for c, (foot, _, _) in enumerate(columns):
         cx = sum(q[0] for q in foot) / len(foot)
         cy = sum(q[1] for q in foot) / len(foot)
-        r = max(math.dist((cx, cy), q) for q in foot) + 1.5 * cell
-        around = [
-            (cx + r * math.cos(a), cy + r * math.sin(a))
-            for a in np.linspace(0, 2 * math.pi, 9)[:-1]
-        ]
-        if all(is_outside(px, py) for px, py in around):
+        i, j = int((cy - oy) / cell), int((cx - ox) / cell)
+        if not (0 <= i < ny and 0 <= j < nx) or int(parts[i, j]) not in with_room:
             lone.append(column_ids[c] if column_ids else c + 1)
     if lone:
         raise ValueError(

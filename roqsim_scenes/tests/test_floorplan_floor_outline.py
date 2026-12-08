@@ -324,3 +324,25 @@ def test_a_column_outside_every_room_is_refused_one_inside_is_floored(tmp_path):
     outside = {"id": 2, "x_m": 9, "y_m": 3, "width_m": 0.3, "depth_m": 0.3}
     with pytest.raises(ValueError, match="column 2 stands outside every room"):
         _generate(tmp_path / "out", {"lines": BOX, "columns": [inside, outside]}, floor="outline")
+
+
+@pytest.mark.parametrize("off", [0.013, 0.029, 0.041])
+def test_a_column_just_off_an_outer_wall_is_refused_not_floored_apart(tmp_path, off):
+    # 0.15 m clear of the east wall's outer face (x = 6.1): its floor would be a patch of its own
+    near = {"id": 3, "x_m": 6.4 + off, "y_m": 3 + off, "width_m": 0.3, "depth_m": 0.3}
+    with pytest.raises(ValueError, match="column 3 stands outside every room"):
+        _generate(tmp_path, {"lines": BOX, "columns": [near]}, floor="outline")
+
+
+def test_separate_buildings_close_together_leave_no_open_room(tmp_path):
+    # 4 x 4 closed 4 m rooms, 1.1 m apart: every crossing of the streets is a small pocket
+    lines = []
+    for i in range(4):
+        for j in range(4):
+            x, y = i * 5.1, j * 5.1
+            sq = [(x, y), (x + 4, y), (x + 4, y + 4), (x, y + 4)]
+            n = len(lines)
+            lines += [_line(n + k + 1, sq[k], sq[(k + 1) % 4], thickness_m=0.2) for k in range(4)]
+    _generate(tmp_path, {"lines": lines}, floor="outline")
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert _covers(floor, 2, 2) and not _covers(floor, 4.55, 4.55)
