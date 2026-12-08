@@ -66,6 +66,11 @@ class StepStart:
         np.copyto(self._act, data.act)
         self.time = float(data.time)
 
+    def buffers(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The writable ``qpos``, ``qvel`` and ``act`` behind the read-only views, for a check that
+        perturbs the instant (:mod:`roqsim.instants`); a plugin reads the views."""
+        return self._qpos, self._qvel, self._act
+
 
 def _read_only(array: np.ndarray) -> np.ndarray:
     view = array.view()

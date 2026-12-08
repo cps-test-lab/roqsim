@@ -261,8 +261,7 @@ the state::
          ctx.step_start instead
 
 A finding is a warning, so it never changes ``ok`` or the exit status of a world that loads. The
-report's ``instants`` gives the steps judged and the seconds it took -- a few hundredths on most
-shipped worlds, over a second on one with many endpoints -- and ``--no-instants`` skips it
+report's ``instants`` gives the steps judged and the seconds it took, and ``--no-instants`` skips it
 (``{"skipped": true}``) where only the load matters. The check's engine is a preview, as for the
 rest of ``roqsim check``: a plugin that does nothing in a preview, a scenario's program among
 them, is not judged by it.

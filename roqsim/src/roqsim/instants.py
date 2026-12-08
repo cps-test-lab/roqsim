@@ -298,7 +298,7 @@ class _StartPerturbation:
             if array.size:
                 array[...] += self._rng.normal(0.0, SCALE, array.shape)
         start = ctx.step_start
-        for array in (start._qpos, start._qvel, start._act):
+        for array in start.buffers():
             if array.size:
                 array += self._rng.normal(0.0, SCALE, array.shape)
 
