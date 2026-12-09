@@ -116,6 +116,7 @@ _DOOR_FORWARDED_KEYS = (  # passed to the door plugin unchanged when present
     "color",
     "frame_color",
     "leaf",
+    "leaves",
     "home",
 )
 _DOOR_MAP_KEYS = (
@@ -340,7 +341,7 @@ def opening_placements(
     hinged on the ``left`` -- automatic doors are opt-in), hung ``0.01`` m proud of its wall's face
     (``mount_offset``) so the leaf swings clear of the reveal of a wall of any thickness. A **full-height** door opening
     (``height >= ceiling``) is a true doorway/gate, not a swing door: it gets no leaf (a candidate for
-    a future sliding/double door), reported on stderr so the drop is never silent. Two doors-map keys
+    a future sliding door), reported on stderr so the drop is never silent. Two doors-map keys
     say a door opening is not a swinging door; both leave the cut as it is, only what fills it changes:
 
     * ``{"leaf": false}`` -- a **cased opening** (a *Türblatt*-less door). Forwarded to the plugin, which
@@ -1050,7 +1051,7 @@ def main(argv: list | None = None) -> int:
         "(door|door_glass), hinge_side (left|right), swing (+1/-1), home ({openness: 0..1}), "
         "controllable (bool -> automatic door), name, prefix, namespace, max_angle, thickness, "
         "kp, kv, speed (rad/s of open and close), color, frame_color, leaf (false -> a cased "
-        "opening: casing welded, no leaf hung). Window keys: name, prefix, frame, glass, color, "
+        "opening: casing welded, no leaf hung), leaves (2 -> a double door). Window keys: name, prefix, frame, glass, color, "
         "glass_color. Both: skip (true -> emit no plugin at all, for an opening something else "
         "fills or a deliberately bare gap). An id the floorplan has not, or any other key, is "
         "refused",

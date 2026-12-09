@@ -59,6 +59,9 @@ _LIGHT_DEFAULTS = {
     "diffuse": [0.4, 0.4, 0.4],
     "cutoff": 90.0,
     "fill": [0.3, 0.3, 0.3],
+    # A single lamp a few metres over a furnished floor throws each prop's shadow metres wide across
+    # it; a scene that would rather not see them says `castshadow: false`.
+    "castshadow": True,
 }
 
 
@@ -77,7 +80,7 @@ CONFIG_KEYS = frozenset(
     {"ground_plane", "ground_z", "floor", "light", "materials", "collision", "origin"}
 )
 FLOOR_KEYS = frozenset({"texture", "rgb1", "rgb2", "reflectance", "physical_size", "rgba"})
-LIGHT_KEYS = frozenset({"height", "diffuse", "cutoff", "fill"})
+LIGHT_KEYS = frozenset({"height", "diffuse", "cutoff", "fill", "castshadow"})
 MATERIAL_KEYS = frozenset({"match", "texture", "rgba", "reflectance", "emission", "physical_size"})
 
 
@@ -100,6 +103,10 @@ def check_config(config: dict, where: str) -> None:
     refuse_unknown_keys(config, CONFIG_KEYS, where)
     refuse_unknown_keys(config.get("floor") or {}, FLOOR_KEYS, f"{where}: floor")
     refuse_unknown_keys(config.get("light") or {}, LIGHT_KEYS, f"{where}: light")
+    castshadow = (config.get("light") or {}).get("castshadow", True)
+    if not isinstance(castshadow, bool):
+        # a quoted "false" is a true string: it would leave the shadows on while saying otherwise
+        raise ValueError(f"{where}: light: castshadow must be true or false, not {castshadow!r}")
     for i, entry in enumerate(config.get("materials") or []):
         refuse_unknown_keys(entry, MATERIAL_KEYS, f"{where}: materials[{i}]")
 
@@ -356,6 +363,7 @@ def _add_lights(spec: mujoco.MjSpec, manifest: dict, origin: list[float], config
     light.diffuse = [float(v) for v in cfg["diffuse"]]
     light.exponent = 0.0
     light.cutoff = float(cfg["cutoff"])
+    light.castshadow = bool(cfg["castshadow"])
 
 
 def _obj_footprint(path: str) -> tuple[float, float, float]:

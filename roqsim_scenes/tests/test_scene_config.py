@@ -50,3 +50,36 @@ def test_loading_a_file_checks_it(tmp_path):
     (tmp_path / "scene.yaml").write_text("collison: none\n")
     with pytest.raises(ValueError, match=r"did you mean 'collision'"):
         scene_to_mjcf._load_config(str(tmp_path / "scene.json"), None)
+
+
+@pytest.mark.parametrize(("light", "casts"), [({}, True), ({"castshadow": False}, False)])
+def test_the_overhead_light_casts_shadows_unless_the_scene_says_not(tmp_path, light, casts):
+    import contextlib
+    import io
+
+    import mujoco
+
+    from roqsim_scenes.cli import floorplan_to_world as fw
+
+    config = tmp_path / "look.yaml"
+    config.write_text(yaml.safe_dump({"ground_plane": True, "light": light}))
+    plan = {"lines": [{"id": 1, "x0_m": 0, "y0_m": 0, "x1_m": 4, "y1_m": 0}]}
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        fw.generate(
+            plan,
+            tmp_path / "s",
+            "s",
+            tmp_path / "w" / "s.yaml",
+            {},
+            2.5,
+            0.1,
+            2.0,
+            bake_config=config,
+        )
+    model = mujoco.MjModel.from_xml_path(str(tmp_path / "w" / "s" / "s.xml"))
+    assert model.nlight >= 1 and bool(model.light_castshadow[0]) is casts
+
+
+def test_a_castshadow_that_is_not_a_boolean_is_refused():
+    with pytest.raises(ValueError, match=r"castshadow must be true or false, not 'false'"):
+        scene_to_mjcf.check_config({"light": {"castshadow": "false"}}, "scene.yaml")

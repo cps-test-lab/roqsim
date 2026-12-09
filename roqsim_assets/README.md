@@ -254,9 +254,11 @@ Besides assets, the package ships a few reusable scene plugins (registered in th
   *Türblatt*-less door: the casing is welded, nothing hangs in it, and no hinge/actuator/ROS surface is
   created, so a wall gap reads as a doorway instead of a hole while staying a `door` in the floorplan (the
   room loops it belongs to are unchanged) and still registering as a `door` entity; `controllable: true`
-  on it is refused, as there is no leaf to command. The floorplan generator
+  on it is refused, as there is no leaf to command. `leaves: 2` makes it a **double door**: two leaves
+  of half the width, hinged on both jambs and opening together to one side, still one door with one
+  openness and one ROS surface. The floorplan generator
   auto-places one per door opening (`floorplan_to_world.py --doors-map`, which carries these colours,
-  forwards `leaf`, and takes `skip: true` for an opening something else fills).
+  forwards `leaf` and `leaves`, and takes `skip: true` for an opening something else fills).
 - **`window`** — a **parametric** fixed window (glazed pane in a slim frame, boxes not meshes) for an
   opening that is glazed rather than hung: `width` / `height` / `sill` / `depth` / `frame` / colours are
   config, placed by opening centre + wall yaw like `door`; `sill` lifts it off the floor and `height`
