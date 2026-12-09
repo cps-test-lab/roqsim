@@ -97,9 +97,11 @@ SIT_POSE = (0.1, -0.1, 0.1, -0.1, 1.6, 1.6, 1.6, 1.6, -2.7, -2.7, -2.7, -2.7)
 SIT_SECONDS = 1.5
 STAND_SECONDS = 1.5
 #: Heights of the base above its lowest foot (m) that count as standing and as sitting. The policy
-#: stands at about 0.5 m; the sit pose rests at about 0.12 m.
-STAND_HEIGHT = 0.40
+#: stands at 0.40 to 0.50 m; the sit pose rests at about 0.12 m.
+STAND_HEIGHT = 0.35
 SIT_HEIGHT = 0.25
+#: How long the policy must have held the stance before a stand counts as done (s).
+STAND_SETTLE_SECONDS = 0.5
 #: What ``start:`` takes.
 STARTS = ("standing", "powered_off")
 
@@ -174,6 +176,7 @@ class SpotLocomotionPlugin(Plugin):
         self._mode = "walking"
         self._ramp = None  # (from, to, start sim time, duration, mode after)
         self._until: float | None = None  # sim time a velocity command ends
+        self._walking_since = 0.0  # sim time the policy took the legs
         self._foot_gids = None
 
         # Loaded/resolved in configure().
@@ -436,7 +439,8 @@ class SpotLocomotionPlugin(Plugin):
         d = self._ctx.data
         feet = d.geom_xpos[self._foot_gids, 2] - self.model_foot_radius
         height = float(d.xpos[self._base_bid][2] - feet.min())
-        standing = self._motors and self._mode == "walking" and height >= STAND_HEIGHT
+        settled = self._ctx.sim_time - self._walking_since >= STAND_SETTLE_SECONDS - 1e-9
+        standing = self._motors and self._mode == "walking" and settled and height >= STAND_HEIGHT
         sitting = (self._mode == "sat" or not self._motors) and height <= SIT_HEIGHT
         return Posture(self._motors, self._mode, bool(standing), bool(sitting), height)
 
@@ -508,6 +512,7 @@ class SpotLocomotionPlugin(Plugin):
         self._mode = "walking" if self._motors else "limp"
         self._ramp = None
         self._until = None
+        self._walking_since = 0.0
         self._odom_frame.capture(d.xpos[self._base_bid], d.xquat[self._base_bid])
         self._cmd[:] = 0.0
         self.watchdog.clear()
@@ -609,6 +614,7 @@ class SpotLocomotionPlugin(Plugin):
                 self._action[:] = 0.0
                 self._target_q = self._default_angles.copy()
                 self._counter = 0
+                self._walking_since = ctx.sim_time
 
     # odom / joint_states are computed on demand in read_odom / read_joint_states (the bridge reads
     # them at endpoint rate), so there is no post_step readout here -- nothing runs every step.

@@ -20,7 +20,8 @@ class Posture:
         mode: what drives the legs: ``limp`` (motors off), ``hold`` (targets held), ``sitting`` and
             ``standing`` (targets ramping to the sit pose or the stance), ``sat`` (holding the sit
             pose) or ``walking`` (the policy)
-        standing: the policy walks and the body stands at least ``STAND_HEIGHT`` above its feet
+        standing: the policy has walked for ``STAND_SETTLE_SECONDS`` and the body stands at least
+            ``STAND_HEIGHT`` above its feet
         sitting: the body rests no more than ``SIT_HEIGHT`` above its feet, the sit pose held or
             the motors off
         height: the base's height above its lowest foot, m
