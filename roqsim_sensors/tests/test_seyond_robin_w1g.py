@@ -50,10 +50,10 @@ def _cloud(engine: Engine):
 
 
 def test_defaults_are_the_drivers_cloud():
-    # Measured from the device's ROS driver: 192 lines, about 92.8k points a frame, azimuth +-60 deg,
-    # elevation -59.8..+15.1 deg, 10 Hz.
+    # The device's 192 lines at the datasheet's emitted 1.28M points/s; the field measured from its
+    # ROS driver: azimuth +-60 deg, elevation -59.8..+15.1 deg, 10 Hz.
     p = SeyondRobinW1GPlugin()
-    assert p.h_rays == 483 and p.v_rays == 192
+    assert p.h_rays == 667 and p.v_rays == 192
     assert math.isclose(p.h_fov_min, math.radians(-60.0)) and math.isclose(
         p.h_fov_max, math.radians(60.0)
     )

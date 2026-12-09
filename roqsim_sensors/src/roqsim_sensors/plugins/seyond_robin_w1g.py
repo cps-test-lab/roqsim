@@ -20,12 +20,13 @@ Fidelity note (a substrate artifact, not a spec of the device): the real W1G swe
 scan pattern that fills the FoV over time at its full 0.15deg x 0.36deg angular resolution
 (~1.28M points/s single return @ 10 Hz). The raycaster is deterministic, so this plugin samples a
 uniform ``horizontal_rays x vertical_rays`` grid over the same FoV bounds each frame. The default
-483 x 192 = 92736 rays at 10 Hz is the device's 192 scan lines with as many rays as one measured
-indoor cloud had returns (about 92.8k; the driver drops misses, so an open scene has fewer, and the
-datasheet's emitted rate is about 128k a frame). A stack sees a cloud of about the real one's size,
-not its scan pattern or its per-point fields (``scan_id``, ``scan_idx``); for algorithms that
-depend on the true scan trajectory or density this is an approximation, deliberate and documented
-here.
+667 x 192 = 128064 rays at 10 Hz is the device's 192 scan lines at the datasheet's emitted rate
+(1.28M points/s). Like the driver, the plugin drops a ray that hits nothing, so a scene yields about
+as many points as the real sensor would there: a measured indoor cloud had about 92.8k. A stack sees
+a cloud of about the real one's size, not its scan pattern or its per-point fields (``scan_id``,
+``scan_idx``); for algorithms that depend on the true scan trajectory or density this is an
+approximation, deliberate and documented here. A cast costs in proportion to its rays; a world that
+needs it cheaper lowers ``horizontal_rays``.
 
 Datasheet (https://www.seyond.com/product/robin-w1g/): FoV 120deg x 70deg, angular resolution
 0.15deg x 0.36deg, detection range 70 m (POD>90% @ 10% reflectivity, 10 Hz) / 150 m max, blind zone
@@ -58,7 +59,7 @@ class SeyondRobinW1GPlugin(LivoxMid360Plugin):
 
     DEFAULT_SITE = "robin_w1g"
     DEFAULT_MAX_RANGE = 70.0
-    DEFAULT_H_RAYS = 483
+    DEFAULT_H_RAYS = 667
     DEFAULT_V_RAYS = 192
     DEFAULT_H_FOV_MIN = -_H_FOV
     DEFAULT_H_FOV_MAX = _H_FOV
