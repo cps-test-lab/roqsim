@@ -130,7 +130,7 @@ def _torchscript_policy(path: str):
     """Load a TorchScript policy as a numpy-in, numpy-out callable.
 
     ``torch`` is imported here rather than with the module, so listing or describing the registered
-    plugins does not load it. One thread: the policy is a small MLP run at 50 Hz, and fanning out
+    plugins does not load it. One thread: the policy is a small network run at 50 Hz, and fanning out
     across every core oversubscribes the host against MuJoCo's physics thread and any co-running
     policies or nav stacks.
     """
