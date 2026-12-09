@@ -20,10 +20,10 @@ license: LICENSE.mujoco_menagerie
 # child, and this MJCF's `base_link` is that point too (its hips sit at the description's
 # +-0.29785, +-0.055), so `body` is published as an identity child of `base_link` and a tf lookup
 # between the two resolves either way round. `head` carries the front pair, as Spot's frame tree
-# has it (body -> head -> frontleft/frontright). Its pose is not published anywhere -- a robot's tf
-# gives body -> head -> <station> composed, not the head alone; it is placed at the midpoint of the
-# two front stations, aligned with `body` -- an assumption, and the only one in the frame tree that
-# no source states. The front stations' poses in `body` do not depend on it.
+# has it (body -> head -> frontleft/frontright). A robot publishes body -> head on its tf, but
+# no value of it is stated here; it is placed at the midpoint of the two front stations, aligned
+# with `body` -- an assumption, and the only one in the frame tree that no source states. The front
+# stations' poses in `body` do not depend on it.
 frames:
   - {name: body, parent: base_link}
   - {name: head, parent: body, pose: {position: {x: 0.414934, y: 0.000623, z: 0.024745}}}
