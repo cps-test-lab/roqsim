@@ -10,6 +10,9 @@ velocity -- keeps two promises to the stack driving it, whatever moves it:
   so a stack sees the same numbers whatever the spawn pose. A wheeled base gets there by integrating
   its wheels from zero; a floating base whose controller reads its pose from the simulator gets there
   through :class:`SpawnFrame`.
+
+A floating base's ``odom`` is planar by default -- heading only, the frame a 2D stack expects -- and
+states its full tilt with ``odom_orientation: full`` (:class:`OdomOrientation`).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import math
 import numpy as np
 
 from .pose import yaw_of
+from .types import Odometry
 
 
 class CommandWatchdog:
@@ -118,3 +122,46 @@ def planar_odom(frame: SpawnFrame, data, body: int, dof: int) -> tuple[float, ..
         float(data.qvel[dof + 5]),
         z,
     )
+
+
+class OdomOrientation:
+    """``odom_orientation``: how much of a floating base's orientation its ``odom`` states.
+
+    ``planar`` (the default) states the heading alone and a planar twist: the base reads level
+    whatever it does, the frame a 2D stack such as nav2 expects. ``full`` states the base's tilt
+    as well, in :class:`SpawnFrame`, and the twist in the base's own frame, all three axes: what a
+    3D mapping stack needs, since the sensors on the base see the tilt and a level ``odom`` would
+    turn every pitch and roll into an error in the map.
+    """
+
+    KEY = "odom_orientation"
+    CHOICES = ("planar", "full")
+
+    def __init__(self, mode: str = "planar"):
+        self.mode = str(mode)
+
+    @classmethod
+    def from_config(cls, config: dict) -> OdomOrientation:
+        return cls(config.get(cls.KEY, cls.CHOICES[0]))
+
+    @classmethod
+    def validate(cls, config: dict) -> list[str]:
+        mode = config.get(cls.KEY, cls.CHOICES[0])
+        if mode not in cls.CHOICES:
+            return [f"'{cls.KEY}' must be one of {', '.join(cls.CHOICES)}, not {mode!r}"]
+        return []
+
+    def odometry(self, frame: SpawnFrame, data, body: int, dof: int) -> Odometry:
+        """The ``odom`` of a free-floating base in ``frame``, as :func:`planar_odom` reads it."""
+        if self.mode == "planar":
+            x, y, yaw, vx, vy, w, z = planar_odom(frame, data, body, dof)
+            return Odometry.planar(x, y, yaw, vx, vy, w, z=z)
+        # The free joint's linear velocity is world-frame, its angular velocity body-frame.
+        rot = np.asarray(data.xmat[body], dtype=float).reshape(3, 3)
+        linear = rot.T @ np.asarray(data.qvel[dof : dof + 3], dtype=float)
+        return Odometry(
+            np.array(frame.position(data.xpos[body])),
+            np.array(frame.orientation(data.xquat[body])),
+            linear,
+            np.array(data.qvel[dof + 3 : dof + 6], dtype=float),
+        )
