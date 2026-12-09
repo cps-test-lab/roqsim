@@ -1,15 +1,15 @@
 """Decimate the Spot visual meshes for viewer/offscreen-render performance.
 
-Run headless with Blender (tested with 4.2):
+Run headless with Blender (tested with 4.0 and 4.2):
 
     blender --background --python external/convert/decimate_spot_meshes.py -- <src_assets_dir> <out_meshes_dir> [cap]
 
 For every ``*.obj`` in ``src_assets_dir`` it welds coincident vertices, applies a Collapse Decimate
 modifier down to a triangle ``cap`` (default 5000) and writes the result to ``out_meshes_dir``;
-meshes already under the cap, and those in ``VERBATIM``, are written through unchanged. The
-Menagerie OBJs give every triangle its own three vertices, and Collapse only merges along shared
-edges, so decimating them unwelded shrinks each triangle on its own and tears holes through the
-surface: the weld comes first. At 5000 triangles a reduced mesh stays within about 1 mm of the
+meshes already under the cap, and those in ``VERBATIM``, are re-exported with their geometry
+unchanged. The Menagerie OBJs give every triangle its own three vertices, and Collapse only merges
+along shared edges, so decimating them unwelded shrinks each triangle on its own and tears holes
+through the surface: the weld comes first. At 5000 triangles a reduced mesh stays within about 1 mm of the
 original over almost all of its surface, a few millimetres at most; at 2000 the lower legs are off
 by 2 cm. MuJoCo builds the convex hull of a mesh for collision, so reducing the *visual* triangle
 count does not change contact behaviour -- the locomotion policy walks identically.
