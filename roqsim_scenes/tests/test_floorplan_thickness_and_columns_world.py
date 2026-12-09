@@ -208,3 +208,20 @@ def test_the_floor_reaches_past_a_wall_run_on_into_another_nearly_in_line(tmp_pa
         assert floor[:, 0].min() < wall[:, 0].min() and floor[:, 0].max() > wall[:, 0].max()
         assert floor[:, 1].min() < wall[:, 1].min() and floor[:, 1].max() > wall[:, 1].max()
         assert wall[:, 0].max() < 6.3  # and no wall runs on for metres
+
+
+def test_a_double_door_is_hung_from_the_doors_map(tmp_path):
+    plan = {
+        "lines": [_line(1, (0, 0), (5, 0), thickness_m=0.2)],
+        "doors": [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 1.8}],
+    }
+    world = _generate(tmp_path, plan, doors_map={"1": {"leaves": 2}})
+    (door,) = [c["door"] for c in yaml.safe_load(world.read_text())["components"] if "door" in c]
+    assert door["leaves"] == 2 and door["width"] == 1.8
+    engine = Engine(load_config(world))
+    engine.setup()
+    try:
+        names = [engine.ctx.model.joint(j).name for j in range(engine.ctx.model.njnt)]
+        assert any(n.endswith("hinge_2") for n in names)
+    finally:
+        engine.shutdown()
