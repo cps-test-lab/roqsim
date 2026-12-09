@@ -443,7 +443,8 @@ written relative to the parent, keeps naming the parent's file wherever the chil
 writes that directory on each inherited entry as its reserved ``base_dir:`` sibling (an entry from
 further up keeps its own), its nested components and what its model's manifest adds resolve there
 too, and a run's record keeps it per component. A document may state ``base_dir:`` on an entry
-itself; without it, an entry resolves against the world's own directory.
+itself, relative to that document; without it, an entry resolves against the world's own
+directory.
 
 ``disable`` selectors match an entry's label -- its reserved ``name:``, else its plugin ref -- and
 set ``enabled: false`` on it, so the entry stays in the document, addressable and in the run's

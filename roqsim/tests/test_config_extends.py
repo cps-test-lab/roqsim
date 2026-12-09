@@ -346,3 +346,38 @@ def test_where_an_inherited_entry_resolves_is_kept_in_the_record(tmp_path):
     again = SimConfig.from_record(record)
     dirs = {p.label: p.base_dir for p in instantiate_plugins(again)}
     assert dirs["crate"] == parent_dir.resolve()
+
+
+def test_a_relative_base_dir_a_document_states_resolves_against_that_document(
+    tmp_path, monkeypatch
+):
+    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
+    parent_dir.mkdir(parents=True)
+    child_dir.mkdir()
+    _model(parent_dir / "shared", "crate")
+    _model(child_dir / "own", "cone")
+    _write(
+        parent_dir,
+        "parent.yaml",
+        """
+        components:
+          - spawn_model: {model: props/crate.xml, prefix: crate/}
+            name: crate
+            base_dir: shared
+        """,
+    )
+    child = _write(
+        child_dir,
+        "child.yaml",
+        """
+        extends: ../lib/base/parent.yaml
+        components:
+          - spawn_model: {model: props/cone.xml, prefix: cone/}
+            name: cone
+            base_dir: own
+        """,
+    )
+    monkeypatch.chdir(tmp_path)  # neither document's directory
+    dirs = {p.label: p.base_dir for p in instantiate_plugins(load_config(child))}
+    assert dirs["crate"] == (parent_dir / "shared").resolve()
+    assert dirs["cone"] == (child_dir / "own").resolve()

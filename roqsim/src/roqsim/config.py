@@ -691,6 +691,23 @@ def _check_world_version(raw: dict, where: str) -> dict:
     return {k: v for k, v in raw.items() if k != _VERSION_KEY}
 
 
+def _anchor_base_dirs(entries: list, doc_dir: Path) -> list:
+    """``entries`` with each relative ``base_dir:`` they state, nested ones too, made absolute
+    against ``doc_dir``, the directory of the document that states it, like any path a document
+    names: left relative, it would resolve against whatever working directory loaded the world."""
+    out = []
+    for e in entries:
+        if isinstance(e, dict):
+            stated = e.get(_BASE_DIR_KEY)
+            if isinstance(stated, str) and not Path(stated).is_absolute():
+                e = {**e, _BASE_DIR_KEY: str((Path(doc_dir) / stated).resolve())}
+            children = e.get(_CHILDREN_KEY)
+            if isinstance(children, list):
+                e = {**e, _CHILDREN_KEY: _anchor_base_dirs(children, doc_dir)}
+        out.append(e)
+    return out
+
+
 def _resolve_inheritance(
     raw: dict, base_dir: Path, seen: frozenset[Path] = frozenset(), *, where: str = "world config"
 ) -> dict:
@@ -708,6 +725,8 @@ def _resolve_inheritance(
         raise PluginError("world config must be a mapping at the top level")
     _refuse_unknown_world_keys(raw, WORLD_KEYS, where)
     raw = _check_world_version(raw, where)
+    if isinstance(raw.get(_ENTRIES_KEY), list):
+        raw = with_document_entries(raw, _anchor_base_dirs(raw[_ENTRIES_KEY], base_dir))
     ext = raw.get("extends")
     disable = raw.get("disable")
     if ext is None:
