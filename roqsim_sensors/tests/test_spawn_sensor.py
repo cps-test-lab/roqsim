@@ -179,6 +179,18 @@ def test_manifest_fov_angles_match_capture_plugin_defaults():
         assert math.isclose(fov["v_max"], p.v_fov_max, abs_tol=1e-6), model
 
 
+def test_robin_w1g_mount_stamps_the_drivers_frame():
+    # seyond_ros_driver's default frame_id (@ 41b1f20, src/seyond_lidar_ros/launch/start.py).
+    import yaml
+
+    from roqsim.models import resolve_model
+
+    asset = resolve_model("robin_w1g")
+    manifest = yaml.safe_load((asset.path.parent / f"{asset.path.stem}.manifest.yaml").read_text())
+    entry = next(c["seyond_robin_w1g"] for c in manifest["components"] if "seyond_robin_w1g" in c)
+    assert entry["frame_id"] == "seyond"
+
+
 def test_show_fov_on_a_camera_model_synthesises_a_frustum():
     # The realsense_d435 ships no _fov mesh, but it has a camera, so show_fov synthesises a frustum.
     import mujoco
