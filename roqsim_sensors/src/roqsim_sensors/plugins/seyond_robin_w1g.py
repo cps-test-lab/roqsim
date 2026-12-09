@@ -12,18 +12,20 @@ forward axis); azimuth spans -60deg..+60deg about it, elevation -59.8deg..+15.1d
 The field is measured from the device's own ROS driver: the extremes of a cloud it published, in
 a frame with the sensor's axes, are azimuth -59.9deg..+59.1deg and elevation -59.8deg..+15.1deg, at
 10 Hz. The band is asymmetric -- the field looks down -- and is the sensor's own, not a mounting
-pitch. The datasheet's 120deg x 70deg is the nominal field. The lower edge was measured on returns
-as close as 0.33 m, where the offset between the configured mount point and the optical origin
-widens it by a few degrees, so it is an upper bound.
+pitch. The datasheet's 120deg x 70deg is the nominal field. The angles were taken from the
+driver's mount point, not the optical origin; an offset between the two would bias the edges of
+close returns, by an amount not measured.
 
 Fidelity note (a substrate artifact, not a spec of the device): the real W1G sweeps a proprietary
 scan pattern that fills the FoV over time at its full 0.15deg x 0.36deg angular resolution
 (~1.28M points/s single return @ 10 Hz). The raycaster is deterministic, so this plugin samples a
 uniform ``horizontal_rays x vertical_rays`` grid over the same FoV bounds each frame. The default
-483 x 192 = 92736 rays at 10 Hz is the device's 192 scan lines with as many points per frame as the
-driver's cloud carries (about 92.8k), so a stack sees a cloud of the real one's size and density,
+483 x 192 = 92736 rays at 10 Hz is the device's 192 scan lines with as many rays as one measured
+indoor cloud had returns (about 92.8k; the driver drops misses, so an open scene has fewer, and the
+datasheet's emitted rate is about 128k a frame). A stack sees a cloud of about the real one's size,
 not its scan pattern or its per-point fields (``scan_id``, ``scan_idx``); for algorithms that
-depend on the true scan trajectory this is an approximation, deliberate and documented here.
+depend on the true scan trajectory or density this is an approximation, deliberate and documented
+here.
 
 Datasheet (https://www.seyond.com/product/robin-w1g/): FoV 120deg x 70deg, angular resolution
 0.15deg x 0.36deg, detection range 70 m (POD>90% @ 10% reflectivity, 10 Hz) / 150 m max, blind zone

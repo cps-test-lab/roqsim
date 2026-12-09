@@ -15,9 +15,9 @@
     slopes down toward the rear connector at -x), +z = up. At spawn_sensor rpy [0,0,0] the sensor
     looks horizontally along +x toward a wall. The `robin_w1g` site sits just inside the front window
     (x=0.058) at mid-height -- the laser's optical origin, where the capture plugin casts its rays
-    from. The field is measured about this horizontal axis and looks down: elevation -59.8..+15.1 deg,
-    centred about 22 deg below +x, is the sensor's own band, not a pitch to correct. See robin_w1g.manifest.yaml for the
-    auto-attached capture plugin.
+    from. The field is measured about this horizontal axis and looks down: elevation
+    -59.8..+15.1 deg, centred about 22 deg below +x, is the sensor's own band, not a pitch to
+    correct. See robin_w1g.manifest.yaml for the auto-attached capture plugin.
 
     Dimensions: 85 (H) x 104.8 (W) x 106.7 (D) mm (datasheet; the CAD adds a ~18 mm rear connector,
     so the reframed x-extent is ~0.125 m).
