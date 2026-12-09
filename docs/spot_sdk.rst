@@ -1,0 +1,70 @@
+.. _spot-sdk:
+
+Spot's own Python client (``roqsim_spot_sdk``)
+==============================================
+
+A program written for the real Spot with Boston Dynamics' Python SDK (``bosdyn-client``) runs
+against a simulated Spot with two changes: where it connects, and which certificate it trusts. The
+``spot_sdk_server`` plugin serves the SDK's gRPC services over TLS, for as long as the simulation
+runs, without ROS.
+
+The SDK is Boston Dynamics' proprietary software under its own licence (20191101-BDSDK-SL), whose
+condition 2(c) allows its use with a software-based simulation. ``roqsim_spot_sdk`` installs
+``bosdyn-api`` from PyPI and copies nothing of it; ``roqsim_spot_sdk/THIRD_PARTY.md`` has the
+licence's conditions. roqsim is not affiliated with or endorsed by Boston Dynamics.
+
+Running it
+----------
+
+A world asks for the server by nesting it under the Spot it serves:
+
+.. code-block:: yaml
+
+   components:
+     - spawn_robot: {model: spot}
+       name: robot
+       components:
+         - spot_sdk_server: {}
+
+``roqsim_spot_sdk:spot_sdk`` is that world. A program changes the lines that say where the robot is:
+
+.. code-block:: python
+
+   sdk = bosdyn.client.create_standard_sdk("MyClient", cert_resource_glob=ca)  # the CA it trusts
+   robot = sdk.create_robot("127.0.0.1")
+   robot.update_secure_channel_port(50443)                                    # the port
+   robot.authenticate(username, password)
+
+``roqsim spot-sdk cert`` prints the CA's path.
+
+Configuration
+-------------
+
+.. code-block:: yaml
+
+   spot_sdk_server:
+     port: 50443          # TLS port; 0 takes a free one, reported on robot/spot_sdk_server/address
+     bind: 127.0.0.1      # loopback; another address opens the robot to that network
+     credentials: null    # {username, password}: only those log in; null accepts any login
+     certificate: null    # {cert, key, ca}: PEM files to serve and to trust instead of the default
+     start: powered_off   # every run starts sitting, motors off, as a Spot boots; or standing
+
+**The certificate.** The SDK opens a channel per service authority (``auth.spot.robot``,
+``api.spot.robot``, ...), so the server's certificate must cover ``*.spot.robot`` and the client must
+trust its issuer. By default the server makes a CA and a server certificate the first time it runs,
+under ``$XDG_DATA_HOME/roqsim/spot_sdk`` (else ``~/.local/share/roqsim/spot_sdk``), keys mode 0600,
+and reuses them in every later run, so a program names one path once. A given certificate that does
+not cover ``*.spot.robot`` is refused when the world starts.
+
+**Its life.** The server starts when the world is set up and stops when it shuts down; a port in use
+fails the start, naming it. It is a transport: ``roqsim render`` and the other previews leave it
+out, and ``roqsim sim --no-communication`` drops it.
+
+What each service answers
+-------------------------
+
+``auth`` gives a token for any login (or the configured one) and refuses a wrong one
+(``InvalidLoginError``); every call without a token, but the robot id's, is ``UNAUTHENTICATED``.
+``directory`` lists what the server answers, each under ``<name>.spot.robot``; every other service is
+absent, so ``ensure_client`` raises ``UnregisteredServiceNameError``. ``robot-id`` says the robot is a
+simulation: species ``spot``, serial ``roqsim-<entity>``, release ``roqsim simulation``.

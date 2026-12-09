@@ -1,0 +1,8 @@
+"""One module per Spot SDK service; each makes a :class:`roqsim_spot_sdk.server.Service`."""
+
+
+def all_services():
+    """The makers of every served service, in the order the directory lists them."""
+    from . import auth, directory, robot_id
+
+    return [auth.service, directory.service, robot_id.service]
