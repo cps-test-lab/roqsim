@@ -9,7 +9,7 @@ This turns the one into the other, for any building given as meshes:
 * each **wall** becomes line segments with their thickness: the midlines between opposite faces of its
   footprint, one line per facet where a curved wall is faceted, joined where they meet;
 * each **hole** in a wall becomes openings on the line it cuts, with width, sill and head: a door where
-  door leaves stand in it (two leaves are one opening), windows where glass fills it, one per bay
+  door leaves stand in it (two leaves are one double door), windows where glass fills it, one per bay
   between the frame's mullions;
 * each **column** becomes a column element, a rectangle or round;
 * frames and the floor are what the door and window plugins and the generator rebuild.
@@ -758,6 +758,12 @@ class _Opening:
     leaves: int = 0
     glazed_leaf: bool = False
     notes: list = field(default_factory=list)
+    #: m: each leaf's width along the wall, in the order they stand
+    leaf_widths: list = field(default_factory=list)
+
+
+#: m: how far a double door's two leaves may differ in width and still be hung as equal halves
+_UNEQUAL_LEAVES_M = 0.05
 
 
 def fill_holes(
@@ -816,10 +822,12 @@ def fill_holes(
                 d.t1, d.head, d.leaves = max(d.t1, b), max(d.head, top), d.leaves + 1
                 d.sources.append(obj.name)
                 d.glazed_leaf = d.glazed_leaf and pane
+                d.leaf_widths.append(b - a)
                 continue
             doors.append(
                 _Opening(h["line"], a, b, 0.0, min(top, h["head"]), "door", [obj.name], 1, pane)
             )
+            doors[-1].leaf_widths.append(b - a)
         # panes inside a leaf are its glazing, not a window
         rest = []
         for obj, a, b in panes:
@@ -1176,18 +1184,29 @@ def convert(
             entry["kind"] = "window"
         elif o.leaves == 0:
             doors_map[str(did)] = {"leaf": False}
-        elif o.glazed_leaf:
-            doors_map[str(did)] = {"model": "door_glass"}
         else:  # a leaf door, said so: the generator's default door (its hinge is not in a mesh)
-            doors_map[str(did)] = {}
+            doors_map[str(did)] = {
+                **({"model": "door_glass"} if o.glazed_leaf else {}),
+                **({"leaves": 2} if o.leaves == 2 else {}),
+            }
         doors.append(entry)
         rec = {"id": did, "kind": o.kind, "from": o.sources}
         if o.leaves > 1:
             rec["leaves"] = o.leaves
+        if o.leaves > 2:
             report["residuals"].append(
                 {
                     "what": f"door {did}: {o.leaves} leaves in one opening",
-                    "why": "the door plugin hangs one leaf per opening; it hangs one as wide",
+                    "why": "the door plugin hangs one or two leaves; it hangs two across the opening",
+                }
+            )
+            doors_map[str(did)]["leaves"] = 2
+        elif o.leaves == 2 and abs(o.leaf_widths[0] - o.leaf_widths[1]) > _UNEQUAL_LEAVES_M:
+            w0, w1 = o.leaf_widths
+            report["residuals"].append(
+                {
+                    "what": f"door {did}: leaves of {w0:.2f} and {w1:.2f} m",
+                    "why": "the door plugin hangs a double door's leaves at half the opening each",
                 }
             )
         if o.notes:
