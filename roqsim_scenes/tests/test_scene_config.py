@@ -120,6 +120,7 @@ def test_a_material_sets_its_specular_and_shininess(tmp_path, texture):
     assert model.mat_shininess[mat] == pytest.approx(0.1)
 
 
-def test_a_specular_out_of_range_is_refused():
+@pytest.mark.parametrize("value", [2, None, "0.2"])
+def test_a_specular_out_of_range_is_refused(value):
     with pytest.raises(ValueError, match=r"materials\[0\]: specular must be a number from 0 to 1"):
-        scene_to_mjcf.check_config({"materials": [{"match": "*", "specular": 2}]}, "scene.yaml")
+        scene_to_mjcf.check_config({"materials": [{"match": "*", "specular": value}]}, "scene.yaml")

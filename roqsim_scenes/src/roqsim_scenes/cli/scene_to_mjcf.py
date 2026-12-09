@@ -123,10 +123,10 @@ def check_config(config: dict, where: str) -> None:
     for i, entry in enumerate(config.get("materials") or []):
         refuse_unknown_keys(entry, MATERIAL_KEYS, f"{where}: materials[{i}]")
         for key in _UNIT_MATERIAL_KEYS:
-            value = entry.get(key)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1
-            ):
+            if key not in entry:
+                continue
+            value = entry[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
                 raise ValueError(
                     f"{where}: materials[{i}]: {key} must be a number from 0 to 1, not {value!r}"
                 )
