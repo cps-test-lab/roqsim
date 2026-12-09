@@ -36,6 +36,11 @@ Config::
       glass: 0.012        # glass thickness, m (default 0.012)
       color: [r,g,b,a]    # frame colour (default a neutral grey); alpha optional
       glass_color: [r,g,b,a]  # glass colour, alpha < 1 to see through it
+      specular: 0.4       # frame highlight, 0..1 (default 0.4); lower for a matt painted frame
+      shininess: 0.4      # frame highlight's sharpness, 0..1 (default 0.4)
+      glass_specular: 0.8   # glass highlight, 0..1 (default 0.8): seen head-on under a headlight it
+                            #   greys the pane out, so a look matched to a duller glass lowers it
+      glass_shininess: 0.9  # glass highlight's sharpness, 0..1 (default 0.9)
 
 Both parts collide: the wall around the opening stops a robot, and the glass must too, or a robot would
 drive through the window.
@@ -54,6 +59,13 @@ _DOOR_MATCHED_H = 2.06
 _WALL_THICKNESS = 0.10
 _FRAME_RGBA = [0.62, 0.62, 0.64, 1.0]
 _GLASS_RGBA = [0.60, 0.75, 0.85, 0.35]
+#: (key, default) of each material's highlight, frame then glass.
+_HIGHLIGHT = (
+    ("specular", 0.4),
+    ("shininess", 0.4),
+    ("glass_specular", 0.8),
+    ("glass_shininess", 0.9),
+)
 
 
 class WindowPlugin(Plugin):
@@ -77,6 +89,7 @@ class WindowPlugin(Plugin):
         self.glass = self._float(self.config.get("glass"), 0.012)
         self.color = self._rgba(self.config.get("color")) or _FRAME_RGBA
         self.glass_color = self._rgba(self.config.get("glass_color")) or _GLASS_RGBA
+        self.highlight = {k: self._float(self.config.get(k), d) for k, d in _HIGHLIGHT}
 
     @staticmethod
     def _float(value, default: float) -> float:
@@ -125,6 +138,12 @@ class WindowPlugin(Plugin):
         for key in ("color", "glass_color"):
             if key in config and self._rgba(config[key]) is None:
                 errors.append(f"'{key}' must be [r, g, b] or [r, g, b, a] numbers")
+        for key, _default in _HIGHLIGHT:
+            if key not in config:
+                continue
+            value = config[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+                errors.append(f"'{key}' must be a number from 0 to 1")
         errors += config_pose_errors(config, "window")
         return errors
 
@@ -134,14 +153,14 @@ class WindowPlugin(Plugin):
         frame_mat = child.add_material()
         frame_mat.name = "window_frame"
         frame_mat.rgba = self.color
-        frame_mat.specular = 0.4
-        frame_mat.shininess = 0.4
+        frame_mat.specular = self.highlight["specular"]
+        frame_mat.shininess = self.highlight["shininess"]
 
         glass_mat = child.add_material()
         glass_mat.name = "window_glass"
         glass_mat.rgba = self.glass_color
-        glass_mat.specular = 0.8
-        glass_mat.shininess = 0.9
+        glass_mat.specular = self.highlight["glass_specular"]
+        glass_mat.shininess = self.highlight["glass_shininess"]
 
         body = child.worldbody.add_body()
         body.name = self._ROOT_BODY

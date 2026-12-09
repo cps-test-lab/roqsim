@@ -597,6 +597,23 @@ def test_opening_placements_fill_a_window_opening_with_a_window():
     assert w["frame"] == 0.04 and w["glass_color"] == [0.5, 0.6, 0.7, 0.3]
 
 
+def test_a_window_opening_takes_a_shallower_depth_from_the_doors_map():
+    lines = [_line(1, (0, 0), (0, 4))]
+    (entry,) = fw.opening_placements(
+        lines, [_window()], {"2": {"depth": 0.06}}, 2.5, 2.0, wall_thickness=0.15
+    )
+    assert entry["window"]["depth"] == 0.06
+
+
+def test_a_window_opening_takes_its_highlights_from_the_doors_map():
+    lines = [_line(1, (0, 0), (0, 4))]
+    shine = {"specular": 0.25, "shininess": 0.2, "glass_specular": 0.3, "glass_shininess": 0.5}
+    (entry,) = fw.opening_placements(
+        lines, [_window()], {"2": shine}, 2.5, 2.0, wall_thickness=0.15
+    )
+    assert {k: entry["window"][k] for k in shine} == shine
+
+
 def test_opening_placements_skip_a_window_and_a_door_above_the_floor():
     lines = [_line(1, (0, 0), (4, 0))]
     hatch = {"id": 1, "line_id": 1, "t": 0.2, "width_m": 0.6, "sill_m": 0.8, "height_m": 1.4}

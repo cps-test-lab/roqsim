@@ -91,6 +91,24 @@ def test_colors_are_configurable(tmp_path):
     assert np.allclose(m.mat_rgba[m.geom_matid[_geom(engine, "glass")]], [0.4, 0.5, 0.6, 0.5])
 
 
+def test_highlights_are_configurable(tmp_path):
+    engine = _built(
+        tmp_path,
+        {"specular": 0.25, "shininess": 0.2, "glass_specular": 0.3, "glass_shininess": 0.5},
+    )
+    m = engine.ctx.model
+    frame, glass = m.geom_matid[_geom(engine, "head")], m.geom_matid[_geom(engine, "glass")]
+    assert np.allclose([m.mat_specular[frame], m.mat_shininess[frame]], [0.25, 0.2])
+    assert np.allclose([m.mat_specular[glass], m.mat_shininess[glass]], [0.3, 0.5])
+
+
+def test_a_highlight_out_of_range_is_flagged():
+    from roqsim_assets.plugins.window import WindowPlugin
+
+    bad = {"glass_specular": 1.5}
+    assert "'glass_specular' must be a number from 0 to 1" in WindowPlugin(bad).validate_config(bad)
+
+
 def test_validate_config_flags_bad_input(tmp_path):
     from roqsim_assets.plugins.window import WindowPlugin
 
