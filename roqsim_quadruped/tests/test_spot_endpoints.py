@@ -59,3 +59,47 @@ def test_cmd_vel_reaches_the_policy_and_odom_reads_the_base():
         assert isinstance(joints, JointState) and len(joints.names) == 12
     finally:
         engine.shutdown()
+
+
+@pytest.mark.skipif(
+    not Path(POLICY).exists(),
+    reason=f"no Spot policy at {POLICY}: python -m roqsim_quadruped.policy.fetch_policy",
+)
+def test_the_drivers_odometry_frames_root_the_frame_tree_at_body():
+    # spot_ros2 with tf_root and preferred_odom_frame `vision`: vision -> body -> {base_link, head}.
+    ids = {"odom": {"frame_id": "vision", "child_frame_id": "body"}}
+    world = {
+        "sim": {"timestep": 0.002},
+        "components": [
+            {
+                "spawn_robot": {"model": "spot", "namespace": "spot"},
+                "name": "robot",
+                "components": [{"spot_locomotion": {"frame_ids": ids}}],
+            }
+        ],
+    }
+    engine = Engine(load_config_from_dict(world, base_dir=Path(".")))
+    engine.setup()
+    try:
+        eps = engine.ctx.interface.all()
+        odom = next(e for e in eps if e.name == "odom" and e.producer.endswith("spot_locomotion"))
+        assert odom.backend["ros2"]["frame_id"] == "vision"
+        assert odom.backend["ros2"]["child_frame_id"] == "body"
+        parents = {"body": "vision"}
+        links = {}
+        for ep in eps:
+            hints = ep.backend.get("ros2")
+            if not (isinstance(hints, dict) and hints.get("static")):
+                continue
+            for t in ep.read().transforms:
+                assert t.child not in parents, f"{t.child} has two parents"
+                parents[t.child] = t.parent
+                links[(t.parent, t.child)] = t
+        assert parents["base_link"] == "body" and parents["head"] == "body"
+        assert parents["frontleft"] == "head" and parents["left"] == "body"
+        # The turned link is the same identity it was.
+        link = links[("body", "base_link")]
+        assert tuple(link.translation) == pytest.approx((0.0, 0.0, 0.0), abs=1e-9)
+        assert abs(float(link.rotation[0])) == pytest.approx(1.0, abs=1e-9)
+    finally:
+        engine.shutdown()

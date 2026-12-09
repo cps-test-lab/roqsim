@@ -2161,12 +2161,23 @@ is added with ``ctx.interface.add(Endpoint(...))``. The method never posts to th
 itself: marshalling is the framework's.
 
 **The world renames and tunes.** A plugin's ``topics:`` renames an endpoint (absolute with a leading
-``/``, else under its namespace) and its ``qos:`` sets its quality of service; both are keyed by
-endpoint name and applied by the bridge, so no plugin reads them::
+``/``, else under its namespace), its ``qos:`` sets its quality of service, and its ``frame_ids:``
+the ROS frames it is stamped in -- ``frame_id``, and for an odometry ``child_frame_id`` too, both
+under the namespace. All three are keyed by endpoint name and applied by the framework and the
+bridge, so no plugin reads them::
 
    diff_drive:
      topics: {cmd_vel: /teleop/cmd_vel}
      qos: {odom: sensor_data, cmd_vel: {reliability: best_effort, depth: 1}}
+     frame_ids: {odom: {frame_id: vision, child_frame_id: body}}
+
+An odometry's ``child_frame_id`` may name a frame inside the robot's own static chain, as a driver
+whose odometry places ``body`` rather than ``base_link`` does. The chain is then rooted there: each
+static transform from that frame up to the robot's root is published the other way round
+(``body -> base_link``), the same rigid link, so no frame has two parents and every lookup between
+two frames resolves as before; the log says which chain was turned. A ``frame_ids:`` naming an
+endpoint the plugin does not register, or a ``child_frame_id`` for one that places no child, fails
+the world.
 
 Custom types and QoS
 ~~~~~~~~~~~~~~~~~~~~

@@ -474,3 +474,64 @@ def frame_pose(ctx, path: str | Frame, relative_to: str | Frame | None = None) -
     rel_quat = np.empty(4)
     mujoco.mju_mulQuat(rel_quat, inv, quat)
     return Transform(ref.name, frame.name, ref_mat.T @ (pos - ref_pos), rel_quat)
+
+
+# -- an odometry's child inside a frame chain ---------------------------------------------------------
+def _inverse(t: Transform) -> Transform:
+    """*t* seen from its child: ``child -> parent``."""
+    w, x, y, z = (float(v) for v in t.rotation)
+    conj = np.array([w, -x, -y, -z])
+    return Transform(t.child, t.parent, -_rotate(conj, t.translation), conj)
+
+
+def _is_static(ep: Endpoint) -> bool:
+    return any(isinstance(h, dict) and h.get("static") for h in ep.backend.values())
+
+
+def reroot_at_odometry_children(endpoints) -> list[str]:
+    """Root each robot's static frame chain at its odometry's child frame; returns what changed.
+
+    An odometry publishes ``frame_id -> child_frame_id`` and the robot's static transforms hang the
+    rest of its frames from its root body (``base_link -> body -> head``). When the world names a
+    frame inside that chain as the odometry's child (``frame_ids: {odom: {child_frame_id: body}}``),
+    the frame would have two parents, which TF refuses. So every static transform on the path from
+    that frame up to the chain's root is published the other way round: ``body -> base_link``, the
+    same rigid link, so every lookup between two frames resolves as before. Only endpoints in the
+    odometry's own namespace are considered, the scope a bridge prefixes their frames with. A child
+    that is the root already, or that no static transform places, changes nothing.
+    """
+    endpoints = list(endpoints)
+    statics = [
+        ep for ep in endpoints if ep.direction == "out" and ep.read is not None and _is_static(ep)
+    ]
+    notes: list[str] = []
+    for odom in endpoints:
+        hints = odom.backend.get("ros2")
+        if not (isinstance(hints, dict) and hints.get("emit_tf") and hints.get("child_frame_id")):
+            continue
+        child = hints["child_frame_id"]
+        scope = [ep for ep in statics if ep.namespace == odom.namespace]
+        values = {id(ep): list(ep.read().transforms) for ep in scope}
+        placed = {
+            t.child: (id(ep), i) for ep in scope for i, t in enumerate(values[id(ep)]) if t.parent
+        }
+        path, frame = [], child
+        while frame in placed and frame not in {c for c, _ in path}:
+            path.append((frame, placed[frame]))
+            key, i = placed[frame]
+            frame = values[key][i].parent
+        if not path:
+            continue
+        for _, (key, i) in path:
+            values[key][i] = _inverse(values[key][i])
+        changed = {key for _, (key, _i) in path}
+        for ep in scope:
+            if id(ep) in changed:
+                value = Transforms(values[id(ep)])
+                ep.read = lambda value=value: value
+        chain = " -> ".join([child] + [values[key][i].child for _, (key, i) in path])
+        notes.append(
+            f"{odom.owner or odom.namespace or 'the world'}: {odom.name}'s child frame is {child!r}, "
+            f"so its static frames are rooted there: {chain}"
+        )
+    return notes

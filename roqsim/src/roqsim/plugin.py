@@ -334,9 +334,10 @@ class Plugin:
         """
         errors = list(type(self).validate_schema(config))
         errors += self.validate_presence(config)
-        from .endpoint import validate_qos_config
+        from .endpoint import validate_frame_ids_config, validate_qos_config
 
         errors += validate_qos_config(config)
+        errors += validate_frame_ids_config(config)
         try:
             errors += self.validate_config(config) or []
         except Exception as exc:  # a plugin's validator itself blew up
