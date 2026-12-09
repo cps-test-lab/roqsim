@@ -68,3 +68,13 @@ What each service answers
 ``directory`` lists what the server answers, each under ``<name>.spot.robot``; every other service is
 absent, so ``ensure_client`` raises ``UnregisteredServiceNameError``. ``robot-id`` says the robot is a
 simulation: species ``spot``, serial ``roqsim-<entity>``, release ``roqsim simulation``.
+
+``time-sync`` answers with the robot's clock, and after three round trips with an estimate of the
+client's skew against it: the NTP offset of the fastest of the last ten.
+
+**The robot's clock is simulation time.** It starts at the wall-clock time the server started and
+advances only with the simulation, continuously over resets. A velocity commanded for three seconds
+is held for three simulated seconds, so the distance is the speed times the time whatever the pacing.
+Under realtime pacing it reads like the robot's own clock. While the run is paused, or slower than
+realtime, it falls behind the wall clock and a client's skew estimate, refreshed by the SDK every
+60 s, goes stale by as much: run the world with ``pacing: realtime`` (the example world does).
