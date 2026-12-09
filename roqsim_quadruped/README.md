@@ -54,6 +54,17 @@ reads. A world that wants the driver's -- `odometry`, `front_left_hip_x` …, it
 command lapse -- renames them through `spot_locomotion`'s `topics:`, `qos:`, `joint_names:` and
 `cmd_vel_timeout:`, as `ros2_ws/src/roqsim_nav2_example/worlds/spot_ros2_interface.yaml` does.
 
+## Motor power, sitting and standing
+
+`spot_locomotion` walks from the reset by default. It also keeps a robot's motor power and posture:
+`motor_power(on)`, `stand()` and `sit()` are commands (`roqsim call robot/spot_locomotion/stand`)
+and calls of the `spot:<entity>` blackboard handle, and `posture` reports the motors, the leg mode
+and whether the body stands or sits, measured on the model. With the motors off the legs go limp;
+a sit ramps them into a folded pose in 1.5 s and a stand ramps them to the stance before the policy
+takes over. `start: powered_off` begins every run sitting with the motors off, as a Spot boots; the
+handle's `power_off_sitting()` does the same from another plugin's reset. The handle's `drive(vx, vy, wz, until=t)` takes a velocity
+that ends at a sim time.
+
 ## Policy weights — fetched, not committed (licensing)
 
 The pretrained policy `spot_policy.pt` comes from NVIDIA's public Isaac asset server. It is
