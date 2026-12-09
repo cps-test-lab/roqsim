@@ -314,7 +314,7 @@ roqsim scenes floorplan-to-world \
 ### Roofing it: `--ceiling`
 
 By default a generated building has no ceiling — an open plan reads better from above, and that is
-what most worlds want. `--ceiling` adds a concrete slab over the whole plan with its **soffit at
+what most worlds want. `--ceiling` adds a concrete slab over the plan's floor with its **soffit at
 `--ceiling-h`** (`meshes/Ceiling.obj`, a `Ceiling` object in `scene.json`) and pulls the bake's
 overhead light under it, since a light left above a solid slab leaves the room black. Take the roof
 back off at run time with the core `ceiling` plugin, which deletes by height rather than by name:
@@ -326,6 +326,23 @@ back off at run time with the core `ceiling` plugin, which deletes by height rat
 List that plugin **last**: it can only remove what the plugins before it built, and what hangs under
 a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built by them.
 
+### The floor's extent: `--floor`
+
+By default the floor and the ceiling cover the walls' bounding rectangle. `--floor outline` makes
+them cover what the walls enclose instead, ending up to 8 cm past their outer faces (as measured;
+5 cm past a face along the 5 cm trace, down to flush where a face runs across it at an angle, and
+up to 11 cm past a wall thinner than 7.5 cm), with no ground plane drawn round them
+(the one under the scene still collides). The outline is traced over whole walls, doorways closed,
+and a wall is traced at least 7.5 cm thick, so a thinner one still closes it.
+
+What it cannot floor cleanly it refuses rather than guesses, naming where: walls that enclose
+nothing; an outline left open by a gap of up to about 1 m, naming the gap; and any wall with the
+outside on both its faces (an open hall beside a closed room, a fin, a wall run on past a corner)
+or any column with the outside all round it, naming them. A corner of any angle is no such wall.
+`--floor rect` builds all of these. A stated floor is kept in the scene's `floorplan.json`
+(`"floor"`), so a rebuild keeps it; scene.json records an outline floor (`"floor": "outline"`, scene
+manifest version 2, which an older bake refuses rather than draw a ground plane round it).
+
 ### The look: `--bake-config`
 
 The bake's materials/collision/lighting come from `--bake-config`, else the **scene dir's own
@@ -335,7 +352,9 @@ building its own `scene.yaml` beside its `floorplan.json` when its surfaces diff
 — carpet instead of plaster underfoot, a raw concrete soffit — instead of repainting the look every
 other generated room inherits. It is authored, so a rebake reads it and never overwrites it. A
 `materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (the last is
-what keeps a soffit, which faces away from every lamp below it, from rendering near-black). The bake
+what keeps a soffit, which faces away from every lamp below it, from rendering near-black). The
+`light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
+round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with
 the nearest known one named: a misspelt key would otherwise bake the default in its place.
 
@@ -366,8 +385,8 @@ roqsim-floorplan-to-png converted/floorplan.json --doors-map converted/doors_map
   faceted in its mesh gives one line per facet; lines that continue one another merge; walls that meet
   share a corner point, and a wall ending on another's side ends on its midline.
 - **Holes** — what is open at a wall's midline under solid wall — become openings with their width,
-  sill and head. Door leaves standing in a hole make a door (two leaves are one opening, reported, as
-  the `door` plugin hangs one leaf). Glass makes windows, one per bay between the frame's full-height
+  sill and head. Door leaves standing in a hole make a door (two leaves are one double door,
+  `leaves: 2` in the doors map). Glass makes windows, one per bay between the frame's full-height
   mullions, with sill and head where the glass is less the `window` plugin's 5 cm frame. A pane inside
   a leaf is that door's glazing. What of a hole its fills leave, and glass over a door, is closed by
   the wall and reported.
