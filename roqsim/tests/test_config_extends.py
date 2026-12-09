@@ -265,3 +265,84 @@ def test_a_package_parents_world_is_inherited_by_reference_and_resolves(tmp_path
     assert world_file(cfg.sim["world"], tmp_path) == str(mjcf)
     # A record of this run carries the ref, and rebuilding from it needs no path of this machine.
     assert SimConfig.from_record(cfg.as_record()).sim["world"] == "fake_scenes:hall/hall.xml"
+
+
+_BOX = """<mujoco model="{name}">
+  <worldbody><body name="{name}"><geom type="box" size="0.1 0.1 0.1"/></body></worldbody>
+</mujoco>
+"""
+
+
+def _model(dir_, name):
+    (dir_ / "props").mkdir(parents=True, exist_ok=True)
+    (dir_ / "props" / f"{name}.xml").write_text(_BOX.format(name=name))
+
+
+def _paths_parent(dir_):
+    """A parent world naming a model and a plugin file by paths relative to itself."""
+    _model(dir_, "crate")
+    (dir_ / "plugins").mkdir(exist_ok=True)
+    (dir_ / "plugins" / "marker.py").write_text(
+        "from roqsim.plugin import Plugin\n\n\nclass Marker(Plugin):\n    pass\n"
+    )
+    return _write(
+        dir_,
+        "parent.yaml",
+        """
+        components:
+          - spawn_model: {model: props/crate.xml, prefix: crate/}
+            name: crate
+          - plugins/marker.py:Marker: {}
+            name: marker
+        """,
+    )
+
+
+def test_an_inherited_entry_resolves_its_paths_against_the_document_that_declared_it(tmp_path):
+    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
+    parent_dir.mkdir(parents=True)
+    child_dir.mkdir()
+    _paths_parent(parent_dir)
+    _model(child_dir, "cone")  # the child's own entry stays relative to the child
+    child = _write(
+        child_dir,
+        "child.yaml",
+        """
+        extends: ../lib/base/parent.yaml
+        components:
+          - spawn_model: {model: props/cone.xml, prefix: cone/}
+            name: cone
+        """,
+    )
+    cfg = load_config(child)
+    # refused before: props/crate.xml and plugins/marker.py were looked up beside child.yaml
+    plugins = instantiate_plugins(cfg)
+    dirs = {p.label: p.base_dir for p in plugins}
+    assert dirs["crate"] == dirs["marker"] == parent_dir.resolve()
+    assert dirs["cone"] == child_dir.resolve() == cfg.base_dir
+
+
+def test_an_entry_two_documents_up_resolves_against_its_own(tmp_path):
+    base, middle, leaf = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    for d in (base, middle, leaf):
+        d.mkdir()
+    _paths_parent(base)
+    _write(middle, "middle.yaml", "extends: ../a/parent.yaml\n")
+    child = _write(leaf, "leaf.yaml", "extends: ../b/middle.yaml\n")
+    plugins = instantiate_plugins(load_config(child))
+    assert {p.label: p.base_dir for p in plugins}["crate"] == base.resolve()
+
+
+def test_where_an_inherited_entry_resolves_is_kept_in_the_record(tmp_path):
+    from roqsim.config import SimConfig
+
+    parent_dir = tmp_path / "base"
+    parent_dir.mkdir()
+    _paths_parent(parent_dir)
+    child = _write(tmp_path, "child.yaml", "extends: base/parent.yaml\n")
+    record = load_config(child).as_record()
+    crate = next(c for c in record["components"] if c["name"] == "crate")
+    assert crate["base_dir"] == str(parent_dir.resolve())
+    again = SimConfig.from_record(record)
+    dirs = {p.label: p.base_dir for p in instantiate_plugins(again)}
+    assert dirs["crate"] == parent_dir.resolve()

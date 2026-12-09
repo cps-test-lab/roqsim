@@ -437,6 +437,14 @@ parent's becomes an absolute path, and a package parent's becomes a ``<package>:
 installed, so a run's provenance rebuilds on any machine that has the package. Parent worlds may
 themselves ``extends`` (cycles are rejected).
 
+Every entry a world inherits resolves its paths against the document that declared it, not against
+the child: a ``spawn_model`` model file, a ``./plugins/x.py:Foo`` ref or any file its config names,
+written relative to the parent, keeps naming the parent's file wherever the child lives. Inheritance
+writes that directory on each inherited entry as its reserved ``base_dir:`` sibling (an entry from
+further up keeps its own), its nested components and what its model's manifest adds resolve there
+too, and a run's record keeps it per component. A document may state ``base_dir:`` on an entry
+itself; without it, an entry resolves against the world's own directory.
+
 ``disable`` selectors match an entry's label -- its reserved ``name:``, else its plugin ref -- and
 set ``enabled: false`` on it, so the entry stays in the document, addressable and in the run's
 record; a selector that matches nothing is an error, not a silent no-op. There is no separate

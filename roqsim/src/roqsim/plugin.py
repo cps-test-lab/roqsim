@@ -132,8 +132,9 @@ class Plugin:
         label: str | None = None,
     ):
         self.config: dict = dict(config or {})
-        #: Directory of the world document this entry was declared in, so a config value naming a
-        #: FILE beside that document resolves the same wherever the world is loaded from. Without
+        #: Directory of the world document this entry was declared in -- for an entry inherited
+        #: through ``extends``, the parent's (:func:`roqsim.config.entry_dir`) -- so a config value
+        #: naming a FILE beside that document resolves the same wherever the world is loaded from. Without
         #: it such a path is only resolvable from the CWD that happened to load the world, and the
         #: working directory is neither the document's directory nor the same one twice.
         #:
