@@ -26,7 +26,30 @@ A world asks for the server by nesting it under the Spot it serves:
        components:
          - spot_sdk_server: {}
 
-``roqsim_spot_sdk:spot_sdk`` is that world. A program changes the lines that say where the robot is:
+``roqsim_spot_sdk:spot_sdk`` is that world. Start it, then run the example, a program written the way
+an SDK user writes one, from another shell::
+
+   $ roqsim sim roqsim_spot_sdk:spot_sdk --headless
+   INFO roqsim_spot_sdk.plugin: spot_sdk_server (robot): serving the Spot SDK at 127.0.0.1:50443, any credentials
+     trust: create_standard_sdk(..., cert_resource_glob='~/.local/share/roqsim/spot_sdk/ca.pem')
+     then:  robot.update_secure_channel_port(50443)
+
+   $ python -m roqsim_spot_sdk.examples.walk_and_look
+   robot: robot (spot, roqsim simulation)
+   e-stop released; powering on
+   standing, body 0.46 m above the ground
+   walked 1.57 m for 1.50 m commanded (0.5 m/s for 3.0 s): +5 %
+   state: motors STATE_ON, joints fl.hx +0.13, fr.hx -0.13, hl.hx +0.13, ...
+   image frontleft_fisheye_image: 640x480, 13109 bytes, sensor frame frontleft_fisheye
+   ...
+   image back_depth: 424x240, 203520 bytes, sensor frame back
+   sat and powered off: motors on is False
+
+It authenticates, syncs time, takes the lease, releases the e-stop, powers on, stands, walks at a
+velocity for a set time, reads the state, fetches an image from each station, sits and powers off.
+It needs ``bosdyn-client`` (``pip install 'roqsim_spot_sdk[client]'``); ``make venv`` installs it.
+
+A program of your own changes the lines that say where the robot is:
 
 .. code-block:: python
 
@@ -156,3 +179,26 @@ in robot time, with the sensor frame (``<station>_fisheye`` or ``<station>``) an
 ``body`` to it. An unknown source (``UnknownImageSourceError``), a pixel or image format the source
 does not offer, a ratio outside (0, 1], and no frame within 3 s -- a paused run, a machine that cannot
 render (``SourceDataError``) -- are refused with their ``ImageResponse`` status.
+
+Not checked against a real Spot
+-------------------------------
+
+What the server answers is read from the SDK's client code and protos, not measured on a robot.
+These were chosen with no robot to compare against:
+
+* timings: power on and off (applied at the next step), the 1.5 s stand and sit ramps, how long a
+  safe power off takes;
+* every error text and message;
+* that a robot with no e-stop endpoint configured reports ``ESTOP_LEVEL_CUT``;
+* the lease's stale time (5 s), and that the body has no ``mobility`` sub-resource to lease;
+* the authority names other than ``auth``, ``api`` and ``id.spot.robot``, which the SDK hard-codes;
+* how many time-sync round trips a robot wants before its estimate is ``STATUS_OK`` (three here);
+* that a velocity's feedback turns ``STATUS_COMMAND_TIMED_OUT`` at its end time, and the
+  ``STATUS_TOO_DISTANT`` limit on an end time (not enforced here);
+* the image formats a robot chooses by default, the pixel formats each source offers, and the source
+  list of a given robot;
+* which frames a robot's snapshots carry, and which one is their root (``body`` here);
+* the sign convention of a joint's ``load`` (the actuator's force here);
+* the velocity limits (the policy's trained range, not the robot's), the sit pose and the height
+  the robot stands at;
+* the robot-id's serial, version and release fields, which say it is a simulation.

@@ -1,9 +1,10 @@
 # A Spot that Boston Dynamics' Python SDK can drive: the spot model with its body cameras, and the
 # Spot SDK server nested under it (roqsim_spot_sdk). It starts sitting with its motors off, as a
-# Spot boots. Start it, then connect a Spot SDK program to it from another shell
-# (docs/spot_sdk.rst):
+# Spot boots. Start it, then run the example (or a Spot SDK program of your own, docs/spot_sdk.rst)
+# from another shell:
 #
 #   roqsim sim roqsim_spot_sdk:spot_sdk --headless
+#   python -m roqsim_spot_sdk.examples.walk_and_look
 #
 # timestep 0.002: the spot_locomotion policy's step. pacing realtime: the robot's clock is
 # simulation time, and a client's time sync assumes it keeps pace with the wall clock.

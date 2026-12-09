@@ -157,7 +157,7 @@ class SpotSdkServerPlugin(Plugin):
                 f"spot_sdk_server ({self.entity}): {exc}; set another `port:` (0 takes a free one)"
             ) from exc
         self._address = ServerAddress(self.bind, int(port), str(files.ca))
-        log.warning(
+        log.info(
             "spot_sdk_server (%s): serving the Spot SDK at %s:%d, %s\n"
             "  trust: create_standard_sdk(..., cert_resource_glob=%r)\n"
             "  then:  robot.update_secure_channel_port(%d)",
