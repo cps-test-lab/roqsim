@@ -130,7 +130,7 @@ def _torchscript_policy(path: str):
     """Load a TorchScript policy as a numpy-in, numpy-out callable.
 
     ``torch`` is imported here rather than with the module, so listing or describing the registered
-    plugins does not load it. One thread: the policy is a small MLP run at 50 Hz, and fanning out
+    plugins does not load it. One thread: the policy is a small network run at 50 Hz, and fanning out
     across every core oversubscribes the host against MuJoCo's physics thread and any co-running
     policies or nav stacks.
     """
@@ -144,6 +144,16 @@ def _torchscript_policy(path: str):
         with torch.no_grad():
             return policy(torch.from_numpy(obs).unsqueeze(0)).numpy().squeeze()
 
+    # A recurrent policy (the bundled walk is an LSTM) carries its memory from call to call and
+    # exports `reset_memory` to clear it; a feed-forward one has nothing to clear.
+    clear = getattr(policy, "reset_memory", None)
+
+    def reset() -> None:
+        if clear is not None:
+            with torch.no_grad():
+                clear()
+
+    infer.reset = reset
     return infer
 
 
@@ -434,6 +444,9 @@ class G1LocomotionPlugin(Plugin):
         self._action[:] = 0.0
         self._target_q = self._default_angles.copy()
         self._counter = 0
+        # A run starts from the policy's empty memory, so two runs from one reset act alike.
+        if self._policy is not None:
+            self._policy.reset()
         # Re-arm on the next tick at the freshly placed base pose, not the previous run's.
         self._hold = None
 
