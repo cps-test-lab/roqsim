@@ -31,4 +31,6 @@ light:                   # a single hemispherical overhead light + a global ambi
   height: 4.0
   diffuse: [0.4, 0.4, 0.4]
   cutoff: 90.0
+  castshadow: true       # false: no shadows from this lamp, whose shadows of the props stand
+                         #   metres wide on the floor when it hangs low (under a ceiling)
   fill: [0.3, 0.3, 0.3]
