@@ -107,3 +107,41 @@ under the body: they coincide and never drift. A read lands between two steps an
 most one step (2 ms) behind its state. The lease is the lease service's to report, as on the robot:
 ``RobotState`` has no field for it. Metrics, the hardware configuration and the link model are not
 served (``UnimplementedError``).
+
+``robot-command`` carries out, through ``spot_locomotion``, a mobility ``stand_request``, a
+``sit_request``, an ``se2_velocity_request`` in ``body``, ``flat_body``, ``odom`` or ``vision`` held
+until its end time, a ``stop_request``, and the full-body ``stop_request`` and
+``safe_power_off_request`` (sit, then cut the motors). The feedback is read from the model: standing
+once the policy has held the stance for half a second, sitting once the sit pose is reached, a
+velocity ``STATUS_COMMAND_TIMED_OUT`` past its end time, and a command ``STATUS_COMMAND_OVERRIDDEN``
+by a newer one or a power cut. ``MobilityParams.vel_limit`` clamps a velocity, and so does the
+policy's trained range (1.5 m/s forward, 0.8 m/s sideways, 1.5 rad/s).
+
+Refused, as the SDK raises them:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Error
+     - For
+   * - ``UnsupportedError``
+     - the arm and the gripper; ``se2_trajectory``, ``stance``, ``follow_arm``, ``freeze``,
+       ``selfright``, the battery-change pose, payload estimation, constrained manipulation, joint
+       control; params asking for a body offset or rotation, a gait other than trot, stairs mode on,
+       or an external force
+   * - ``NotPoweredOnError``
+     - a stand, a sit or a velocity with the motors off
+   * - ``NoTimeSyncError``
+     - an end time in a clock the robot never synced with
+   * - ``ExpiredError``
+     - an end time already past
+   * - ``UnknownFrameError``
+     - a velocity frame other than the four above
+   * - ``InvalidRequestError``
+     - a velocity without an end time; an empty command
+
+Defaults a robot applies and the simulation does not -- obstacle avoidance, stair detection, terrain
+and swing parameters, slew-rate limits -- are accepted and not carried out: refusing them would
+refuse every command the SDK builds. No behaviour fault is simulated, so a fallen robot reports none,
+and ``ClearBehaviorFault`` answers ``STATUS_NOT_CLEARED``.

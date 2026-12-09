@@ -3,7 +3,17 @@
 
 def all_services():
     """The makers of every served service, in the order the directory lists them."""
-    from . import auth, directory, estop, lease, power, robot_id, robot_state, time_sync
+    from . import (
+        auth,
+        directory,
+        estop,
+        lease,
+        power,
+        robot_command,
+        robot_id,
+        robot_state,
+        time_sync,
+    )
 
     return [
         auth.service,
@@ -14,4 +24,5 @@ def all_services():
         power.service,
         estop.service,
         robot_state.service,
+        robot_command.service,
     ]
