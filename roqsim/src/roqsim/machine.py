@@ -449,11 +449,19 @@ class MachinePlugin(Plugin):
         ctx.blackboard.set(f"machine:{self.machine_entity}", self.handle)
 
     def register_entity(
-        self, ctx: SimContext, body: str, kind: str | None = None, **meta
+        self,
+        ctx: SimContext,
+        body: str,
+        kind: str | None = None,
+        bodies: tuple[str, ...] = (),
+        **meta,
     ) -> Entity:
-        """Register the machine's entity, with its prefix in the meta as presence and looks expect."""
+        """Register the machine's entity, with its prefix in the meta as presence and looks expect.
+        ``bodies`` are root bodies it owns beside ``body`` (:attr:`Entity.bodies`)."""
         meta.setdefault("prefix", self.config.get("prefix", ""))
-        entity = Entity(name=self.address, kind=kind or self.ENTITY_KIND, body=body, meta=meta)
+        entity = Entity(
+            name=self.address, kind=kind or self.ENTITY_KIND, body=body, bodies=bodies, meta=meta
+        )
         ctx.entities.add(entity)
         return entity
 

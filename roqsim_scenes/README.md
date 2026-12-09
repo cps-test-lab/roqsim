@@ -368,8 +368,8 @@ roqsim-floorplan-to-png converted/floorplan.json --doors-map converted/doors_map
   faceted in its mesh gives one line per facet; lines that continue one another merge; walls that meet
   share a corner point, and a wall ending on another's side ends on its midline.
 - **Holes** — what is open at a wall's midline under solid wall — become openings with their width,
-  sill and head. Door leaves standing in a hole make a door (two leaves are one opening, reported, as
-  the `door` plugin hangs one leaf). Glass makes windows, one per bay between the frame's full-height
+  sill and head. Door leaves standing in a hole make a door (two leaves are one double door,
+  `leaves: 2` in the doors map). Glass makes windows, one per bay between the frame's full-height
   mullions, with sill and head where the glass is less the `window` plugin's 5 cm frame. A pane inside
   a leaf is that door's glazing. What of a hole its fills leave, and glass over a door, is closed by
   the wall and reported.
