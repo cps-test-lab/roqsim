@@ -139,10 +139,12 @@ def test_odom_states_the_body_tilt_only_with_odom_orientation_full(mode):
             largest = max(largest, *(abs(a) for a in true_tilt))
             if mode == "full":
                 assert _tilt(odom.orientation) == pytest.approx(true_tilt, abs=1e-6)
-                # The body-frame twist, turned into the world, is the free joint's velocity.
+                # The body-frame twist, turned into the world, is the free joint's velocity at the
+                # instant of the step's poses (ctx.step_start), not data's after mj_step.
                 dof = plugin._base_dadr
                 v_world = base.xmat.reshape(3, 3) @ np.asarray(odom.linear)
-                assert tuple(v_world) == pytest.approx(tuple(engine.ctx.data.qvel[dof : dof + 3]))
+                start = engine.ctx.step_start.qvel[dof : dof + 3]
+                assert tuple(v_world) == pytest.approx(tuple(start))
             else:
                 assert _tilt(odom.orientation) == pytest.approx((0.0, 0.0), abs=1e-9)
                 assert odom.linear[2] == 0.0 and tuple(odom.angular[:2]) == (0.0, 0.0)

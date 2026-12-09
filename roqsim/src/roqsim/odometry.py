@@ -158,17 +158,18 @@ class OdomOrientation:
             return [f"'{cls.KEY}' must be one of {', '.join(cls.CHOICES)}, not {mode!r}"]
         return []
 
-    def odometry(self, frame: SpawnFrame, data, body: int, dof: int) -> Odometry:
-        """The ``odom`` of a free-floating base in ``frame``, as :func:`planar_odom` reads it."""
+    def odometry(self, frame: SpawnFrame, data, start, body: int, dof: int) -> Odometry:
+        """The ``odom`` of a free-floating base in ``frame`` at the instant :func:`planar_odom`
+        reads: the pose from *data*'s body pose, the twist from *start* (``ctx.step_start``)."""
         if self.mode != "full":
-            x, y, yaw, vx, vy, w, z = planar_odom(frame, data, body, dof)
+            x, y, yaw, vx, vy, w, z = planar_odom(frame, data, start, body, dof)
             return Odometry.planar(x, y, yaw, vx, vy, w, z=z)
         # The free joint's linear velocity is world-frame, its angular velocity body-frame.
         rot = np.asarray(data.xmat[body], dtype=float).reshape(3, 3)
-        linear = rot.T @ np.asarray(data.qvel[dof : dof + 3], dtype=float)
+        linear = rot.T @ np.asarray(start.qvel[dof : dof + 3], dtype=float)
         return Odometry(
             np.array(frame.position(data.xpos[body])),
             np.array(frame.orientation(data.xquat[body])),
             linear,
-            np.array(data.qvel[dof + 3 : dof + 6], dtype=float),
+            np.array(start.qvel[dof + 3 : dof + 6], dtype=float),
         )
