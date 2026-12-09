@@ -2553,9 +2553,10 @@ as ``+x`` whatever the spawn heading. A wheeled base integrates its wheels from 
 odometry drifts as wheel odometry does. A legged controller reads its base pose from the simulator
 and states it relative to the spawn pose, so its odometry is exact, and its ``z`` stays the base
 height, so ``base_link`` stands where the robot does. Its ``odom`` is level by default, heading only,
-as a 2D stack expects; ``odom_orientation: full`` on ``spot_locomotion`` states the body's roll and
-pitch as well, and the twist in the body frame, for a 3D mapping stack whose sensors see the body
-tilt (:class:`roqsim.odometry.OdomOrientation`). The true pose is not in ``odom``: it is the
+as a 2D stack expects; ``odom_orientation: full`` on a legged controller (``spot_locomotion``,
+``g1_locomotion``, ``oli_locomotion``) states the body's roll and pitch as well, and the twist in
+the body frame, for a 3D mapping stack whose sensors see the body tilt
+(:class:`roqsim.odometry.OdomOrientation`). The true pose is not in ``odom``: it is the
 core pose endpoint ``sim/entities/<name>/pose`` and the run's recording (:doc:`ground_truth`). A ``map -> odom`` identity is therefore right
 only for a robot spawned at the map origin facing ``+x``.
 
