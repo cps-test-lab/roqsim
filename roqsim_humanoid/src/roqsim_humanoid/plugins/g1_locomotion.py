@@ -371,8 +371,9 @@ class G1LocomotionPlugin(Plugin):
     def odom(self) -> Odometry:
         """The pelvis's pose and twist from the spawn pose; z is its height, about 0.7 m. Level
         unless ``odom_orientation`` is ``full``."""
+        ctx = self._ctx
         return self._odom_orientation.odometry(
-            self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
         )
 
     @endpoint.out(rate=50.0)
