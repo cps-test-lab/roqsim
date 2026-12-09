@@ -787,10 +787,14 @@ def _label(plugin) -> str:
 
 
 def _reads_from(read, plugin) -> bool:
-    """Whether the callable *read* is *plugin*'s: a bound method of it, or a closure over it."""
+    """Whether the callable *read* is *plugin*'s: a bound method of it, a closure over it, or a
+    wrapper (``__wrapped__``) of one of those."""
     if read is None:
         return False
     if getattr(read, "__self__", None) is plugin:
+        return True
+    wrapped = getattr(read, "__wrapped__", None)
+    if wrapped is not None and _reads_from(wrapped, plugin):
         return True
     for cell in getattr(read, "__closure__", None) or ():
         try:

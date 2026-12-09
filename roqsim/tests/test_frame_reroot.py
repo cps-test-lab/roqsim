@@ -192,3 +192,50 @@ def test_another_namespaces_chain_is_left_alone():
     robot, device = _chain("other")
     assert reroot_at_odometry_children([robot, device, _odom("spot", "body")]) == []
     assert _parents(robot, device)["body"] == "base_link"
+
+
+def test_an_odometry_without_a_transform_still_states_its_childs_pose():
+    robot, device = _chain()
+    odom = _odom("spot", "head")
+    del odom.backend["ros2"]["emit_tf"]
+    notes = reroot_at_odometry_children([robot, device, odom])
+    assert _parents(robot, device) == {"body": "base_link", "head": "body", "cam": "head"}
+    c0, s0 = math.cos(0.3), math.sin(0.3)
+    np.testing.assert_allclose(odom.read().position, [1.0 + 0.4 * c0, 0.4 * s0, 0.5], atol=1e-12)
+    assert notes and "stated for that frame" in notes[0]
+
+
+def test_an_odometry_naming_no_child_roots_the_chain_at_base_link():
+    # base_link placed under another root by the robot's static frames: the transform the bridge
+    # sends to base_link would give it a second parent.
+    robot = _static("frames", "spot", Transform("chassis", "base_link", np.array([0.0, 0.0, 0.1])))
+    reroot_at_odometry_children([robot, _odom("spot", None)])
+    assert _parents(robot) == {"chassis": "base_link"}
+
+
+def test_a_turned_chain_and_a_carried_odometry_name_whose_read_they_wrap():
+    robot, device = _chain()
+    original_robot, odom = robot.read, _odom("spot", "head")
+    original_odom = odom.read
+    reroot_at_odometry_children([robot, device, odom])
+    assert robot.read.__wrapped__ is original_robot
+    assert odom.read.__wrapped__ is original_odom
+
+
+def test_a_recording_attributes_a_wrapped_read_to_its_plugin():
+    from roqsim.recording import _reads_from
+
+    class Producer:
+        def frames(self):
+            return Transforms([Transform("base_link", "body")])
+
+    producer = Producer()
+    robot = Endpoint(
+        name="frames",
+        direction="out",
+        namespace="spot",
+        read=producer.frames,
+        backend={"ros2": {"static": True}},
+    )
+    reroot_at_odometry_children([robot, _odom("spot", "body")])
+    assert robot.read is not producer.frames and _reads_from(robot.read, producer)

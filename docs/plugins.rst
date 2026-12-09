@@ -2177,11 +2177,15 @@ the robot's own static chain, as a driver whose odometry places ``body`` rather 
 does. The chain is then rooted there: each static transform from that frame up to the robot's root
 is published the other way round (``body -> base_link``), the same rigid link, and the odometry
 states that frame's pose and twist rather than the root's, so no frame has two parents and every
-frame stands where it did; the log says which chain was turned. This happens in the simulator, so
-an in-process reader, a recording and the ROS bridge all see the same tree. A ``frame_ids:`` naming
-an endpoint the plugin does not register, or a ``child_frame_id`` for one that places no child,
-fails the world, and so does a child that a sensor's mount transform places, or a turn that would
-give such a mount's frame a second parent.
+frame stands where it did; the log says which chain was turned. An odometry that implies no
+transform only has its pose and twist stated for the frame it names. This happens in the
+simulator, so an in-process reader, a recording and the ROS bridge all see the same tree. A child
+that no transform of the robot places -- a frame another publisher owns -- changes nothing, and a
+``frame_id`` is not checked against any tree. A ``frame_ids:`` naming an endpoint the plugin does not
+register, a ``child_frame_id`` for one that places no child, and one for an endpoint kept off ROS
+fail the world, and so do a child that a sensor's mount transform places, a turn that would give
+such a mount's frame a second parent, and a child away from the root of an odometry whose value is
+not an ``Odometry``.
 
 Custom types and QoS
 ~~~~~~~~~~~~~~~~~~~~
