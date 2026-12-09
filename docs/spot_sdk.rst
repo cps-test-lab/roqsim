@@ -95,3 +95,15 @@ e-stop timeouts are about whether a client still talks, and run on the wall cloc
 refused while the e-stop is not released (``EstoppedError``); the robot's own power, its payload
 ports and its radio are not simulated (``InvalidRequestError``), and fan control and the safety-stop
 reset are not served (``UnimplementedError``).
+
+``robot-state`` reads the model when asked: motor power (``POWERING_ON``/``POWERING_OFF`` while a
+change is pending), shore power off, one battery at 100 % that never drains, the software e-stop and a
+hardware one never pressed, the twelve leg joints under the API's names ``fl.hx`` ... ``hr.kn`` with
+position, velocity and load (the actuator's force), the frames ``body``, ``odom``, ``vision``,
+``flat_body`` and ``gpe`` with ``body`` at the root, the body's velocity in ``odom`` and ``vision``,
+and each foot's position and contact. It has no ``manipulator_state``, so ``robot.has_arm()`` is
+false. ``odom`` and ``vision`` are both ground truth from the pose at the last reset, on the ground
+under the body: they coincide and never drift. A read lands between two steps and sees the body at
+most one step (2 ms) behind its state. The lease is the lease service's to report, as on the robot:
+``RobotState`` has no field for it. Metrics, the hardware configuration and the link model are not
+served (``UnimplementedError``).

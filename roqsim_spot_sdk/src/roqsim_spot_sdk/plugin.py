@@ -177,6 +177,7 @@ class SpotSdkServerPlugin(Plugin):
         self.robot.clock.new_run()
         if self.start == "powered_off":
             self.robot.spot.power_off_sitting()
+        self.robot.frames.capture(ctx.data)
         for hook in self.robot.reset_hooks:
             hook(ctx)
 

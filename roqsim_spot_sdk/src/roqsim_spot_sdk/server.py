@@ -25,6 +25,7 @@ import grpc
 from bosdyn.api import header_pb2
 
 from .clock import RobotClock, TimeSync
+from .kinematics import Frames
 from .state import Auth, Estop, Leases
 
 log = logging.getLogger(__name__)
@@ -69,6 +70,7 @@ class Robot:
         self.clock = clock
         self.time_sync = TimeSync()
         self.leases = Leases()
+        self.frames = Frames(handle)
         self.estop = Estop()
         #: Set by the power service: motor power as the robot reports it (see services/power.py).
         self.power = None
