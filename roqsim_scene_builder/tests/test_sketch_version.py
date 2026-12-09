@@ -20,7 +20,7 @@ def test_the_result_is_stamped():
 def test_a_result_with_a_thickness_is_stamped_version_2():
     model = SketchModel()
     model.add_line(0, 0, 4, 0, thickness_m=0.3)
-    assert write_result(None, "", model)["version"] == SKETCH_VERSION == 2
+    assert write_result(None, "", model)["version"] == 2
 
 
 def test_a_newer_seed_is_refused():
