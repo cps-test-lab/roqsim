@@ -190,7 +190,7 @@ def test_a_velocity_needs_an_end_time_and_one_not_yet_past(session):
     with pytest.raises(InvalidRequestError):
         session.command.robot_command(cmd)
     with pytest.raises(ExpiredError):
-        session.command.robot_command(cmd, end_time_secs=time.time() - 5.0)
+        session.command.robot_command(cmd, end_time_secs=_end_in(session, -1.0))
 
 
 def test_an_end_time_in_an_unknown_clock_is_refused():

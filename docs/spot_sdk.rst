@@ -145,3 +145,14 @@ Defaults a robot applies and the simulation does not -- obstacle avoidance, stai
 and swing parameters, slew-rate limits -- are accepted and not carried out: refusing them would
 refuse every command the SDK builds. No behaviour fault is simulated, so a fallen robot reports none,
 and ``ClearBehaviorFault`` answers ``STATUS_NOT_CLEARED``.
+
+``image`` offers, for each enabled body-camera station, ``<station>_fisheye_image`` (greyscale, or
+colour on a station set to ``bgr8``), ``<station>_depth`` (millimetres, ``depth_scale`` 1000) and
+``<station>_depth_in_visual_frame``, with size and pinhole intrinsics from the station's
+``camera_info``; a station switched off is not listed. ``GetImage`` claims the station's stream,
+which renders on demand, and answers with the next frame of its 15 Hz grid: JPEG by default for a
+visual source and RAW for depth, ``quality_percent`` and ``resize_ratio`` in (0, 1] applied, stamped
+in robot time, with the sensor frame (``<station>_fisheye`` or ``<station>``) and a snapshot from
+``body`` to it. An unknown source (``UnknownImageSourceError``), a pixel or image format the source
+does not offer, a ratio outside (0, 1], and no frame within 3 s -- a paused run, a machine that cannot
+render (``SourceDataError``) -- are refused with their ``ImageResponse`` status.

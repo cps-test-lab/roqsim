@@ -7,6 +7,7 @@ def all_services():
         auth,
         directory,
         estop,
+        image,
         lease,
         power,
         robot_command,
@@ -25,4 +26,5 @@ def all_services():
         estop.service,
         robot_state.service,
         robot_command.service,
+        image.service,
     ]
