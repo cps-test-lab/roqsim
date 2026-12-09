@@ -25,4 +25,4 @@ fov:
   h_min: -1.047197551   # -60 deg
   h_max: 1.047197551    # +60 deg (120 deg total, bounded band with inclusive endpoints)
   v_min: -1.043706893   # -59.8 deg
-  v_max: 0.263544717    # +15.1 deg (asymmetric, as the device's ROS driver reports it)
+  v_max: 0.263544717    # +15.1 deg (asymmetric, measured from the device's ROS driver's cloud)

@@ -10,6 +10,7 @@ import math
 
 import mujoco
 import numpy as np
+import pytest
 from roqsim_sensors.plugins.seyond_robin_w1g import SeyondRobinW1GPlugin
 
 from roqsim.config import load_config_from_dict
@@ -48,11 +49,11 @@ def _cloud(engine: Engine):
     return _endpoint(engine).read()
 
 
-def test_defaults_are_the_drivers_frame():
-    # What the device's ROS driver publishes: 192 lines of 891 points, azimuth +-60 deg, elevation
-    # -59.8..+15.1 deg, 10 Hz.
+def test_defaults_are_the_drivers_cloud():
+    # Measured from the device's ROS driver: 192 lines, about 92.8k points a frame, azimuth +-60 deg,
+    # elevation -59.8..+15.1 deg, 10 Hz.
     p = SeyondRobinW1GPlugin()
-    assert p.h_rays == 891 and p.v_rays == 192
+    assert p.h_rays == 483 and p.v_rays == 192
     assert math.isclose(p.h_fov_min, math.radians(-60.0)) and math.isclose(
         p.h_fov_max, math.radians(60.0)
     )
@@ -108,5 +109,8 @@ def test_returns_stay_within_the_forward_fov_bounds():
     el = np.degrees(np.arctan2(pts[:, 2], np.hypot(pts[:, 0], pts[:, 1])))
     assert az.min() >= -60.0 - 1e-3 and az.max() <= 60.0 + 1e-3
     assert el.min() >= -59.8 - 1e-3 and el.max() <= 15.1 + 1e-3
+    # ...and reach the band's edges: the wall spans the whole field, so a band that shrank shows.
+    assert el.min() == pytest.approx(-59.8, abs=0.05) and el.max() == pytest.approx(15.1, abs=0.05)
+    assert az.min() == pytest.approx(-60.0, abs=0.05) and az.max() == pytest.approx(60.0, abs=0.05)
     # Nothing behind the sensor: a forward lidar never returns points with x < 0.
     assert np.all(pts[:, 0] >= 0.0)

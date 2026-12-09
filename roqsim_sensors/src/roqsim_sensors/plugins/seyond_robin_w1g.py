@@ -9,18 +9,21 @@ default grid/range, and (crucially) makes azimuth a *bounded band with inclusive
 of a wrapping 360deg sweep (``AZIMUTH_WRAPS = False``). Boresight is +x (the ``robin_w1g`` site's
 forward axis); azimuth spans -60deg..+60deg about it, elevation -59.8deg..+15.1deg.
 
-The defaults are what the device's own ROS driver publishes: 192 scan lines of 891 points each,
-azimuth -60deg..+60deg, elevation -59.8deg..+15.1deg (asymmetric: the field looks down), 10 Hz. The
-datasheet's 120deg x 70deg is the nominal field; the driver's elevation band is what a stack
-consuming the cloud sees.
+The field is measured from the device's own ROS driver: the extremes of a cloud it published, in
+a frame with the sensor's axes, are azimuth -59.9deg..+59.1deg and elevation -59.8deg..+15.1deg, at
+10 Hz. The band is asymmetric -- the field looks down -- and is the sensor's own, not a mounting
+pitch. The datasheet's 120deg x 70deg is the nominal field. The lower edge was measured on returns
+as close as 0.33 m, where the offset between the configured mount point and the optical origin
+widens it by a few degrees, so it is an upper bound.
 
 Fidelity note (a substrate artifact, not a spec of the device): the real W1G sweeps a proprietary
 scan pattern that fills the FoV over time at its full 0.15deg x 0.36deg angular resolution
 (~1.28M points/s single return @ 10 Hz). The raycaster is deterministic, so this plugin samples a
 uniform ``horizontal_rays x vertical_rays`` grid over the same FoV bounds each frame. The default
-891 x 192 = 171072 rays at 10 Hz is the driver's frame size, so a cloud has the real one's width,
-height and point count, but not its scan pattern; for algorithms that depend on the
-true scan trajectory or density this is an approximation, deliberate and documented here.
+483 x 192 = 92736 rays at 10 Hz is the device's 192 scan lines with as many points per frame as the
+driver's cloud carries (about 92.8k), so a stack sees a cloud of the real one's size and density,
+not its scan pattern or its per-point fields (``scan_id``, ``scan_idx``); for algorithms that
+depend on the true scan trajectory this is an approximation, deliberate and documented here.
 
 Datasheet (https://www.seyond.com/product/robin-w1g/): FoV 120deg x 70deg, angular resolution
 0.15deg x 0.36deg, detection range 70 m (POD>90% @ 10% reflectivity, 10 Hz) / 150 m max, blind zone
@@ -37,7 +40,7 @@ import math
 
 from .livox_mid360 import LivoxMid360Plugin
 
-# Robin W1G FoV (radians) about the +x boresight, as the device's ROS driver reports it.
+# Robin W1G FoV (radians) about the +x boresight, measured from the device's ROS driver's cloud.
 _H_FOV = math.radians(60.0)  # 120 deg horizontal total
 _V_FOV_MIN = math.radians(-59.8)
 _V_FOV_MAX = math.radians(15.1)
@@ -53,7 +56,7 @@ class SeyondRobinW1GPlugin(LivoxMid360Plugin):
 
     DEFAULT_SITE = "robin_w1g"
     DEFAULT_MAX_RANGE = 70.0
-    DEFAULT_H_RAYS = 891
+    DEFAULT_H_RAYS = 483
     DEFAULT_V_RAYS = 192
     DEFAULT_H_FOV_MIN = -_H_FOV
     DEFAULT_H_FOV_MAX = _H_FOV
