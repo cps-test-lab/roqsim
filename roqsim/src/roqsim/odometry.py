@@ -138,7 +138,9 @@ class OdomOrientation:
     CHOICES = ("planar", "full")
 
     def __init__(self, mode: str = "planar"):
-        self.mode = str(mode)
+        if mode not in self.CHOICES:
+            raise ValueError(f"'{self.KEY}' must be one of {', '.join(self.CHOICES)}, not {mode!r}")
+        self.mode = mode
 
     @classmethod
     def from_config(cls, config: dict) -> OdomOrientation:
@@ -153,7 +155,7 @@ class OdomOrientation:
 
     def odometry(self, frame: SpawnFrame, data, body: int, dof: int) -> Odometry:
         """The ``odom`` of a free-floating base in ``frame``, as :func:`planar_odom` reads it."""
-        if self.mode == "planar":
+        if self.mode != "full":
             x, y, yaw, vx, vy, w, z = planar_odom(frame, data, body, dof)
             return Odometry.planar(x, y, yaw, vx, vy, w, z=z)
         # The free joint's linear velocity is world-frame, its angular velocity body-frame.

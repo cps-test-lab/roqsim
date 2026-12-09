@@ -129,3 +129,5 @@ def test_an_unknown_odom_orientation_is_refused():
     assert OdomOrientation.validate({"odom_orientation": "tilted"}) != []
     assert OdomOrientation.validate({"odom_orientation": "full"}) == []
     assert OdomOrientation.validate({}) == []
+    with pytest.raises(ValueError, match="odom_orientation"):
+        OdomOrientation("tilted")
