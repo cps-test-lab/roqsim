@@ -47,7 +47,7 @@ def test_a_visual_mesh_is_not_torn_open(mesh):
     assert _open_edge_share(mesh) <= MAX_OPEN_EDGE_SHARE
 
 
-def test_the_lidar_mount_is_hidden_in_the_viewer():
+def test_the_lidar_mount_is_not_drawn():
     model = mujoco.MjModel.from_xml_path(str(MODELS / "spot.xml"))
-    group = model.site_group[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "lidar")]
-    assert not mujoco.MjvOption().sitegroup[group]
+    site = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "lidar")
+    assert model.site_rgba[site][3] == 0

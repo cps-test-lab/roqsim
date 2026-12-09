@@ -9,9 +9,10 @@ modifier down to a triangle ``cap`` (default 5000) and writes the result to ``ou
 meshes already under the cap, and those in ``VERBATIM``, are written through unchanged. The
 Menagerie OBJs give every triangle its own three vertices, and Collapse only merges along shared
 edges, so decimating them unwelded shrinks each triangle on its own and tears holes through the
-surface: the weld comes first. At 5000 triangles a reduced leg stays within about 2 mm of the
-original; at 2000 the lower legs are off by 2 cm. MuJoCo builds the convex hull of a mesh for collision, so reducing the
-*visual* triangle count does not change contact behaviour -- the locomotion policy walks identically.
+surface: the weld comes first. At 5000 triangles a reduced mesh stays within about 1 mm of the
+original over almost all of its surface, a few millimetres at most; at 2000 the lower legs are off
+by 2 cm. MuJoCo builds the convex hull of a mesh for collision, so reducing the *visual* triangle
+count does not change contact behaviour -- the locomotion policy walks identically.
 
 This mirrors the decimation used for the Unitree G1 in ``roqsim_humanoid``. The source assets come
 from MuJoCo Menagerie's ``boston_dynamics_spot/assets`` (see ``THIRD_PARTY.md``).

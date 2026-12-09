@@ -83,7 +83,8 @@ The visual link meshes in `models/meshes/` are **decimated** copies of the upstr
 meshes, not the originals. Each had its coincident vertices welded and was then reduced with
 Blender's Decimate (Collapse) modifier to a cap of **5000 triangles** (meshes already under the cap —
 including all collision meshes — are unchanged), taking the visual set from **~128k → ~96k triangles
-(~75%) and 43 MB → 10 MB**; every reduced mesh stays within about 2 mm of the original. The weld
+(~75%) and 43 MB → 10 MB**; a reduced mesh stays within about 1 mm of the original over almost all
+of its surface, a few millimetres at most. The weld
 matters: the upstream OBJs give every triangle its own vertices, and decimated unwelded they tear
 holes through the surface. The body shell `body_1` (27k triangles) ships at full resolution: it is
 about 1200 separate pieces joined by non-manifold edges, which Collapse cannot reduce without moving
