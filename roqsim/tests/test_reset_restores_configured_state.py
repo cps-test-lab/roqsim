@@ -523,6 +523,7 @@ CASES: dict[str, Case] = {
     "energy_monitor": Case(lambda _: _mobile({"energy_monitor": {}})),
     "step_timers": Case(lambda tmp: _world({"step_timers": {"path": str(tmp / "timers.csv")}})),
     "joint_state_publisher": Case(lambda _: _mobile({"joint_state_publisher": {}})),
+    "link_tf": Case(lambda _: _mobile({"link_tf": {}})),
     "pose_publisher": Case(lambda _: _world(_robot("turtlebot4"))),
     "bumper": Case(lambda _: _mobile({"bumper": {"zones": {"front": [-0.8, 0.8]}}})),
     "payload": Case(lambda _: _mobile({"payload": {"mass": 0.5}})),

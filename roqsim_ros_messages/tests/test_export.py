@@ -62,6 +62,28 @@ class Wheels(Plugin):
         """A command."""
 
 
+class Legs(Plugin):
+    """A robot's moving link, on TF beside the odometry's transform."""
+
+    def configure(self, ctx) -> None:
+        self._ctx = ctx
+
+    @endpoint.out(rate=25.0, ros2={"tf": True})
+    def links(self) -> T.Transforms:
+        """A leg swinging about y."""
+        a = 0.5 * self._ctx.sim_time
+        return T.Transforms(
+            [
+                T.Transform(
+                    "base_link",
+                    "leg",
+                    np.array([0.3, 0.0, 0.0]),
+                    np.array([np.cos(a), 0.0, np.sin(a), 0.0]),
+                )
+            ]
+        )
+
+
 class FakeRos2(BridgeBase):
     """Binds as the ROS 2 bridge binds (the type table's resolution, namespaced frames) and records
     what it published the way Ros2Bridge.record() does."""
@@ -121,22 +143,26 @@ class FakeRos2(BridgeBase):
         return out
 
 
-def _world(tmp_path):
+def _world(tmp_path, camera=True):
     scene = tmp_path / "s.xml"
     scene.write_text(SCENE)
+    camera_entry = {
+        "roqsim_sensors.plugins.oakd_camera:OakDCameraPlugin": {
+            "camera": "cam",
+            "depth_camera": "cam",
+            "rate_hz": 10,
+            "noise": {"gaussian_sigma": 4},
+        },
+        "name": "oakd",
+    }
     doc = {
         "sim": {"world": str(scene)},
-        "components": [
+        "components": [camera_entry] * camera
+        + [
             {
-                "roqsim_sensors.plugins.oakd_camera:OakDCameraPlugin": {
-                    "camera": "cam",
-                    "depth_camera": "cam",
-                    "rate_hz": 10,
-                    "noise": {"gaussian_sigma": 4},
-                },
-                "name": "oakd",
+                "lidar": {"site": "scan", "num_rays": 64, "range_stddev": 0.05, "rate_hz": 5.5},
+                "name": "front",
             },
-            {"lidar": {"site": "scan", "num_rays": 64, "range_stddev": 0.05, "rate_hz": 5.5}, "name": "front"},
         ],
     }
     path = tmp_path / "w.yaml"
@@ -144,21 +170,28 @@ def _world(tmp_path):
     return path
 
 
-def _run(tmp_path, *, steps=300, ticks=True, then=0):
-    world = _world(tmp_path)
+def _run(tmp_path, *, steps=300, ticks=True, then=0, camera=True, legs=False):
+    world = _world(tmp_path, camera)
     cfg = load_config(str(world))
     bridge = FakeRos2({"frame_prefix": "r1"}, name="ros2_bridge")
     engine = Engine(cfg)
     engine.plugins.append(Wheels({}, name="wheels"))
+    if legs:
+        engine.plugins.append(Legs({}, name="legs"))
     engine.plugins.append(bridge)
     engine.ctx.seed = 9
     engine.setup()
     engine.reset()
     rec = StateRecorder(
-        engine.ctx, tmp_path / "run.mcap", snap_fps(25, 0.01), world=str(world), config=engine.config, ticks=ticks
+        engine.ctx,
+        tmp_path / "run.mcap",
+        snap_fps(25, 0.01),
+        world=str(world),
+        config=engine.config,
+        ticks=ticks,
     )
     eps = {path_of(e): e for e in engine.ctx.interface.all()}
-    for name in ("oakd/image", "oakd/depth"):
+    for name in ("oakd/image", "oakd/depth") if camera else ():
         eps[name].claim()  # subscribed from the start, as a bag of every topic is
     box = mujoco.mj_name2id(engine.ctx.model, mujoco.mjtObj.mjOBJ_BODY, "box")
     for _ in range(steps):
@@ -238,7 +271,9 @@ def test_the_bag_is_a_rosbag2_directory(exported):
     meta = yaml.safe_load((bag / "metadata.yaml").read_text())["rosbag2_bagfile_information"]
     assert meta["storage_identifier"] == "mcap"
     assert meta["relative_file_paths"] == ["bag_0.mcap"]
-    counts = {t["topic_metadata"]["name"]: t["message_count"] for t in meta["topics_with_message_count"]}
+    counts = {
+        t["topic_metadata"]["name"]: t["message_count"] for t in meta["topics_with_message_count"]
+    }
     assert counts["/clock"] == 300
     assert meta["message_count"] == sum(counts.values())
 
@@ -263,7 +298,12 @@ def test_a_stored_only_export_needs_no_rebuild(tmp_path, capsys):
     assert "refused" not in sources["/rgbd_camera/image_raw"]
     bag = tmp_path / "stored_only"
     # As typed: a format of `roqsim rebuild`, its options handed on.
-    assert rebuild_main(["--state", str(state), "--format", "rosbag", "--output", str(bag), "--no-rebuild"]) == 0
+    assert (
+        rebuild_main(
+            ["--state", str(state), "--format", "rosbag", "--output", str(bag), "--no-rebuild"]
+        )
+        == 0
+    )
     record = json.loads(capsys.readouterr().out)
     assert not record["refused"] and "/odom" in {t["topic"] for t in record["topics"]}
     assert all("rebuilt" not in k for k in record["timing"]["sources_s"])
@@ -295,3 +335,17 @@ def test_a_recording_with_no_ros_2_bridge_is_refused(tmp_path):
     rec.close()
     engine.shutdown()
     assert main(["--state", str(tmp_path / "r.mcap"), "--list"]) == 2
+
+
+def test_a_robots_moving_links_share_the_tf_topic_with_the_odometrys_transform(tmp_path):
+    state, published = _run(tmp_path, steps=100, camera=False, legs=True)
+    run_export(state, tmp_path / "bag")
+    got = _read(tmp_path / "bag")
+    store = typesys.get_typestore(typesys.Stores.ROS2_JAZZY)
+    tf = [store.deserialize_cdr(bytes(r), m) for _, r, m in got["/tf"]]
+    pairs = [(t.header.frame_id, t.child_frame_id) for msg in tf for t in msg.transforms]
+    # The odometry's transform, and the leg namespaced at both ends; nothing else on /tf.
+    assert set(pairs) == {("r1/odom", "r1/base_link"), ("r1/base_link", "r1/leg")}
+    assert pairs.count(("r1/odom", "r1/base_link")) == len(got["/odom"])
+    in_bag = {(round(t / 1e9, 9), bytes(raw)) for t, raw, _ in got["/tf"]}
+    assert {(k, v) for k, v in published["/tf"].items()} <= in_bag  # byte for byte as published
