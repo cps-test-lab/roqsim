@@ -21,9 +21,10 @@ scan pattern that fills the FoV over time at its full 0.15deg x 0.36deg angular 
 (~1.28M points/s single return @ 10 Hz). The raycaster is deterministic, so this plugin samples a
 uniform ``horizontal_rays x vertical_rays`` grid over the same FoV bounds each frame. The default
 667 x 192 = 128064 rays at 10 Hz is the device's 192 scan lines at the datasheet's emitted rate
-(1.28M points/s). Like the driver, the plugin drops a ray that hits nothing, so a scene yields about
-as many points as the real sensor would there: a measured indoor cloud had about 92.8k. A stack sees
-a cloud of about the real one's size, not its scan pattern or its per-point fields (``scan_id``,
+(1.28M points/s). Like the driver, the plugin drops a ray that hits nothing, so a frame carries up
+to that many points, fewer the more of the field is open; a closed room returns nearly all of them,
+where one measured indoor cloud of the real sensor had about 92.8k. A stack sees a cloud of about
+the real one's size, not its scan pattern or its per-point fields (``scan_id``,
 ``scan_idx``); for algorithms that depend on the true scan trajectory or density this is an
 approximation, deliberate and documented here. A cast costs in proportion to its rays; a world that
 needs it cheaper lowers ``horizontal_rays``.
