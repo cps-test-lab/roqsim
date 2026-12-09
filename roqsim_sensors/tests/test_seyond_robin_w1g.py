@@ -48,15 +48,18 @@ def _cloud(engine: Engine):
     return _endpoint(engine).read()
 
 
-def test_defaults_are_the_datasheet_forward_fov():
+def test_defaults_are_the_drivers_frame():
+    # What the device's ROS driver publishes: 192 lines of 891 points, azimuth +-60 deg, elevation
+    # -59.8..+15.1 deg, 10 Hz.
     p = SeyondRobinW1GPlugin()
-    assert p.h_rays == 192 and p.v_rays == 112
+    assert p.h_rays == 891 and p.v_rays == 192
     assert math.isclose(p.h_fov_min, math.radians(-60.0)) and math.isclose(
         p.h_fov_max, math.radians(60.0)
     )
-    assert math.isclose(p.v_fov_min, math.radians(-35.0)) and math.isclose(
-        p.v_fov_max, math.radians(35.0)
+    assert math.isclose(p.v_fov_min, math.radians(-59.8)) and math.isclose(
+        p.v_fov_max, math.radians(15.1)
     )
+    assert p.rate_hz == 10.0
     assert p.range_min == 0.1 and p.range_max == 70.0
     # A bounded forward FoV: azimuth must NOT wrap like the Mid-360 dome it subclasses.
     assert p.AZIMUTH_WRAPS is False
@@ -104,6 +107,6 @@ def test_returns_stay_within_the_forward_fov_bounds():
     az = np.degrees(np.arctan2(pts[:, 1], pts[:, 0]))
     el = np.degrees(np.arctan2(pts[:, 2], np.hypot(pts[:, 0], pts[:, 1])))
     assert az.min() >= -60.0 - 1e-3 and az.max() <= 60.0 + 1e-3
-    assert el.min() >= -35.0 - 1e-3 and el.max() <= 35.0 + 1e-3
+    assert el.min() >= -59.8 - 1e-3 and el.max() <= 15.1 + 1e-3
     # Nothing behind the sensor: a forward lidar never returns points with x < 0.
     assert np.all(pts[:, 0] >= 0.0)
