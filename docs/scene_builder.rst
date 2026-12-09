@@ -251,7 +251,8 @@ or ``columns`` (what version 2 added), else at ``version`` 1; a version-1 sketch
     wall's face whatever the wall's thickness, so it swings clear of the reveal; ``roqsim scenes
     floorplan-to-world``'s ``--doors-map`` overrides per door which side is fixed, which way it swings,
     how open it starts, the leaf model (``door`` / ``door_glass``), its ``color`` / ``frame_color``,
-    the ``speed`` it opens and closes at, and whether it is ``controllable``. A **full-height**
+    the ``speed`` it opens and closes at, whether it is ``controllable``, and ``leaves: 2`` for
+    a double door (two leaves of half the width, hinged on both jambs, one machine). A **full-height**
     opening (``height_m`` = the wall top) stays a bare doorway. ``leaf: false`` makes it a **cased
     opening** (casing welded, no leaf, no hinge/actuator/ROS). A door opening above the floor is
     refused, since a door stands on the floor, unless it is ``skip``\ ped.
