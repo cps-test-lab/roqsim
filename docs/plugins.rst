@@ -2171,13 +2171,17 @@ bridge, so no plugin reads them::
      qos: {odom: sensor_data, cmd_vel: {reliability: best_effort, depth: 1}}
      frame_ids: {odom: {frame_id: vision, child_frame_id: body}}
 
-An odometry's ``child_frame_id`` may name a frame inside the robot's own static chain, as a driver
-whose odometry places ``body`` rather than ``base_link`` does. The chain is then rooted there: each
-static transform from that frame up to the robot's root is published the other way round
-(``body -> base_link``), the same rigid link, so no frame has two parents and every lookup between
-two frames resolves as before; the log says which chain was turned. A ``frame_ids:`` naming an
-endpoint the plugin does not register, or a ``child_frame_id`` for one that places no child, fails
-the world.
+``frame_ids:`` wins over a plugin's own key for the same frame, such as a wheeled drive's
+``odom_child_frame``. An odometry's ``child_frame_id`` -- set either way -- may name a frame inside
+the robot's own static chain, as a driver whose odometry places ``body`` rather than ``base_link``
+does. The chain is then rooted there: each static transform from that frame up to the robot's root
+is published the other way round (``body -> base_link``), the same rigid link, and the odometry
+states that frame's pose and twist rather than the root's, so no frame has two parents and every
+frame stands where it did; the log says which chain was turned. This happens in the simulator, so
+an in-process reader, a recording and the ROS bridge all see the same tree. A ``frame_ids:`` naming
+an endpoint the plugin does not register, or a ``child_frame_id`` for one that places no child,
+fails the world, and so does a child that a sensor's mount transform places, or a turn that would
+give such a mount's frame a second parent.
 
 Custom types and QoS
 ~~~~~~~~~~~~~~~~~~~~
