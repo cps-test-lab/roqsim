@@ -393,6 +393,17 @@ def opening_placements(
             # a default head on a wall lower than it is the wall top, as wall_pieces cuts it
             width = t1 - t0 - 2 * JOINT_INSET_M
             height = min(op.height_m, ceiling_h) - op.sill_m
+            if "depth" in entry:
+                stated = entry["depth"]
+                if (
+                    isinstance(stated, bool)
+                    or not isinstance(stated, int | float)
+                    or not 0 < stated <= depth
+                ):
+                    raise ValueError(
+                        f"door {did}: a window's depth must be a number above 0 and up to "
+                        f"{depth:.3f} m, inside its {thick:g} m wall, not {stated!r}"
+                    )
             frame = float(entry.get("frame", _WINDOW_FRAME_M))
             if min(width, height) <= 2 * frame:
                 raise ValueError(

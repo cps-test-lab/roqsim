@@ -605,6 +605,16 @@ def test_a_window_opening_takes_a_shallower_depth_from_the_doors_map():
     assert entry["window"]["depth"] == 0.06
 
 
+@pytest.mark.parametrize("depth", [0.15, 0.4, 0])
+def test_a_window_depth_not_inside_its_wall_is_refused_naming_it(depth):
+    # as deep as the wall its frame faces lie in the wall's; deeper, it stands out of both
+    lines = [_line(1, (0, 0), (0, 4))]
+    with pytest.raises(ValueError, match=r"door 2: .*depth"):
+        fw.opening_placements(
+            lines, [_window()], {"2": {"depth": depth}}, 2.5, 2.0, wall_thickness=0.15
+        )
+
+
 def test_a_window_opening_takes_its_highlights_from_the_doors_map():
     lines = [_line(1, (0, 0), (0, 4))]
     shine = {"specular": 0.25, "shininess": 0.2, "glass_specular": 0.3, "glass_shininess": 0.5}
