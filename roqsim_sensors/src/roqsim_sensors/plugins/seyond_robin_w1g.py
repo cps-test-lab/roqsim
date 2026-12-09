@@ -38,8 +38,9 @@ _V_FOV = math.radians(35.0)  # 70 deg vertical total
 
 
 class SeyondRobinW1GPlugin(LivoxMid360Plugin):
-    #: Seyond's ROS driver publishes the point cloud on this topic by default.
-    DEFAULT_TOPIC = "seyond/points"
+    #: Seyond's ROS driver publishes the point cloud on this topic by default (seyond_ros_driver
+    #: @ 41b1f20, src/seyond_lidar_ros/launch/start.py and config/config.yaml: ``frame_topic``).
+    DEFAULT_TOPIC = "iv_points"
     PLUGIN_LABEL = "seyond_robin_w1g"
 
     #: Bounded forward FoV: azimuth is a band with inclusive endpoints, not a wrapping 360deg sweep.

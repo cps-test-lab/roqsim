@@ -73,12 +73,12 @@ def test_azimuth_uses_inclusive_endpoints_not_wrapping():
 
 
 def test_cloud_endpoint_declares_pointcloud2_topic_and_frame():
-    engine = Engine(_world(frame_id="seyond_lidar"))
+    engine = Engine(_world(frame_id="seyond"))
     engine.setup()
     hints = _endpoint(engine).backend["ros2"]
     assert _endpoint(engine).result.cls is PointCloud  # a sensor_msgs/PointCloud2 over ROS
-    assert hints["topic"] == "seyond/points"  # Seyond driver default, not livox/lidar
-    assert hints["frame_id"] == "seyond_lidar"
+    assert hints["topic"] == "iv_points"  # Seyond driver default, not livox/lidar
+    assert hints["frame_id"] == "seyond"
 
 
 def test_boresight_ray_hits_wall_in_front():
