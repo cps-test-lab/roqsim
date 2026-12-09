@@ -25,7 +25,7 @@ import grpc
 from bosdyn.api import header_pb2
 
 from .clock import RobotClock, TimeSync
-from .state import Auth
+from .state import Auth, Estop, Leases
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,10 @@ class Robot:
         self.auth = auth
         self.clock = clock
         self.time_sync = TimeSync()
+        self.leases = Leases()
+        self.estop = Estop()
+        #: Set by the power service: motor power as the robot reports it (see services/power.py).
+        self.power = None
         self.services: list[Service] = []
         #: Physics-thread hooks a service adds: called by the plugin at each reset, before each
         #: step and after each step, in the order the services were made.

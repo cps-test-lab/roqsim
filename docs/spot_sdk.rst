@@ -78,3 +78,20 @@ is held for three simulated seconds, so the distance is the speed times the time
 Under realtime pacing it reads like the robot's own clock. While the run is paused, or slower than
 realtime, it falls behind the wall clock and a client's skew estimate, refreshed by the SDK every
 60 s, goes stale by as much: run the world with ``pacing: realtime`` (the example world does).
+
+``lease`` keeps who holds the body: acquire, take, return, retain and list the ``body`` resource, one
+epoch per server, the holder stale 5 s after its last use. Another resource is refused, so is an
+acquire while someone fresh holds the body, and a command carrying an older lease raises
+``LeaseUseError``.
+
+``estop`` keeps the software e-stop as the robot does: a configuration of endpoints, each checking
+in within its timeout with the answer to the server's challenge. With no endpoint configured, or one
+past its timeout, the robot is stopped (``ESTOP_LEVEL_CUT``), so ``robot.is_estopped()`` is true until
+a client releases it. A stop that arrives with the motors on cuts them at the next step -- the legs go
+limp and the robot folds onto the floor -- and ``SETTLE_THEN_CUT`` sits it first. Lease staleness and
+e-stop timeouts are about whether a client still talks, and run on the wall clock.
+
+``power`` switches the leg motors: on holds the legs where they are, off makes them limp. Power on is
+refused while the e-stop is not released (``EstoppedError``); the robot's own power, its payload
+ports and its radio are not simulated (``InvalidRequestError``), and fan control and the safety-stop
+reset are not served (``UnimplementedError``).
