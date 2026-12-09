@@ -309,8 +309,9 @@ class SpotLocomotionPlugin(Plugin):
     def odom(self) -> Odometry:
         """The base's pose and twist from the spawn pose; z is its height, about 0.5 m. Level unless
         ``odom_orientation`` is ``full``."""
+        ctx = self._ctx
         return self._odom_orientation.odometry(
-            self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
         )
 
     @endpoint.out(rate=50.0)
@@ -328,14 +329,19 @@ class SpotLocomotionPlugin(Plugin):
         self.watchdog.stamp(self._ctx)
 
     def read_odom(self):
-        # Computed on demand at the endpoint rate, from the post-mj_step data. Returns
-        # (x, y, yaw, vx, vy, w, z); z is the base height (Spot stands ~0.5 m up), nav2 stays 2D.
-        return planar_odom(self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr)
+        # Computed on demand at the endpoint rate, at the instant of the step's poses (planar_odom).
+        # Returns (x, y, yaw, vx, vy, w, z); z is the base height (Spot stands ~0.5 m up), nav2
+        # stays 2D.
+        ctx = self._ctx
+        return planar_odom(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     def read_joint_states(self):
-        # Computed on demand (see read_odom). Fancy-indexing qpos/qvel returns fresh arrays.
-        d = self._ctx.data
-        return (list(self._published_names), d.qpos[self._leg_qadr], d.qvel[self._leg_dadr])
+        # Computed on demand (see read_odom), at the outputs' instant (ctx.step_start).
+        # Fancy-indexing qpos/qvel returns fresh arrays.
+        s = self._ctx.step_start
+        return (list(self._published_names), s.qpos[self._leg_qadr], s.qvel[self._leg_dadr])
 
     def on_reset(self, ctx: SimContext) -> None:
         # spawn_robot.on_reset (runs first) placed the base; put the legs in the default standing

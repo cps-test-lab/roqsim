@@ -148,15 +148,19 @@ class JointStatePublisherPlugin(Plugin):
 
     def on_reset(self, ctx: SimContext) -> None:
         # The reset pose, not the previous run's last one, until the first step.
-        self._read(ctx.data)
+        self._read(ctx.data.qpos, ctx.data.qvel, ctx.data)
 
     def post_step(self, ctx: SimContext) -> None:
-        self._read(ctx.data)
+        # The instant of the step's poses, scans and frames (ctx.step_start: the step's start, its
+        # end under rk4); after mj_step, data.qpos and data.qvel are the step's end (architecture
+        # §2).
+        self._read(ctx.step_start.qpos, ctx.step_start.qvel, ctx.data)
 
-    def _read(self, d) -> None:
+    def _read(self, qpos, qvel, d) -> None:
         # Written in place so read() is zero-copy, like the base controllers' joint state.
-        self._pos[:] = d.qpos[self._qpos]
-        self._vel[:] = d.qvel[self._dof]
+        self._pos[:] = qpos[self._qpos]
+        self._vel[:] = qvel[self._dof]
         # The generalised actuator force on each DOF: what a real driver reports as effort for
-        # a driven joint, and zero for a passive one.
+        # a driven joint, and zero for a passive one. Computed inside mj_step with the poses: the
+        # step's start, or under rk4 its last stage, at the step's end.
         self._eff[:] = d.qfrc_actuator[self._dof]
