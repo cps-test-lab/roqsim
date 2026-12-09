@@ -39,7 +39,8 @@ cut the same openings, and walls meet as the baker joins them: where walls meet 
 crossing or a lintel, no two boxes show a face in one place (``roqsim.floorplan_geometry.wall_pieces``);
 two lines drawn over each other along their length still do. Each wall is as thick as its line's
 ``thickness_m`` (``thickness`` for a line without one), and a sketch's ``columns`` stand as boxes,
-or cylinders where round, from the floor to ``height``.
+or cylinders where round, from the floor to ``height``. A sketch whose ``floor`` is ``outline``
+is refused by name: this plugin lays its ground plane under the whole layout, and an outline floor is baked by ``roqsim scenes floorplan-to-world``.
 
 Any endpoint-producing plugin below accepts an optional ``topics:`` map to set an endpoint's ROS
 topic. An absolute name **hardwires** it, overriding the namespace+default — e.g. ``topics: {image:
@@ -2552,7 +2553,10 @@ first ``odom`` message reads ``(0, 0, 0)`` whatever the world's ``pose:``, and d
 as ``+x`` whatever the spawn heading. A wheeled base integrates its wheels from zero, so its
 odometry drifts as wheel odometry does. A legged controller reads its base pose from the simulator
 and states it relative to the spawn pose, so its odometry is exact, and its ``z`` stays the base
-height, so ``base_link`` stands where the robot does. The true pose is not in ``odom``: it is the
+height, so ``base_link`` stands where the robot does. Its ``odom`` is level by default, heading only,
+as a 2D stack expects; ``odom_orientation: full`` on ``spot_locomotion`` states the body's roll and
+pitch as well, and the twist in the body frame, for a 3D mapping stack whose sensors see the body
+tilt (:class:`roqsim.odometry.OdomOrientation`). The true pose is not in ``odom``: it is the
 core pose endpoint ``sim/entities/<name>/pose`` and the run's recording (:doc:`ground_truth`). A ``map -> odom`` identity is therefore right
 only for a robot spawned at the map origin facing ``+x``.
 
