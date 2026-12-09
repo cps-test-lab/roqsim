@@ -80,10 +80,14 @@ at a 500 Hz sim / 50 Hz policy (decimation 10), and the plugin refuses any other
 ## Decimated meshes
 
 The visual link meshes in `models/meshes/` are **decimated** copies of the upstream Menagerie `.obj`
-meshes, not the originals. Each was reduced with Blender's Decimate (Collapse) modifier to a cap of
-**2000 triangles** (meshes already under the cap — including all collision meshes — are unchanged),
-taking the visual set from **~129k → ~34k triangles (~26%) and 43 MB → 12 MB**. The body shell drove
-the cost (`body_1` 27k→2k; each hip/leg ~7–8k→2k).
+meshes, not the originals. Each had its coincident vertices welded and was then reduced with
+Blender's Decimate (Collapse) modifier to a cap of **5000 triangles** (meshes already under the cap —
+including all collision meshes — are unchanged), taking the visual set from **~128k → ~96k triangles
+(~75%) and 43 MB → 10 MB**; every reduced mesh stays within about 2 mm of the original. The weld
+matters: the upstream OBJs give every triangle its own vertices, and decimated unwelded they tear
+holes through the surface. The body shell `body_1` (27k triangles) ships at full resolution: it is
+about 1200 separate pieces joined by non-manifold edges, which Collapse cannot reduce without moving
+parts of it by centimetres.
 
 Why: the native MuJoCo viewer syncs the scene at the physics rate, so high-poly meshes drop the
 interactive view below real-time and inflate offscreen camera-render cost. The reduction is visually
@@ -95,7 +99,7 @@ different cap, re-run `external/convert/decimate_spot_meshes.py` over the upstre
 
 ```
 blender --background --python external/convert/decimate_spot_meshes.py -- <menagerie>/boston_dynamics_spot/assets \
-    src/roqsim_quadruped/models/meshes 2000
+    src/roqsim_quadruped/models/meshes 5000
 ```
 
 ## Files not in git

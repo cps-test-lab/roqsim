@@ -83,8 +83,9 @@
       <!-- Mass/inertia scaled ~0.65x to ~32.5 kg total (real Spot); Menagerie's 50.34 kg is too heavy
            for the policy's soft PD (kp=60) and sagged the default stance. See the file-header note. -->
       <inertial pos="0.0063944 -9.81216e-05 0.000911379" mass="21.22" diaginertia="0.08486 0.08486 0.08486"/>
-      <!-- Lidar mount for the nav2 scan: on the back, ~0.64 m off the ground when standing. -->
-      <site name="lidar" pos="0 0 0.12" size="0.01"/>
+      <!-- Lidar mount for the nav2 scan: on the back, ~0.64 m off the ground when standing. Group 5,
+           which the viewer hides by default: the mount is a point, not a part of the robot. -->
+      <site name="lidar" pos="0 0 0.12" size="0.01" group="5"/>
       <geom mesh="body_0" material="BlackAbs" class="visual"/>
       <geom mesh="body_1" material="wrap" class="visual"/>
       <geom mesh="body_collision" class="collision"/>
