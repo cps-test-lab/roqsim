@@ -113,7 +113,9 @@ def _tilted_base(roll, pitch, yaw, v_world, w_body):
 
 def test_planar_is_the_default_and_reads_a_tilted_base_level():
     data, _ = _tilted_base(0.1, -0.2, 0.8, (0.0, 0.0, 0.0), (0.0, 0.0, 0.3))
-    odom = OdomOrientation.from_config({}).odometry(_frame(2.0, 1.0, 0.5), data, data, body=1, dof=0)
+    odom = OdomOrientation.from_config({}).odometry(
+        _frame(2.0, 1.0, 0.5), data, data, body=1, dof=0
+    )
     want = rpy_to_quat(0.0, 0.0, 0.3)
     assert abs(float(np.dot(odom.orientation, want))) == pytest.approx(1.0, abs=1e-9)
     assert tuple(odom.position) == pytest.approx((0.0, 0.0, 0.5), abs=1e-12)
