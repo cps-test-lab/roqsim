@@ -37,9 +37,9 @@ frames (`body` → `head` → `frontleft`/`frontright`, `body` → `left`/`right
 `<station>_fisheye`). `body` is published as an identity child of `base_link`, so a consumer that
 looks up a camera from `body`, as it would on the real robot, finds it.
 
-The front pair looks across: `frontleft` sits on the left and looks to the right, 20° down. Every
+The front pair looks across: `frontleft` sits on the left and looks to the right, 21° down. Every
 image arrives rotated as the real one does -- rotating it by the Spot SDK's `ROTATION_ANGLE`
-(frontleft −78°, frontright −102°, right 180°) levels it. Where each pose and lens comes from is in
+(frontleft −78°, frontright −102°, right 180°) levels it to within 2°. Where each pose and lens comes from is in
 the manifest and in `THIRD_PARTY.md`; `tests/test_spot_cameras.py` holds every value as a fixture
 naming its source.
 
