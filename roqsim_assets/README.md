@@ -260,8 +260,8 @@ Besides assets, the package ships a few reusable scene plugins (registered in th
   auto-places one per door opening (`floorplan_to_world.py --doors-map`, which carries these colours,
   forwards `leaf` and `leaves`, and takes `skip: true` for an opening something else fills).
 - **`window`** — a **parametric** fixed window (glazed pane in a slim frame, boxes not meshes) for an
-  opening that is glazed rather than hung: `width` / `height` / `sill` / `depth` / `frame` / colours are
-  config, placed by opening centre + wall yaw like `door`; `sill` lifts it off the floor and `height`
+  opening that is glazed rather than hung: `width` / `height` / `sill` / `depth` / `frame` / colours /
+  highlights are config, placed by opening centre + wall yaw like `door`; `sill` lifts it off the floor and `height`
   is measured from there. Its defaults line a window up with this library's door unit (`sill: 0`,
   `height: 2.06` is `door_frame`'s outer casing height). The floorplan generator places one in every
   `kind: window` opening, sized from the opening's width, sill and head and the wall's thickness.
