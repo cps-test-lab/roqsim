@@ -46,6 +46,7 @@ import mujoco
 import numpy as np
 
 from roqsim import endpoint
+from roqsim.config import entry_dir
 from roqsim.context import Entity, SimContext
 from roqsim.plugin import Plugin
 from roqsim.types import Length
@@ -80,7 +81,7 @@ class PropTrajectoryPlugin(Plugin):
         what lets an experiment keep its trajectories beside its worlds and still run from anywhere --
         a CWD-relative path silently becomes "file not found" the moment a campaign runs from elsewhere.
         """
-        spec.config.setdefault("_base_dir", str(base_dir))
+        spec.config.setdefault("_base_dir", str(entry_dir(spec, base_dir, "path")))
         return []
 
     def validate_config(self, config: dict) -> list[str]:

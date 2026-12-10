@@ -173,7 +173,7 @@ _NAME_KEY = "name"
 _CHILDREN_KEY = "components"
 _ENABLED_KEY = "enabled"
 #: Where the entry's paths resolve (:attr:`PluginSpec.base_dir`). ``extends`` writes it on every entry
-#: it brings in from a parent document that does not state one; a document may state it too.
+#: it brings in from a parent document; a document or an override stating it is refused.
 _BASE_DIR_KEY = "base_dir"
 _RESERVED_SIBLINGS = frozenset({_NAME_KEY, _CHILDREN_KEY, _ENABLED_KEY, _BASE_DIR_KEY})
 

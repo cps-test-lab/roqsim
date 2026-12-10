@@ -675,7 +675,7 @@ class NavigatorPlugin(Plugin):
         for key in actions if isinstance(actions, list) else ():
             if key not in self.ACTIONS:
                 errors.append(f"'actions' names {key!r}; the actions are {', '.join(self.ACTIONS)}")
-        errors += _validate_avoidance(config, self.dir_for("avoidance"))
+        errors += _validate_avoidance(config, self.dir_for("avoidance.steer"))
         perception = config.get("perception")
         if isinstance(perception, Mapping):
             errors += Sight.validate(perception)
@@ -833,7 +833,7 @@ class NavigatorPlugin(Plugin):
             # Created here, joined at reset. Configure order is deterministic and every configure
             # precedes every reset, so a mover that only opts OUT still finds the model at reset
             # time and can register as something the others must avoid.
-            service = service_for(ctx, spec, self.dir_for("avoidance"))
+            service = service_for(ctx, spec, self.dir_for("avoidance.steer"))
 
         self._caution = CautionProbe(
             {

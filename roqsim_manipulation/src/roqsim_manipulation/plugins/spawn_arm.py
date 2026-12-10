@@ -158,7 +158,7 @@ from roqsim.actuators import (
 from roqsim.actuators import (
     resolve as resolve_actuators,
 )
-from roqsim.config import parse_plugin_entry
+from roqsim.config import entry_dir, parse_plugin_entry
 from roqsim.context import Entity, SimContext
 from roqsim.flex import entity_flex_ids, flex_label, lift_top_level_flexes
 from roqsim.manifest import expand_manifest, load_manifest, manifest_path
@@ -400,8 +400,9 @@ class SpawnArmPlugin(Plugin):
 
         entity = spec.label
         declared = {s.label: s for s in (*world, *injected) if s.entity == entity}
-        ee_file = resolve_model(ee["model"], base_dir=base_dir).path
-        for entry in load_manifest(ee_file, base_dir=base_dir):
+        ee_dir = entry_dir(spec, base_dir, "end_effector.model")
+        ee_file = resolve_model(ee["model"], base_dir=ee_dir).path
+        for entry in load_manifest(ee_file, base_dir=ee_dir):
             base = parse_plugin_entry(entry, "end-effector manifest plugin")
             # The gripper's MJCF names carry the end-effector prefix once attached, but its manifest
             # cannot know that prefix -- it ships with the model, not with this world. Qualify the two

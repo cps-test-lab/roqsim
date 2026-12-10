@@ -3570,14 +3570,16 @@ look through the sensor. ``CameraPlugin`` implements it for every camera in ``ro
 with ``sources``, the plugin declares it; the exporters never guess a sensor from the model's
 ``<camera>`` list.
 
-**And resolve it against ``self.base_dir``, not the CWD.** That attribute is the directory of the
-world document the entry was declared in, so a path written beside the world resolves the same
-wherever the world is opened from. That matters more than it sounds: the working directory is not
+**And resolve it against ``self.dir_for(key)``, not the CWD**, with ``key`` the config key that
+names the file (``model``, ``avoidance.steer``). That is the directory of the document the entry was
+declared in (``self.base_dir``), or the world being run's where an override set that key, so a path
+written beside its document resolves the same wherever the world is opened from. That matters more than it sounds: the working directory is not
 the document's directory in general, and need not be the same twice. A world may be opened by
 absolute path from somewhere unrelated, or copied under a different root by a tool that stages its
 inputs — and a CWD-relative path then names a different file, or none. ``resolve_model`` and
-``load_manifest`` both take a ``base_dir`` for this; pass ``self.base_dir``. A bundled model *name*
-is a provider lookup and is unaffected.
+``load_manifest`` both take a ``base_dir`` for this; pass ``self.dir_for(key)``. Code in ``expand``,
+which reads a spec rather than a plugin, passes ``roqsim.config.entry_dir(spec, base_dir, key)``. A
+bundled model *name* is a provider lookup and is unaffected.
 
 A *spawn* plugin can bundle a model's default plugins by implementing ``expand`` via
 ``roqsim.manifest.expand_manifest`` (see the manifest mechanism in the :doc:`developer_guide` /
