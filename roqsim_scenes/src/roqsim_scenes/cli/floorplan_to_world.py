@@ -394,15 +394,16 @@ def opening_placements(
             width = t1 - t0 - 2 * JOINT_INSET_M
             height = min(op.height_m, ceiling_h) - op.sill_m
             if "depth" in entry:
-                stated = entry["depth"]
+                # against the default as it is written, so the value it writes itself passes
+                stated, most = entry["depth"], round(depth, 6)
                 if (
                     isinstance(stated, bool)
                     or not isinstance(stated, int | float)
-                    or not 0 < stated <= depth
+                    or not 0 < stated <= most
                 ):
                     raise ValueError(
                         f"door {did}: a window's depth must be a number above 0 and up to "
-                        f"{depth:.3f} m, inside its {thick:g} m wall, not {stated!r}"
+                        f"{most:g} m, inside its {thick:g} m wall, not {stated!r}"
                     )
             frame = float(entry.get("frame", _WINDOW_FRAME_M))
             if min(width, height) <= 2 * frame:

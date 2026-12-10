@@ -615,6 +615,17 @@ def test_a_window_depth_not_inside_its_wall_is_refused_naming_it(depth):
         )
 
 
+@pytest.mark.parametrize("thick", [0.052, 0.102, 0.172, 0.205, 0.236, 0.282])
+def test_a_window_depth_at_its_limit_is_taken(thick):
+    # the default the generator writes, given back, is inside the wall however the sum rounds
+    lines = [_line(1, (0, 0), (0, 4))]
+    limit = round(thick - 2 * fw.JOINT_INSET_M, 6)
+    (entry,) = fw.opening_placements(
+        lines, [_window()], {"2": {"depth": limit}}, 2.5, 2.0, wall_thickness=thick
+    )
+    assert entry["window"]["depth"] == limit
+
+
 def test_a_window_opening_takes_its_highlights_from_the_doors_map():
     lines = [_line(1, (0, 0), (0, 4))]
     shine = {"specular": 0.25, "shininess": 0.2, "glass_specular": 0.3, "glass_shininess": 0.5}
