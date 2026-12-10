@@ -3387,7 +3387,9 @@ scenario-execution, in its own loop, with its recording, viewer and control sock
      name: scene
 
 ``scenario:`` says which one of a file holding several, ``stop_at_end`` (default true) ends the run with
-the scenario, and ``output_dir``, relative to the world file, is where its ``test.xml`` goes. A scenario
+the scenario, and ``output_dir`` is where its ``test.xml`` goes. Both paths are relative to the world
+file that declares the entry (for an inherited one, its parent's), and one an override sets, to the
+world being run. A scenario
 that fails stops the run with a non-zero exit, and one the run ends before is written to ``test.xml``
 as failed and makes ``roqsim sim`` exit ``6``, as for a Python scenario. ``done`` and ``scenario_end`` are as for a Python
 scenario. One entry serves a world. scenario-execution is needed only to run: rendering, replaying,

@@ -348,64 +348,49 @@ def test_where_an_inherited_entry_resolves_is_kept_in_the_record(tmp_path):
     assert dirs["crate"] == parent_dir.resolve()
 
 
-def test_a_relative_base_dir_a_document_states_resolves_against_that_document(
-    tmp_path, monkeypatch
-):
+def test_a_document_stating_a_base_dir_is_refused(tmp_path):
+    # only inheritance sets it: an entry's paths resolve against the document that declares it
+    _model(tmp_path, "crate")
+    world = _write(
+        tmp_path,
+        "w.yaml",
+        """
+        components:
+          - spawn_model: {model: props/crate.xml}
+            name: crate
+            base_dir: elsewhere
+        """,
+    )
+    with pytest.raises(PluginError, match="states 'base_dir:', which only 'extends' sets"):
+        load_config(world)
+
+
+def test_an_entry_an_override_adds_cannot_state_a_base_dir(tmp_path):
+    parent_dir = tmp_path / "base"
+    parent_dir.mkdir()
+    _paths_parent(parent_dir)
+    child = _write(tmp_path, "child.yaml", "extends: base/parent.yaml\n")
+    added = {"spawn_model": {"model": "props/crate.xml"}, "name": "cone", "base_dir": "own"}
+    with pytest.raises(PluginError, match="states 'base_dir:', which only 'extends' sets"):
+        load_config(child, {"components": {"crate": {"components": [added]}}})
+
+
+def _swap_parent(tmp_path):
     parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
     parent_dir.mkdir(parents=True)
     child_dir.mkdir()
-    _model(parent_dir / "shared", "crate")
-    _model(child_dir / "own", "cone")
-    _write(
-        parent_dir,
-        "parent.yaml",
-        """
-        components:
-          - spawn_model: {model: props/crate.xml, prefix: crate/}
-            name: crate
-            base_dir: shared
-        """,
-    )
-    child = _write(
-        child_dir,
-        "child.yaml",
-        """
-        extends: ../lib/base/parent.yaml
-        components:
-          - spawn_model: {model: props/cone.xml, prefix: cone/}
-            name: cone
-            base_dir: own
-        """,
-    )
-    monkeypatch.chdir(tmp_path)  # neither document's directory
-    dirs = {p.label: p.base_dir for p in instantiate_plugins(load_config(child))}
-    assert dirs["crate"] == (parent_dir / "shared").resolve()
-    assert dirs["cone"] == (child_dir / "own").resolve()
-
-
-def test_a_relative_base_dir_an_override_adds_resolves_against_the_world(tmp_path, monkeypatch):
-    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
-    parent_dir.mkdir(parents=True)
     _paths_parent(parent_dir)
-    _model(child_dir / "own", "cone")
-    child = _write(child_dir, "child.yaml", "extends: ../lib/base/parent.yaml\n")
-    added = {"spawn_model": {"model": "props/cone.xml", "prefix": "cone/"}, "name": "cone"}
-    monkeypatch.chdir(tmp_path)  # not the world's directory
-    cfg = load_config(
-        child, {"components": {"crate": {"components": [{**added, "base_dir": "own"}]}}}
+    return (
+        parent_dir,
+        child_dir,
+        _write(child_dir, "child.yaml", "extends: ../lib/base/parent.yaml\n"),
     )
-    dirs = {p.label: p.base_dir for p in instantiate_plugins(cfg)}
-    assert dirs["cone"] == (child_dir / "own").resolve()
 
 
 @pytest.mark.parametrize("how", ["set", "override_file"])
-def test_an_override_on_an_inherited_entry_names_a_file_beside_the_world_being_run(tmp_path, how):
-    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
-    parent_dir.mkdir(parents=True)
-    child_dir.mkdir()
-    _paths_parent(parent_dir)
+def test_an_override_on_an_inherited_entry_resolves_beside_the_world_being_run(tmp_path, how):
+    parent_dir, child_dir, child = _swap_parent(tmp_path)
     _model(child_dir, "other")  # beside the child only, as on a run that swaps the model
-    child = _write(child_dir, "child.yaml", "extends: ../lib/base/parent.yaml\n")
     if how == "set":
         overrides = {"components": {"crate": {"model": "props/other.xml"}}}
     else:
@@ -413,35 +398,70 @@ def test_an_override_on_an_inherited_entry_names_a_file_beside_the_world_being_r
 
         doc = _write(tmp_path, "run.yaml", "components:\n  crate:\n    model: props/other.xml\n")
         overrides = overrides_from_files([doc])
-    cfg = load_config(child, overrides)
-    plugins = {
-        p.label: p for p in instantiate_plugins(cfg)
-    }  # refused before: looked up in lib/base
-    assert plugins["crate"].config["model"] == str((child_dir / "props" / "other.xml").resolve())
-    assert plugins["marker"].base_dir == parent_dir.resolve()  # the rest still resolves there
+    # refused before: looked up in lib/base
+    plugins = {p.label: p for p in instantiate_plugins(load_config(child, overrides))}
+    crate = plugins["crate"]
+    assert crate.config["model"] == "props/other.xml"  # kept as written
+    assert crate.dir_for("model") == child_dir.resolve()
+    assert crate.base_dir == plugins["marker"].base_dir == parent_dir.resolve()  # the rest stays
 
 
-def test_an_override_naming_nothing_beside_the_world_resolves_as_the_entry_does(tmp_path):
-    parent_dir = tmp_path / "base"
-    parent_dir.mkdir()
-    _paths_parent(parent_dir)
-    _model(parent_dir, "spare")  # beside the parent only
-    child = _write(tmp_path, "child.yaml", "extends: base/parent.yaml\n")
-    cfg = load_config(child, {"components": {"crate": {"model": "props/spare.xml"}}})
-    plugins = {p.label: p for p in instantiate_plugins(cfg)}
-    assert plugins["crate"].config["model"] == "props/spare.xml"
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("output_dir", "results"),  # a directory that does not exist yet
+        ("output_dir", "out/run1/test.xml"),  # an output file, nor its directory
+        ("scene.output_dir", "results"),  # nested
+    ],
+)
+def test_an_override_path_that_names_nothing_yet_resolves_beside_the_world(tmp_path, key, value):
+    parent_dir, child_dir, child = _swap_parent(tmp_path)
+    *outer, last = key.split(".")
+    tree = {last: value}
+    for k in reversed(outer):
+        tree = {k: tree}
+    cfg = load_config(child, {"components": {"marker": tree}})
+    marker = {p.label: p for p in instantiate_plugins(cfg)}["marker"]
+    assert marker.dir_for(key) == child_dir.resolve()  # where the run's world is, not lib/base
+    assert marker.dir_for("model") == parent_dir.resolve()  # a key no override set stays
 
 
-@pytest.mark.parametrize("value", ["crate", "."])
-def test_an_override_naming_a_directory_beside_the_world_is_kept_as_written(tmp_path, value):
-    # a prefix or a name is no path, though a directory beside the world may share it
-    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
-    parent_dir.mkdir(parents=True)
-    (child_dir / "crate").mkdir(parents=True)
-    _paths_parent(parent_dir)
-    child = _write(child_dir, "child.yaml", "extends: ../lib/base/parent.yaml\n")
-    cfg = load_config(child, {"components": {"crate": {"prefix": value}}})
-    assert next(s for s in cfg.plugins if s.label == "crate").config["prefix"] == value
+def test_an_override_value_is_kept_as_written_whatever_lies_beside_the_world(tmp_path):
+    parent_dir, child_dir, child = _swap_parent(tmp_path)
+    (child_dir / "notes").write_text("a file that shares the topic's name\n")
+    cfg = load_config(child, {"components": {"marker": {"topic": "notes"}}})
+    marker = next(s for s in cfg.plugins if s.label == "marker")
+    assert marker.config["topic"] == "notes"
+
+
+def test_the_record_keeps_where_an_overridden_key_resolves(tmp_path):
+    from roqsim.config import SimConfig
+
+    parent_dir, child_dir, child = _swap_parent(tmp_path)
+    _model(child_dir, "other")
+    cfg = load_config(child, {"components": {"crate": {"model": "props/other.xml"}}})
+    crate = next(c for c in cfg.as_record()["components"] if c["name"] == "crate")
+    assert crate["key_dirs"] == {"model": str(child_dir.resolve())}
+    again = {p.label: p for p in instantiate_plugins(SimConfig.from_record(cfg.as_record()))}
+    assert again["crate"].dir_for("model") == child_dir.resolve()
+
+
+def test_a_package_parent_is_recorded_by_reference(tmp_path, monkeypatch):
+    from roqsim.config import SimConfig
+
+    pkg = tmp_path / "site" / "labworlds"
+    (pkg / "worlds").mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        "import os\nWORLDS_DIR = os.path.join(os.path.dirname(__file__), 'worlds')\n"
+    )
+    _paths_parent(pkg / "worlds")
+    monkeypatch.syspath_prepend(str(tmp_path / "site"))
+    child = _write(tmp_path, "child.yaml", "extends: labworlds:parent\n")
+    record = load_config(child).as_record()
+    crate = next(c for c in record["components"] if c["name"] == "crate")
+    assert crate["base_dir"] == "labworlds:"  # found wherever the package is installed
+    again = {p.label: p for p in instantiate_plugins(SimConfig.from_record(record))}
+    assert again["crate"].base_dir == (pkg / "worlds").resolve()
 
 
 def test_a_base_dir_inside_a_config_is_refused_as_a_sibling(tmp_path):

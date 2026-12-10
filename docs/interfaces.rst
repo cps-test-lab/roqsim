@@ -442,16 +442,19 @@ the child: a ``spawn_model`` model file, a ``./plugins/x.py:Foo`` ref or any fil
 written relative to the parent, keeps naming the parent's file wherever the child lives. Inheritance
 writes that directory on each inherited entry as its reserved ``base_dir:`` sibling (an entry from
 further up keeps its own), its nested components and what its model's manifest adds resolve there
-too, and a run's record keeps it per component where it differs from the world's. A document may
-state ``base_dir:`` on an entry itself, relative to that document; without it, an entry resolves
-against the world's own directory. ``base_dir:`` is a sibling of the plugin ref: inside a plugin's
-config, or on a model manifest's entry (which resolves where its spawn does), it is refused.
+too, and a run's record keeps it per component where it differs from the world's: as a
+``<package>:<dir>`` ref for a parent reached by reference, as ``sim.world`` is, so a replay finds it
+wherever the package is installed, else as an absolute path. Only inheritance writes ``base_dir:``:
+a document, an entry an override adds, a model manifest's entry, or a plugin's config stating it is
+refused. An entry the world itself declares resolves against the world's own directory.
 
 An override (``--set``, ``--override``, a scenario's ``world_overrides``) belongs to the run: a
-relative path it gives an inherited entry names a file beside the world being run, and is written
-into the entry as that file's absolute path. A value naming no file there -- a model's short name, a
-ref, a prefix a directory beside the world happens to share, a path meant for the entry's own
-document -- is kept as written and resolves where the entry does.
+relative path it gives resolves beside the world being run, as it always has, also on an inherited
+entry. The value is kept as written; the entry records, for each key an override set, the world's
+directory (``key_dirs`` in the run's record), and a plugin resolves a file key through
+``Plugin.dir_for(key)``, which answers that directory for an overridden key and the entry's own for
+the rest. So ``--set components.scene.output_dir=results`` writes beside the world being run, while
+the entry's other paths keep naming its own document's files.
 
 ``disable`` selectors match an entry's label -- its reserved ``name:``, else its plugin ref -- and
 set ``enabled: false`` on it, so the entry stays in the document, addressable and in the run's

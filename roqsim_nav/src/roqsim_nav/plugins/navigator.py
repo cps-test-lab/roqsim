@@ -675,7 +675,7 @@ class NavigatorPlugin(Plugin):
         for key in actions if isinstance(actions, list) else ():
             if key not in self.ACTIONS:
                 errors.append(f"'actions' names {key!r}; the actions are {', '.join(self.ACTIONS)}")
-        errors += _validate_avoidance(config, self.base_dir)
+        errors += _validate_avoidance(config, self.dir_for("avoidance"))
         perception = config.get("perception")
         if isinstance(perception, Mapping):
             errors += Sight.validate(perception)
@@ -712,7 +712,7 @@ class NavigatorPlugin(Plugin):
         if not isinstance(ref, str) or ref == "auto":
             return []
         try:
-            cls = resolve_output(ref, self.base_dir)
+            cls = resolve_output(ref, self.dir_for("output"))
         except RegistryError as exc:
             return [f"'output': {exc}"]
         reads = set(cls.config_keys)
@@ -833,7 +833,7 @@ class NavigatorPlugin(Plugin):
             # Created here, joined at reset. Configure order is deterministic and every configure
             # precedes every reset, so a mover that only opts OUT still finds the model at reset
             # time and can register as something the others must avoid.
-            service = service_for(ctx, spec, self.base_dir)
+            service = service_for(ctx, spec, self.dir_for("avoidance"))
 
         self._caution = CautionProbe(
             {
@@ -960,13 +960,13 @@ class NavigatorPlugin(Plugin):
         """The embodiment, named or probed. ``auto`` reports every reason it tried, not the first."""
         ref = self.config.get("output", "auto")
         if ref != "auto":
-            output = resolve_output(ref, self.base_dir)(self.config)
+            output = resolve_output(ref, self.dir_for("output"))(self.config)
             output.attach(ctx, entity)
             return output
         reasons = []
         for name in _AUTO_ORDER:
             try:
-                output = resolve_output(name, self.base_dir)(self.config)
+                output = resolve_output(name, self.dir_for("output"))(self.config)
                 output.attach(ctx, entity)
                 return output
             except RegistryError as exc:

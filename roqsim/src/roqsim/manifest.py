@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from .config import PluginError, PluginSpec, document_entries, parse_plugin_entry
+from .config import PluginError, PluginSpec, document_entries, entry_dir, parse_plugin_entry
 from .document import nearest, refuse_unknown_keys
 from .frames import parse_frames, substitute
 from .models import resolve_model
@@ -304,7 +304,7 @@ def expand_manifest(
     cfg = spec.config
     if not cfg.get("default_plugins", True) or not cfg.get("model"):
         return []
-    model_file = resolve_model(cfg["model"], base_dir=base_dir).path
+    model_file = resolve_model(cfg["model"], base_dir=entry_dir(spec, base_dir, "model")).path
     # Keyed on the ADDRESS, whose last segment is the LABEL, not the plugin ref: a model may ship two
     # of a kind (tiago_pro's front and rear lidars), and keying on the ref would collapse them onto
     # one entry -- silently losing a sensor. A label is unique among an owner's components by

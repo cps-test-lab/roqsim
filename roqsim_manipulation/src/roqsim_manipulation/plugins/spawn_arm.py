@@ -499,7 +499,7 @@ class SpawnArmPlugin(Plugin):
                 errors.append(f"'{path}' is empty; it names what to spawn or weld to")
         if isinstance(settings.model, str) and settings.model:
             try:
-                resolve_model(settings.model, base_dir=self.base_dir)
+                resolve_model(settings.model, base_dir=self.dir_for("model"))
             except ModelError as exc:
                 errors.append(str(exc))
         errors += unread_gain_errors(config.get("actuators"))
@@ -552,7 +552,7 @@ class SpawnArmPlugin(Plugin):
 
         if isinstance(ee, dict) and isinstance(ee.get("model"), str) and ee["model"]:
             try:
-                resolve_model(ee["model"], base_dir=self.base_dir)
+                resolve_model(ee["model"], base_dir=self.dir_for("end_effector.model"))
             except ModelError as exc:
                 errors.append(f"end_effector: {exc}")
             errors += _pose_errors(ee.get("pose"), f"spawn_arm '{self.address}' end_effector.pose")
@@ -560,14 +560,14 @@ class SpawnArmPlugin(Plugin):
             if isinstance(settings.model, str) and settings.model:
                 try:
                     manifest_end_effector_site(
-                        resolve_model(settings.model, base_dir=self.base_dir).path
+                        resolve_model(settings.model, base_dir=self.dir_for("model")).path
                     )
                 except (ModelError, ValueError) as exc:
                     errors.append(f"end_effector: {exc}")
         return errors
 
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
-        asset = resolve_model(self.config["model"], base_dir=self.base_dir)
+        asset = resolve_model(self.config["model"], base_dir=self.dir_for("model"))
         child = mujoco.MjSpec.from_file(str(asset.path))
         self.base_body = self._entity_body(child)
         # Resolve mesh/texture refs to absolute paths across the model's asset dirs (its own package
@@ -750,7 +750,7 @@ class SpawnArmPlugin(Plugin):
 
     def _attach_end_effector(self, child: mujoco.MjSpec) -> None:
         """Weld the gripper model into the arm's spec at the arm's tool site."""
-        ee_asset = resolve_model(self.ee_model, base_dir=self.base_dir)
+        ee_asset = resolve_model(self.ee_model, base_dir=self.dir_for("end_effector.model"))
         ee = mujoco.MjSpec.from_file(str(ee_asset.path))
         apply_assets(ee, ee_asset)
         # A tool whose <flexcomp> sits under <worldbody> and pins vertices there would keep them on
@@ -779,7 +779,7 @@ class SpawnArmPlugin(Plugin):
             child.delete(ee_victim)
         if self.ee_site is None:
             declared = manifest_end_effector_site(
-                resolve_model(self.config["model"], base_dir=self.base_dir).path
+                resolve_model(self.config["model"], base_dir=self.dir_for("model")).path
             )
             self.ee_site = declared or _FLANGE_SITE
         site = child.site(self.ee_site)
