@@ -10,8 +10,9 @@ computed in ``pre_step``) fails too.
 
 A world whose package is installed without its declared requirements is left out, as ``make test``
 leaves the package out, and so is a world that cannot load here -- a plugin of a package not
-installed, an optional extra it needs -- naming why: whether a world loads is ``make smoke``'s to
-say. A world with no pins yet is judged on its end reads and then skipped, naming the lines to add.
+installed, an optional extra it needs -- or whose renderer cannot draw here (a GPU it needs),
+naming why: whether a world loads and renders is ``make smoke``'s to say. A world with no pins
+yet is judged on its end reads and then skipped, naming the lines to add.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from installed_requirements import ROOT, not_testable
 from roqsim.config import load_config
 from roqsim.engine import Engine
 from roqsim.instants import end_reads, start_reads
+from roqsim.render_api import RenderError
 
 PINNED = Path(__file__).parent / "data" / "instants.tsv"
 #: Steps each end-read pass takes: half a second at the usual 2 ms, long enough for a threshold an
@@ -61,6 +63,8 @@ def test_every_output_describes_the_instant_of_the_poses(world):
         assert found.ok, "\n".join(found.messages())
         assert not found.unreplayable, f"not replayable after a reset: {found.unreplayable}"
         instants = start_reads(engine)
+    except RenderError as exc:  # its renderer needs what this machine lacks, such as a CUDA GPU
+        pytest.skip(f"{world} does not render here: {exc}")
     finally:
         engine.shutdown()
     lines = "\n".join(f"{world}\t{path}\t{instant}" for path, instant in sorted(instants.items()))
