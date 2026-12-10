@@ -21,11 +21,12 @@ class Posture:
         motors: whether the leg motors are powered
         mode: what drives the legs: ``limp`` (motors off), ``hold`` (targets held), ``sitting`` and
             ``standing`` (targets ramping to the sit pose or the stance), ``sat`` (holding the sit
-            pose) or ``walking`` (the policy)
-        standing: the policy has walked for ``STAND_SETTLE_SECONDS`` and the body stands at least
-            ``STAND_HEIGHT`` above its feet
-        sitting: the body rests no more than ``SIT_HEIGHT`` above its feet, the sit pose held or
-            the motors off
+            pose), ``stopping`` (a sit bringing the walking body to rest first) or ``walking``
+            (the policy)
+        standing: the policy has walked for ``STAND_SETTLE_SECONDS`` and the upright body stands
+            at least ``STAND_HEIGHT`` above its feet
+        sitting: the upright body rests above its feet, no more than ``SIT_HEIGHT``, the sit pose
+            held or the motors off; an overturned robot is neither standing nor sitting
         height: the base's height above the soles of its lowest foot
     """
 
