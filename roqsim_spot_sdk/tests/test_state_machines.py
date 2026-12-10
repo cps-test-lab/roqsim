@@ -95,3 +95,103 @@ def test_an_endpoint_asking_for_a_stop_stops_the_system(level):
     _, challenge = estop.check_in(endpoint.unique_id, 0, 0, state.NONE, 0.0)
     estop.check_in(endpoint.unique_id, challenge, response_for(challenge), level, 0.0)
     assert estop.level(now=0.5) == level
+
+
+def test_a_lapse_between_a_power_on_and_its_step_leaves_the_motors_off(monkeypatch):
+    """The worker admits a power-on at NONE; the e-stop lapses before the physics thread runs it,
+    or in the step that runs it. Either way the motors end off and the command reports the stop."""
+    from collections import deque
+
+    pytest.importorskip("bosdyn.api")
+    from bosdyn.api import power_pb2
+
+    import roqsim_spot_sdk.services.power as power
+    from roqsim_quadruped.handle import Posture
+    from roqsim_spot_sdk.clock import RobotClock
+    from roqsim_spot_sdk.server import Robot
+
+    class Future:
+        def __init__(self):
+            self.value, self.error, self.ready = None, None, False
+
+        def done(self):
+            return self.ready
+
+        def result(self, timeout=None):
+            if self.error:
+                raise self.error
+            return self.value
+
+    class Ctx:
+        def __init__(self):
+            self.queue = deque()
+
+        def submit(self, fn):
+            future = Future()
+            self.queue.append((fn, future))
+            return future
+
+        def drain(self):
+            while self.queue:
+                fn, future = self.queue.popleft()
+                try:
+                    future.value = fn(self)
+                except Exception as e:  # noqa: BLE001 - as the engine hands it to the future
+                    future.error = e
+                future.ready = True
+
+    class Spot:
+        motors = False
+
+        def motor_power(self, on):
+            self.motors = on
+            return self.posture()
+
+        def posture(self):
+            mode = "hold" if self.motors else "limp"
+            return Posture(self.motors, mode, False, not self.motors, 0.2)
+
+        def sit(self):
+            return self.posture()
+
+    def run(lapse_before_drain: bool):
+        now = [0.0]
+        monkeypatch.setattr(power, "monotonic", lambda: now[0])
+        ctx, spot = Ctx(), Spot()
+        robot = Robot(ctx=ctx, entity="robot", handle=spot, auth=state.Auth(), clock=RobotClock())
+        control = power.PowerControl(robot)
+        robot.power = control
+        config_id, _ = robot.estop.config()
+        robot.estop.set_config(config_id, [{"role": "PDB_rooted", "timeout": 1.0}], False)
+        config_id, endpoints = robot.estop.config()
+        _, endpoint = robot.estop.register(
+            config_id, "PDB_rooted", endpoints[0].unique_id, {"timeout": 1.0}
+        )
+        challenge = endpoint.challenge
+        robot.estop.check_in(
+            endpoint.unique_id, challenge, response_for(challenge), state.NONE, now[0]
+        )
+        control._after_reset(ctx)
+
+        def step():
+            ctx.drain()
+            for hook in robot.pre_step_hooks:
+                hook(ctx)
+            for hook in robot.post_step_hooks:
+                hook(ctx)
+
+        step()
+        assert robot.estop.level(now[0]) == state.NONE
+        command_id = control.command(True)  # admitted by the worker at NONE
+        if lapse_before_drain:
+            now[0] = 2.0
+        step()
+        now[0] = 2.0
+        for _ in range(3):
+            step()
+        assert robot.estop.level(now[0]) == state.CUT
+        assert not spot.motors and not control.motors_on()
+        return control.status(command_id)
+
+    assert run(lapse_before_drain=True) == power_pb2.STATUS_ESTOPPED
+    assert run(lapse_before_drain=False) == power_pb2.STATUS_SUCCESS

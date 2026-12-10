@@ -115,7 +115,8 @@ limp and the robot folds onto the floor -- and ``SETTLE_THEN_CUT`` sits it first
 e-stop timeouts are about whether a client still talks, and run on the wall clock.
 
 ``power`` switches the leg motors: on holds the legs where they are, off makes them limp. Power on is
-refused while the e-stop is not released (``EstoppedError``); the robot's own power, its payload
+refused while the e-stop is not released (``EstoppedError``), also where it stops between the
+request and the step that would carry it out; the robot's own power, its payload
 ports and its radio are not simulated (``InvalidRequestError``), and fan control and the safety-stop
 reset are not served (``UnimplementedError``).
 

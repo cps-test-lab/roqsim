@@ -3,7 +3,8 @@
 ``REQUEST_ON_MOTORS`` powers them holding the legs where they are (the robot stays sitting until a
 stand); ``REQUEST_OFF_MOTORS`` cuts them, and the legs go limp. Each answers ``STATUS_IN_PROGRESS``
 with a command id, and its feedback turns ``STATUS_SUCCESS`` once the physics thread applied it. Power
-on is refused ``STATUS_ESTOPPED`` while the e-stop is not released. Requests for the robot's own
+on is refused ``STATUS_ESTOPPED`` while the e-stop is not released, and its feedback turns
+``STATUS_ESTOPPED`` where the e-stop stops between the request and the step. Requests for the robot's own
 power, its payload ports or its radio are not simulated and refused ``CODE_INVALID_REQUEST``; fan
 control and the safety-stop reset are not served (``UNIMPLEMENTED``).
 
@@ -24,6 +25,10 @@ from . import lease
 
 Request = power_pb2.PowerCommandRequest
 PowerState = robot_state_pb2.PowerState
+
+
+class Estopped(RuntimeError):
+    """A power-on the e-stop stopped between the request and the step that would carry it out."""
 
 
 class PowerControl:
@@ -61,8 +66,7 @@ class PowerControl:
 
     # -- requests -------------------------------------------------------------------------------
     def command(self, on: bool) -> int:
-        spot = self.robot.spot
-        future = self.robot.ctx.submit(lambda _ctx: spot.motor_power(on))
+        future = self.robot.ctx.submit(lambda _ctx: self._power(on))
         command_id = next(self._ids)
         with self._lock:
             self._commands[command_id] = ("on" if on else "off", future)
@@ -78,11 +82,20 @@ class PowerControl:
             return power_pb2.STATUS_IN_PROGRESS
         try:
             future.result(0)
+        except Estopped:
+            return power_pb2.STATUS_ESTOPPED
         except Exception:
             return power_pb2.STATUS_INTERNAL_ERROR
         return power_pb2.STATUS_SUCCESS
 
     # -- physics thread -------------------------------------------------------------------------
+    def _power(self, on: bool):
+        # The worker thread checked the e-stop when it took the request; it may have lapsed since.
+        if on and self.robot.estop.level(monotonic()) != state.NONE:
+            raise Estopped("the e-stop is not released")
+        self.posture = self.robot.spot.motor_power(on)
+        return self.posture
+
     def safe_power_off(self) -> None:
         """Sit, then cut the motors (a safe power off and ``SETTLE_THEN_CUT``)."""
         if self.robot.spot.posture().motors:
@@ -93,7 +106,7 @@ class PowerControl:
         # world starts standing, with no e-stop configured, stays up until one is and then lapses.
         level, previous = self.robot.estop.level(monotonic()), self._level
         self._level = level
-        if level == previous or not self.motors_on():
+        if level == previous or not self.robot.spot.posture().motors:
             return
         if level == state.CUT:
             self.settling = False
