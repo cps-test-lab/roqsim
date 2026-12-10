@@ -102,6 +102,14 @@ def test_highlights_are_configurable(tmp_path):
     assert np.allclose([m.mat_specular[glass], m.mat_shininess[glass]], [0.3, 0.5])
 
 
+def test_highlights_default_to_the_values_they_were_fixed_at(tmp_path):
+    engine = _built(tmp_path, {})
+    m = engine.ctx.model
+    frame, glass = m.geom_matid[_geom(engine, "head")], m.geom_matid[_geom(engine, "glass")]
+    assert np.allclose([m.mat_specular[frame], m.mat_shininess[frame]], [0.4, 0.4])
+    assert np.allclose([m.mat_specular[glass], m.mat_shininess[glass]], [0.8, 0.9])
+
+
 def test_a_highlight_out_of_range_is_flagged():
     from roqsim_assets.plugins.window import WindowPlugin
 
