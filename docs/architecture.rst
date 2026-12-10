@@ -190,8 +190,10 @@ Single world YAML, two sections; ``components`` order = execution order:
      - "./plugins/x.py:Foo": { ... }  # (3) file path:Class (relative to this YAML)
 
 Each entry is a mapping with exactly one plugin-ref key (its value is the ``config`` map) plus an
-optional reserved ``name:`` sibling, defaulting to the ref. ``name:`` or ``components:`` found inside
-the config map is refused (``parse_plugin_entry``), because no plugin reads either from its config.
+optional reserved ``name:`` sibling, defaulting to the ref, and an optional ``base_dir:`` sibling, the
+directory its paths resolve against (``docs/interfaces.rst``, inheritance). ``name:``,
+``components:`` or ``base_dir:`` found inside the config map is refused (``parse_plugin_entry``),
+because no plugin reads any of them from its config.
 
 Those two sections, ``extends``/``disable`` (inheritance) and ``version`` are the whole top level
 (``roqsim.config.WORLD_KEYS``), and any other key there is refused. A world declares no parameters

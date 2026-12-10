@@ -383,6 +383,21 @@ def test_a_relative_base_dir_a_document_states_resolves_against_that_document(
     assert dirs["cone"] == (child_dir / "own").resolve()
 
 
+def test_a_relative_base_dir_an_override_adds_resolves_against_the_world(tmp_path, monkeypatch):
+    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
+    parent_dir.mkdir(parents=True)
+    _paths_parent(parent_dir)
+    _model(child_dir / "own", "cone")
+    child = _write(child_dir, "child.yaml", "extends: ../lib/base/parent.yaml\n")
+    added = {"spawn_model": {"model": "props/cone.xml", "prefix": "cone/"}, "name": "cone"}
+    monkeypatch.chdir(tmp_path)  # not the world's directory
+    cfg = load_config(
+        child, {"components": {"crate": {"components": [{**added, "base_dir": "own"}]}}}
+    )
+    dirs = {p.label: p.base_dir for p in instantiate_plugins(cfg)}
+    assert dirs["cone"] == (child_dir / "own").resolve()
+
+
 @pytest.mark.parametrize("how", ["set", "override_file"])
 def test_an_override_on_an_inherited_entry_names_a_file_beside_the_world_being_run(tmp_path, how):
     parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"

@@ -1224,9 +1224,11 @@ def _assign_one(
                 f"override '{'.'.join(a.path)}' must be a list of entries to add under "
                 f"'{spec.address}', got {type(a.value).__name__}"
             )
+        # a relative `base_dir:` an added entry states is the run's, so it names a directory
+        # beside the world being run, never one beside whatever working directory loaded it
+        added = _anchor_base_dirs(a.value, world_dir) if world_dir is not None else a.value
         spec.children.extend(
-            parse_plugin_entry(e, f"override {'.'.join(a.path)}[{i}]")
-            for i, e in enumerate(a.value)
+            parse_plugin_entry(e, f"override {'.'.join(a.path)}[{i}]") for i, e in enumerate(added)
         )
         return
     if config_path[0] == _CHILDREN_KEY:
