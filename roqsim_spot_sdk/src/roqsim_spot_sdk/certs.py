@@ -7,8 +7,9 @@ cert_resource_glob=<ca.pem>)``.
 
 By default the server uses a CA and a server certificate it makes on first use, under the user's
 data directory (``$XDG_DATA_HOME/roqsim/spot_sdk``, else ``~/.local/share/roqsim/spot_sdk``), and
-reuses them on every later run, so a program names one path once. The keys are written mode 0600 and
-never leave that directory. A world may name its own files instead (``certificate: {cert, key,
+reuses them on every later run, so a program names one path once. The server's key is written mode
+0600 and never leaves that directory; the CA's key signs once and is not kept, so nothing can issue
+another certificate this CA vouches for. A world may name its own files instead (``certificate: {cert, key,
 ca}``); a certificate that does not cover ``*.spot.robot`` is refused, since every client would fail
 its handshake.
 """
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 import datetime
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,10 +50,34 @@ def ensure_generated(directory: Path | None = None) -> CertificateFiles:
     files = CertificateFiles(
         directory / "server.pem", directory / "server.key", directory / "ca.pem"
     )
-    if files.cert.is_file() and files.key.is_file() and files.ca.is_file():
+    if _complete(files):
         return files
-    _generate(directory, files)
-    return files
+    # Made whole in a directory of its own, then renamed into place: two simulations starting at once
+    # each make one, the first rename wins, and the other uses the winner's -- never a key from one
+    # and a certificate from the other.
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=f".{directory.name}-", dir=directory.parent))
+    try:
+        made = CertificateFiles(
+            scratch / files.cert.name, scratch / files.key.name, scratch / files.ca.name
+        )
+        _generate(scratch, made)
+        try:
+            os.rename(scratch, directory)  # succeeds where the directory is missing or empty
+            return files
+        except OSError:
+            if _complete(files):
+                return files
+            # An incomplete directory left by hand: fill it, the key and its certificate together.
+            for name in (files.key.name, files.cert.name, files.ca.name):
+                os.replace(scratch / name, directory / name)
+            return files
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _complete(files: CertificateFiles) -> bool:
+    return files.cert.is_file() and files.key.is_file() and files.ca.is_file()
 
 
 def _write(path: Path, data: bytes, *, secret: bool) -> None:
@@ -67,7 +94,6 @@ def _generate(directory: Path, files: CertificateFiles) -> None:
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-    directory.mkdir(parents=True, exist_ok=True)
     now = datetime.datetime.now(datetime.UTC)
     until = now + datetime.timedelta(days=3650)
     ca_key = ec.generate_private_key(ec.SECP256R1())
@@ -131,7 +157,6 @@ def _generate(directory: Path, files: CertificateFiles) -> None:
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    _write(directory / "ca.key", ca_key.private_bytes(**private), secret=True)
     _write(files.key, key.private_bytes(**private), secret=True)
     _write(files.cert, cert.public_bytes(pem), secret=False)
     _write(files.ca, ca_cert.public_bytes(pem), secret=False)

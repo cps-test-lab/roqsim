@@ -40,6 +40,7 @@ The robot's clock is simulation time (:mod:`roqsim_spot_sdk.clock`).
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +83,7 @@ class SpotSdkServerPlugin(Plugin):
         self.robot = None
         self._server = None
         self._address: ServerAddress | None = None
+        self._watching: threading.Event | None = None
 
     def validate_config(self, config: dict) -> list[str]:
         errors = [
@@ -157,6 +159,14 @@ class SpotSdkServerPlugin(Plugin):
                 f"spot_sdk_server ({self.entity}): {exc}; set another `port:` (0 takes a free one)"
             ) from exc
         self._address = ServerAddress(self.bind, int(port), str(files.ca))
+        # The e-stop's watch: a lapse is acted on even while nothing steps or asks.
+        self._watching = threading.Event()
+        threading.Thread(
+            target=self.robot.power.watch,
+            args=(self._watching,),
+            name=f"spot-sdk-estop-{self.entity}",
+            daemon=True,
+        ).start()
         log.info(
             "spot_sdk_server (%s): serving the Spot SDK at %s:%d, %s\n"
             "  trust: create_standard_sdk(..., cert_resource_glob=%r)\n"
@@ -193,6 +203,9 @@ class SpotSdkServerPlugin(Plugin):
                 hook(ctx)
 
     def shutdown(self, ctx: SimContext) -> None:
+        if self._watching is not None:
+            self._watching.set()
+            self._watching = None
         if self._server is not None:
             self._server.stop(grace=1.0).wait(5.0)
             self._server = None

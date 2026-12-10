@@ -7,7 +7,7 @@ offers ``<station>_fisheye_image`` (greyscale, or colour on a station set to ``b
 pinhole intrinsics from the station's own ``camera_info``. A station switched off is not listed.
 
 ``GetImage`` claims the station's stream (the stations render on demand), waits for the next frame
-of its 15 Hz grid, releases it, and answers with that frame: JPEG by default for a visual source and
+of its 15 Hz grid (a reset in between ends the wait), releases it, and answers with that frame: JPEG by default for a visual source and
 RAW for depth, as the SDK's ``build_image_request`` describes the robot's choice; ``quality_percent``
 and ``resize_ratio`` in (0, 1] apply. The shot carries the frame's acquisition time in robot time,
 its sensor frame (``<station>_fisheye`` for the image and the registered depth, ``<station>`` for
@@ -128,6 +128,7 @@ class Images:
         self.sources: dict[str, Source] | None = None
         self._pending: list[Pending] = []
         robot.post_step_hooks.append(self._collect)
+        robot.reset_hooks.append(self._reset)
 
     def ensure_sources(self, ctx) -> dict[str, Source]:
         if self.sources is None:
@@ -144,6 +145,13 @@ class Images:
         if pending in self._pending:
             self._pending.remove(pending)
             self._release(pending)
+
+    def _reset(self, ctx) -> None:
+        """A reset ends every wait: its claims are released, and what it lacks is a data error."""
+        for pending in self._pending:
+            self._release(pending)
+            pending.done.set()
+        self._pending.clear()
 
     def _release(self, pending: Pending) -> None:
         for ep in {id(s.stream): s.stream for s in pending.sources}.values():

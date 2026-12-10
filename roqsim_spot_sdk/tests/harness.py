@@ -51,6 +51,7 @@ class RunningWorld:
         self.port = self.server.serving_at().port
         self.ca = self.server.serving_at().ca
         self._paused = threading.Event()
+        self._frozen = threading.Event()
         self._stop = threading.Event()
         self._reset = threading.Event()
         self.error: BaseException | None = None
@@ -69,6 +70,10 @@ class RunningWorld:
                 if self._reset.is_set():
                     self.engine.reset()
                     self._reset.clear()
+                if self._frozen.is_set():  # neither steps nor drains: a stalled simulator
+                    time.sleep(0.005)
+                    start, steps = time.perf_counter(), 0
+                    continue
                 if self._paused.is_set():
                     self.engine.idle()
                     time.sleep(0.005)
@@ -96,6 +101,14 @@ class RunningWorld:
 
     def resume(self) -> None:
         self._paused.clear()
+
+    def freeze(self) -> None:
+        """Neither step nor drain: what a client meets when the simulator stalls."""
+        self._frozen.set()
+        time.sleep(0.05)
+
+    def thaw(self) -> None:
+        self._frozen.clear()
 
     def reset(self) -> None:
         self._reset.set()

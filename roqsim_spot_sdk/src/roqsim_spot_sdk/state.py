@@ -12,10 +12,15 @@ from __future__ import annotations
 import ctypes
 import secrets
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 
 # -- auth ---------------------------------------------------------------------------------------
+
+
+#: How long a token is valid (wall seconds). The SDK's token manager fetches a fresh one every hour.
+TOKEN_SECONDS = 12 * 3600.0
 
 
 class Auth:
@@ -23,13 +28,15 @@ class Auth:
 
     ``credentials`` ``None`` accepts any username and password; a mapping with ``username`` and
     ``password`` accepts only those. A token is a random opaque string this server issued (the SDK
-    does not decode it); it lives as long as the server.
+    does not decode it), valid for ``TOKEN_SECONDS``; expired ones are forgotten as new ones are
+    issued.
     """
 
-    def __init__(self, credentials: dict | None = None):
+    def __init__(self, credentials: dict | None = None, clock=time.monotonic):
         self.credentials = dict(credentials) if credentials else None
+        self._clock = clock
         self._lock = threading.Lock()
-        self._tokens: dict[str, str] = {}
+        self._tokens: dict[str, tuple[str, float]] = {}  # token -> (user, expiry)
 
     def login(self, username: str, password: str) -> str | None:
         """A new token, or ``None`` for a login this server refuses."""
@@ -43,23 +50,30 @@ class Auth:
         return self._issue(username)
 
     def refresh(self, token: str) -> str | None:
-        """A fresh token for one this server issued, else ``None``."""
-        with self._lock:
-            user = self._tokens.get(token)
+        """A fresh token for a valid one this server issued, else ``None``."""
+        user = self._user(token)
         return None if user is None else self._issue(user)
 
     def valid(self, token: str) -> bool:
-        with self._lock:
-            return token in self._tokens
+        return self._user(token) is not None
 
     def user_of(self, token: str) -> str:
+        return self._user(token) or ""
+
+    def _user(self, token: str) -> str | None:
         with self._lock:
-            return self._tokens.get(token, "")
+            entry = self._tokens.get(token)
+        if entry is None or entry[1] <= self._clock():
+            return None
+        return entry[0]
 
     def _issue(self, user: str) -> str:
         token = secrets.token_urlsafe(32)
+        now = self._clock()
         with self._lock:
-            self._tokens[token] = user
+            for old in [t for t, (_, expiry) in self._tokens.items() if expiry <= now]:
+                del self._tokens[old]
+            self._tokens[token] = (user, now + TOKEN_SECONDS)
         return token
 
 
@@ -156,9 +170,10 @@ class Leases:
     def use(self, lease: LeaseValue | None, now: float) -> tuple[str, LeaseValue, tuple | None]:
         """Whether a request may act with ``lease``: ``(status, latest lease, owner)``.
 
-        The current lease, a sublease of it (a longer sequence with the same prefix) and a newer one
-        are accepted, and a use keeps the holder fresh; an older one, one of another epoch or for
-        another resource, or one returned since, is refused.
+        The current lease and a sublease of it (a longer sequence with the same prefix, which a client
+        makes and advances itself) are accepted, and a use keeps the holder fresh. An older one, one
+        of another epoch or for another resource, or one returned since, is refused, and so is one
+        whose first sequence number this server never issued: only an acquire or a take advances it.
         """
         with self._lock:
             if lease is None or not lease.resource or not lease.sequence:
@@ -175,9 +190,8 @@ class Leases:
             return status, self._current(), self._owner
 
     def _compare(self, lease: LeaseValue) -> str:
-        if lease.sequence[0] > self._sequence:  # newer: the client advanced it itself
-            self._sequence = lease.sequence[0]
-            return OK
+        if lease.sequence[0] > self._sequence:  # a root lease this server never issued
+            return INVALID_LEASE
         return OK if lease.sequence[0] == self._sequence else OLDER
 
     def state(self, now: float) -> LeaseState:
@@ -227,6 +241,23 @@ class EstopEndpointState:
     challenge: int = field(default_factory=lambda: secrets.randbits(64))
     level: str = CUT
     last_valid: float | None = None
+    lapsed: bool = False  # its last lapse is counted among the stops
+
+
+@dataclass(frozen=True)
+class Stops:
+    """How many stops the e-stop has seen: check-ins at a stop level, and lapses.
+
+    The counts only grow. A stop is latched by whoever acts on it -- the power service keeps the
+    counts it last acted on -- so a stop that is released before anyone looked still counts.
+    """
+
+    cuts: int = 0  # check-ins at CUT, and endpoints that missed their timeout
+    settles: int = 0  # check-ins at SETTLE_THEN_CUT
+
+    @property
+    def total(self) -> int:
+        return self.cuts + self.settles
 
 
 class Estop:
@@ -235,12 +266,35 @@ class Estop:
     An endpoint is at the level it last checked in at, or ``CUT`` when it never checked in correctly
     or missed its timeout; the system is at the most severe level of its endpoints, and at ``CUT``
     with none configured -- the robot cannot be powered until a client stands ready to stop it.
+
+    Every stop is also counted (:meth:`stops`): a check-in at ``CUT`` or ``SETTLE_THEN_CUT``, and an
+    endpoint missing its timeout -- noticed when anything reads the level, or at the endpoint's next
+    check-in, whichever comes first. The level says where the e-stop stands now; the counts say a
+    stop happened, even one released again before the robot acted on it.
     """
 
     def __init__(self):
         self._lock = threading.Lock()
         self.config_id = uuid.uuid4().hex
         self._endpoints: list[EstopEndpointState] = []
+        self._stops = Stops()
+
+    def stops(self, now: float) -> Stops:
+        """Every stop so far, lapses up to ``now`` included."""
+        with self._lock:
+            for e in self._endpoints:
+                self._note_lapse(e, now)
+            return self._stops
+
+    def _note_lapse(self, e: EstopEndpointState, now: float) -> None:
+        if (
+            e.registered
+            and e.last_valid is not None
+            and not e.lapsed
+            and now - e.last_valid > e.timeout
+        ):
+            e.lapsed = True
+            self._stops = Stops(self._stops.cuts + 1, self._stops.settles)
 
     def config(self) -> tuple[str, list[EstopEndpointState]]:
         with self._lock:
@@ -315,12 +369,19 @@ class Estop:
                 return ENDPOINT_UNKNOWN, 0
             if challenge != slot.challenge or response != response_for(slot.challenge):
                 return INCORRECT_CHALLENGE_RESPONSE, slot.challenge
+            self._note_lapse(slot, now)  # a lapse nobody read before this check-in still counts
             slot.level = level if level in _SEVERITY else CUT
+            if slot.level == CUT:
+                self._stops = Stops(self._stops.cuts + 1, self._stops.settles)
+            elif slot.level == SETTLE_THEN_CUT:
+                self._stops = Stops(self._stops.cuts, self._stops.settles + 1)
             slot.last_valid = now
+            slot.lapsed = False
             slot.challenge = secrets.randbits(64)
             return OK, slot.challenge
 
     def _endpoint_level(self, e: EstopEndpointState, now: float) -> str:
+        self._note_lapse(e, now)
         if not e.registered or e.last_valid is None or now - e.last_valid > e.timeout:
             return CUT
         return e.level

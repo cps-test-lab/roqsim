@@ -8,8 +8,12 @@ on is refused ``STATUS_ESTOPPED`` while the e-stop is not released, and its feed
 power, its payload ports or its radio are not simulated and refused ``CODE_INVALID_REQUEST``; fan
 control and the safety-stop reset are not served (``UNIMPLEMENTED``).
 
-:class:`PowerControl` is also what the e-stop and a safe power off act through: a ``CUT`` cuts the
-motors at the next step, a ``SETTLE_THEN_CUT`` and a safe power off sit the robot first.
+:class:`PowerControl` is also what the e-stop and a safe power off act through. **A stop latches.**
+Every stop the e-stop counts (a check-in at a stop level, an endpoint missing its timeout) is acted on
+at the next step, or the next drain of a paused run, whatever the level is by then: ``CUT`` cuts the
+motors, ``SETTLE_THEN_CUT`` and a safe power off sit the robot first. The motors then stay off until a
+new power-on, and a power-on asked for before a stop is refused ``STATUS_ESTOPPED``, however soon the
+e-stop is released again.
 """
 
 from __future__ import annotations
@@ -40,9 +44,9 @@ class PowerControl:
         self._ids = itertools.count(1)
         self._commands: dict[int, tuple[str, object]] = {}
         self.settling = False  # sitting before the motors are cut
-        self._level = None  # the e-stop level at the last step
+        self._acted = state.Stops()  # the e-stop's stops already acted on
         self.posture = None  # the last posture read, published for other threads
-        robot.pre_step_hooks.append(self._enforce_estop)
+        robot.pre_step_hooks.append(self.enforce)
         robot.post_step_hooks.append(self._after_step)
         robot.reset_hooks.append(self._after_reset)
 
@@ -51,25 +55,31 @@ class PowerControl:
         posture = self.posture
         return bool(posture and posture.motors)
 
-    def motor_power_state(self) -> int:
+    def motor_power_state(self, posture=None) -> int:
+        """The motor power the robot reports; ``posture`` read from the model on the physics thread,
+        else the one the last step or command left."""
         with self._lock:
-            pending = [kind for kind, fut in self._commands.values() if not fut.done()]
+            pending = [kind for kind, fut, _ in self._commands.values() if not fut.done()]
         if "on" in pending:
             return PowerState.MOTOR_POWER_STATE_POWERING_ON
         if "off" in pending or self.settling:
             return PowerState.MOTOR_POWER_STATE_POWERING_OFF
-        return (
-            PowerState.MOTOR_POWER_STATE_ON
-            if self.motors_on()
-            else PowerState.MOTOR_POWER_STATE_OFF
-        )
+        on = posture.motors if posture is not None else self.motors_on()
+        return PowerState.MOTOR_POWER_STATE_ON if on else PowerState.MOTOR_POWER_STATE_OFF
 
     # -- requests -------------------------------------------------------------------------------
+    #: Power commands remembered for their feedback; the oldest finished ones are forgotten.
+    KEPT = 64
+
     def command(self, on: bool) -> int:
-        future = self.robot.ctx.submit(lambda _ctx: self._power(on))
+        asked = self.robot.estop.stops(monotonic())  # a stop after this refuses the power-on
+        future = self.robot.ctx.submit(lambda _ctx: self._power(on, asked))
         command_id = next(self._ids)
         with self._lock:
-            self._commands[command_id] = ("on" if on else "off", future)
+            self._commands[command_id] = ("on" if on else "off", future, monotonic())
+            finished = [i for i, (_, f, _) in self._commands.items() if f.done()]
+            for i in finished[: max(0, len(self._commands) - self.KEPT)]:
+                del self._commands[i]
         return command_id
 
     def status(self, command_id: int) -> int:
@@ -77,7 +87,7 @@ class PowerControl:
             entry = self._commands.get(command_id)
         if entry is None:
             raise Refused(f"no power command {command_id} was issued by this robot")
-        _kind, future = entry
+        _kind, future, _ = entry
         if not future.done():
             return power_pb2.STATUS_IN_PROGRESS
         try:
@@ -89,10 +99,15 @@ class PowerControl:
         return power_pb2.STATUS_SUCCESS
 
     # -- physics thread -------------------------------------------------------------------------
-    def _power(self, on: bool):
-        # The worker thread checked the e-stop when it took the request; it may have lapsed since.
-        if on and self.robot.estop.level(monotonic()) != state.NONE:
-            raise Estopped("the e-stop is not released")
+    def _power(self, on: bool, asked: state.Stops):
+        # The worker thread checked the e-stop when it took the request; it may have stopped since,
+        # and been released again.
+        self.enforce()
+        if on and (
+            self.robot.estop.level(monotonic()) != state.NONE
+            or self.robot.estop.stops(monotonic()).total > asked.total
+        ):
+            raise Estopped("the e-stop stopped the robot after the power-on was asked for")
         self.posture = self.robot.spot.motor_power(on)
         return self.posture
 
@@ -101,18 +116,43 @@ class PowerControl:
         if self.robot.spot.posture().motors:
             self.settling = True
 
-    def _enforce_estop(self, ctx) -> None:
-        # A stop acts when it arrives: a level that changes to CUT or SETTLE_THEN_CUT. A robot a
-        # world starts standing, with no e-stop configured, stays up until one is and then lapses.
-        level, previous = self.robot.estop.level(monotonic()), self._level
-        self._level = level
-        if level == previous or not self.robot.spot.posture().motors:
+    def enforce(self, ctx=None) -> None:
+        """Act on every stop not acted on yet (physics thread): cut, or sit then cut, the motors.
+
+        A robot a world starts standing, with no e-stop configured, stays up: being at CUT is not a
+        stop; a stop is what an endpoint asks for or misses.
+        """
+        stops = self.robot.estop.stops(monotonic())
+        cut = stops.cuts > self._acted.cuts
+        settle = stops.settles > self._acted.settles
+        self._acted = stops
+        if not (cut or settle):
             return
-        if level == state.CUT:
+        posture = self.robot.spot.posture()
+        if posture.motors and cut:
             self.settling = False
-            self.posture = self.robot.spot.motor_power(False)
-        elif level == state.SETTLE_THEN_CUT and not self.settling:
+            posture = self.robot.spot.motor_power(False)
+        elif posture.motors and not self.settling:
             self.safe_power_off()
+        self.posture = posture
+
+    def stop_pending(self) -> bool:
+        """Whether the e-stop counted a stop not acted on yet (any thread)."""
+        return self.robot.estop.stops(monotonic()).total > self._acted.total
+
+    def watch(self, stop: threading.Event, period: float = 0.05) -> None:
+        """Until ``stop``: hand every stop not acted on yet to the physics thread.
+
+        The e-stop notices a lapse only when something reads it; this does, every ``period``, and
+        posts :meth:`enforce`, which the next step -- or a paused run's next drain -- runs. Its own
+        thread, started and stopped with the server.
+        """
+        posted = None
+        while not stop.wait(period):
+            stops = self.robot.estop.stops(monotonic())
+            if stops.total > self._acted.total and stops != posted:
+                posted = stops
+                self.robot.ctx.post(self.enforce)
 
     def _after_step(self, ctx) -> None:
         spot = self.robot.spot
@@ -129,7 +169,8 @@ class PowerControl:
 
     def _after_reset(self, ctx) -> None:
         self.settling = False
-        self._level = self.robot.estop.level(monotonic())
+        # A reset places the robot afresh; a stop counted before it is not carried into the new run.
+        self._acted = self.robot.estop.stops(monotonic())
         self.posture = self.robot.spot.posture()
 
 

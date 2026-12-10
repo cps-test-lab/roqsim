@@ -75,9 +75,11 @@ Configuration
 **The certificate.** The SDK opens a channel per service authority (``auth.spot.robot``,
 ``api.spot.robot``, ...), so the server's certificate must cover ``*.spot.robot`` and the client must
 trust its issuer. By default the server makes a CA and a server certificate the first time it runs,
-under ``$XDG_DATA_HOME/roqsim/spot_sdk`` (else ``~/.local/share/roqsim/spot_sdk``), keys mode 0600,
-and reuses them in every later run, so a program names one path once. A given certificate that does
-not cover ``*.spot.robot`` is refused when the world starts.
+under ``$XDG_DATA_HOME/roqsim/spot_sdk`` (else ``~/.local/share/roqsim/spot_sdk``), and reuses them
+in every later run, so a program names one path once. The server's key is mode 0600; the CA's key
+signs once and is not kept. Two worlds starting at once both make one in a scratch directory, and the
+first to rename it into place wins: the other uses it. A given certificate that does not cover
+``*.spot.robot`` is refused when the world starts.
 
 **Its life.** The server starts when the world is set up and stops when it shuts down; a port in use
 fails the start, naming it. It is a transport: ``roqsim render`` and the other previews leave it
@@ -87,7 +89,8 @@ What each service answers
 -------------------------
 
 ``auth`` gives a token for any login (or the configured one) and refuses a wrong one
-(``InvalidLoginError``); every call without a token, but the robot id's, is ``UNAUTHENTICATED``.
+(``InvalidLoginError``); every call without a valid token, but the robot id's, is
+``UNAUTHENTICATED``. A token is valid for 12 hours; the SDK fetches a fresh one every hour.
 ``directory`` lists what the server answers, each under ``<name>.spot.robot``; every other service is
 absent, so ``ensure_client`` raises ``UnregisteredServiceNameError``. ``robot-id`` says the robot is a
 simulation: species ``spot``, serial ``roqsim-<entity>``, release ``roqsim simulation``.
@@ -104,19 +107,30 @@ realtime, it falls behind the wall clock and a client's skew estimate, refreshed
 
 ``lease`` keeps who holds the body: acquire, take, return, retain and list the ``body`` resource, one
 epoch per server, the holder stale 5 s after its last use. Another resource is refused, so is an
-acquire while someone fresh holds the body, and a command carrying an older lease raises
-``LeaseUseError``.
+acquire while someone fresh holds the body. A command carrying an older lease, or one whose first
+sequence number the server never issued, raises ``LeaseUseError``: only an acquire or a take
+advances the body's lease, and a client advances only the subleases it made of it.
 
 ``estop`` keeps the software e-stop as the robot does: a configuration of endpoints, each checking
 in within its timeout with the answer to the server's challenge. With no endpoint configured, or one
 past its timeout, the robot is stopped (``ESTOP_LEVEL_CUT``), so ``robot.is_estopped()`` is true until
-a client releases it. A stop that arrives with the motors on cuts them at the next step -- the legs go
-limp and the robot folds onto the floor -- and ``SETTLE_THEN_CUT`` sits it first. Lease staleness and
-e-stop timeouts are about whether a client still talks, and run on the wall clock.
+a client releases it.
+
+**A stop latches.** Every check-in at ``CUT`` or ``SETTLE_THEN_CUT``, and every endpoint that misses
+its timeout, is a stop, and the server acts on it at the next step, or at the next drain of a paused
+run, whatever the level is by then: ``CUT`` cuts the motors -- the legs go limp and the robot folds
+onto the floor -- and ``SETTLE_THEN_CUT`` sits it first. A stop released before the robot moved, or a
+lapse followed by a valid check-in, still stops it, and the motors stay off until a new power-on; a
+power-on asked for before the stop is refused. Being at ``CUT`` is not a stop: a world started
+``standing`` with no e-stop configured stays up. The server watches for lapses every 50 ms, so a
+lapse is acted on while nothing steps or asks. Lease staleness and e-stop timeouts are about whether
+a client still talks, and run on the wall clock.
 
 ``power`` switches the leg motors: on holds the legs where they are, off makes them limp. Power on is
-refused while the e-stop is not released (``EstoppedError``), also where it stops between the
-request and the step that would carry it out; the robot's own power, its payload
+refused while the e-stop is not released (``EstoppedError``); its feedback answers
+``STATUS_ESTOPPED`` where the e-stop stops between the request and the step that would carry it out.
+While the run is paused, the motor power the robot reports is read from the model. The robot's own
+power, its payload
 ports and its radio are not simulated (``InvalidRequestError``), and fan control and the safety-stop
 reset are not served (``UnimplementedError``).
 
@@ -179,7 +193,15 @@ visual source and RAW for depth, ``quality_percent`` and ``resize_ratio`` in (0,
 in robot time, with the sensor frame (``<station>_fisheye`` or ``<station>``) and a snapshot from
 ``body`` to it. An unknown source (``UnknownImageSourceError``), a pixel or image format the source
 does not offer, a ratio outside (0, 1], and no frame within 3 s -- a paused run, a machine that cannot
-render (``SourceDataError``) -- are refused with their ``ImageResponse`` status.
+render (``SourceDataError``) -- are refused with their ``ImageResponse`` status. A reset ends a wait
+for a frame the same way, and releases the stream.
+
+**A request the simulation does not run in time is not run.** A request that reaches the
+simulation -- a command, a state read, an image claim -- waits 5 s for the physics thread, which runs
+it between steps or, while paused, in the driver's idle loop. A simulator that neither steps nor idles
+in that time answers ``CODE_INTERNAL_SERVER_ERROR``, and the request is cancelled: it is not carried
+out once the simulation comes back. A velocity's end time is turned into simulation time when the
+command is carried out, so a reset in between cannot shift it.
 
 Not checked against a real Spot
 -------------------------------

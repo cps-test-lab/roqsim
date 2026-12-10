@@ -95,14 +95,30 @@ def test_a_port_in_use_fails_the_start_naming_it():
             engine.setup()
 
 
-def test_the_certificate_is_made_once_with_private_keys(tmp_path):
-    files = certs.ensure_generated(tmp_path)
+def test_the_certificate_is_made_once_and_only_its_server_key_kept(tmp_path):
+    directory = tmp_path / "spot_sdk"
+    files = certs.ensure_generated(directory)
     first = files.cert.read_bytes()
-    assert certs.ensure_generated(tmp_path).cert.read_bytes() == first
+    assert certs.ensure_generated(directory).cert.read_bytes() == first
     assert certs.covers(first, "auth.spot.robot") and certs.covers(first, "api.spot.robot")
     assert not certs.covers(first, "a.b.spot.robot") and not certs.covers(first, "example.com")
-    for key in (files.key, tmp_path / "ca.key"):
-        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert stat.S_IMODE(files.key.stat().st_mode) == 0o600
+    assert sorted(p.name for p in directory.iterdir()) == ["ca.pem", "server.key", "server.pem"]
+    assert not list(tmp_path.glob(".spot_sdk-*"))  # no scratch directory left behind
+
+
+def test_two_starts_at_once_share_one_certificate(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from cryptography import x509
+
+    directory = tmp_path / "spot_sdk"
+    with ThreadPoolExecutor(8) as pool:
+        made = list(pool.map(lambda _: certs.ensure_generated(directory), range(8)))
+    assert len({f.cert for f in made}) == 1
+    cert = x509.load_pem_x509_certificate(made[0].cert.read_bytes())
+    ca = x509.load_pem_x509_certificate(made[0].ca.read_bytes())
+    cert.verify_directly_issued_by(ca)  # the certificate kept is the one its CA signed
 
 
 def test_a_given_certificate_not_for_spot_robot_is_refused(tmp_path):

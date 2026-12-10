@@ -134,3 +134,37 @@ def test_no_frame_while_paused_is_a_source_data_error(images):
             client.get_image_from_sources(["right_depth"])
     finally:
         running.resume()
+
+
+def test_a_reset_ends_a_wait_for_a_frame_and_releases_its_claim(images):
+    import threading
+    import time
+
+    running, client = images
+    from bosdyn.client.image import SourceDataError
+
+    errors = []
+
+    def fetch():
+        try:
+            client.get_image_from_sources(["left_depth"])
+        except SourceDataError as exc:
+            errors.append(exc)
+
+    running.pause()  # no frame comes while paused
+    try:
+        thread = threading.Thread(target=fetch)
+        thread.start()
+        time.sleep(0.5)
+        started = time.monotonic()
+        running.reset()
+        thread.join(5)
+        assert errors and time.monotonic() - started < 2.0  # ended by the reset, not the 3 s wait
+        claims = running.on_physics(
+            lambda ctx: sum(
+                ep.claims for ep in ctx.interface.all() if ep.producer.startswith("robot.left.")
+            )
+        )
+        assert claims == 0
+    finally:
+        running.resume()

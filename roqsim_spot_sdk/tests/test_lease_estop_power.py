@@ -110,3 +110,81 @@ def test_a_missed_estop_check_in_cuts_the_motors(running):
         keepalive.shutdown()  # the client stops checking in: its 1.5 s timeout runs out
         assert _wait(lambda: not _motors(running), seconds=5.0)
         assert robot.is_estopped()
+
+
+def _powered(running, timeout: float = 30.0):
+    """A client holding the lease and a released e-stop endpoint kept alive, the motors on."""
+    from bosdyn.client.estop import EstopEndpoint, EstopKeepAlive
+    from bosdyn.client.lease import LeaseKeepAlive
+
+    robot = sdk_robot(running)
+    lease_client, estop_client, _ = _clients(robot)
+    endpoint = EstopEndpoint(estop_client, "roqsim-test", estop_timeout=timeout)
+    endpoint.force_simple_setup()
+    keepalive = EstopKeepAlive(endpoint)
+    assert _wait(lambda: not robot.is_estopped())
+    lease = LeaseKeepAlive(lease_client, must_acquire=True, return_at_exit=True)
+    robot.power_on(timeout_sec=5)
+    assert _motors(running)
+    keepalive.shutdown()  # the test checks in by hand from here
+    endpoint.allow()
+    return robot, endpoint, lease
+
+
+def test_a_stop_released_while_paused_still_cuts_the_motors(running):
+    """Stop and release before the simulation steps again: the stop latches."""
+    robot, endpoint, lease = _powered(running)
+    try:
+        running.pause()
+        endpoint.stop()
+        endpoint.allow()  # released before any step
+        assert not robot.is_estopped()
+        # acted on at the paused run's next drain, not at the next step
+        assert _wait(lambda: not _motors(running), seconds=3.0)
+        assert not robot.is_powered_on()  # robot-state reads the model while paused
+        running.resume()
+        time.sleep(0.5)
+        assert not _motors(running)  # off until a new power-on
+        robot.power_on(timeout_sec=5)
+        assert _motors(running)
+    finally:
+        lease.shutdown()
+
+
+def test_a_timeout_then_a_check_in_still_cuts_the_motors(running):
+    """The endpoint misses its timeout while paused, then checks in again: the lapse latches."""
+    robot, endpoint, lease = _powered(running, timeout=1.0)
+    try:
+        running.pause()
+        time.sleep(1.5)  # no check-in: the 1 s timeout runs out
+        endpoint.allow()  # a late but valid check-in releases the e-stop again
+        assert not robot.is_estopped()
+        assert _wait(lambda: not _motors(running), seconds=3.0)
+        running.resume()
+        time.sleep(0.3)
+        assert not _motors(running)
+    finally:
+        lease.shutdown()
+
+
+def test_a_power_on_the_simulation_never_ran_in_time_is_not_carried_out_later(running):
+    from bosdyn.client.estop import EstopEndpoint, EstopKeepAlive
+    from bosdyn.client.lease import LeaseKeepAlive
+    from bosdyn.client.robot_command import RobotCommandBuilder, RobotCommandClient
+
+    robot = sdk_robot(running)
+    lease_client, estop_client, _ = _clients(robot)
+    endpoint = EstopEndpoint(estop_client, "roqsim-test", estop_timeout=30.0)
+    endpoint.force_simple_setup()
+    with EstopKeepAlive(endpoint), LeaseKeepAlive(lease_client, must_acquire=True):
+        assert _wait(lambda: not robot.is_estopped())
+        robot.power_on(timeout_sec=5)
+        command = robot.ensure_client(RobotCommandClient.default_service_name)
+        running.freeze()  # the simulator stalls: nothing steps, nothing drains
+        try:
+            with pytest.raises(Exception):  # the server's internal error after its 5 s wait
+                command.robot_command(RobotCommandBuilder.synchro_stand_command(), timeout=15)
+        finally:
+            running.thaw()
+        time.sleep(3.0)  # long enough to have stood up, had the stand run late
+        assert running.on_physics(lambda _c: running.spot.posture().mode) == "hold"

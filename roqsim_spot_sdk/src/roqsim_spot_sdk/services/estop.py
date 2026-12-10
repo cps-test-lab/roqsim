@@ -97,6 +97,9 @@ class EstopServicer(estop_service_pb2_grpc.EstopServiceServicer):
         )
         response.status = estop_pb2.EstopCheckInResponse.Status.Value(status)
         response.challenge = challenge
+        if self.robot.power.stop_pending():
+            # Acted on at the next step, or the next drain of a paused run.
+            self.robot.ctx.post(self.robot.power.enforce)
 
     @rpc(estop_pb2.GetEstopSystemStatusResponse)
     def GetEstopSystemStatus(self, request, response, context):

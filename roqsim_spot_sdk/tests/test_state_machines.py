@@ -195,3 +195,89 @@ def test_a_lapse_between_a_power_on_and_its_step_leaves_the_motors_off(monkeypat
 
     assert run(lapse_before_drain=True) == power_pb2.STATUS_ESTOPPED
     assert run(lapse_before_drain=False) == power_pb2.STATUS_SUCCESS
+
+
+def test_a_root_lease_the_server_never_issued_is_refused():
+    leases = Leases(epoch="e")
+    leases.acquire("body", "c1", "u1", now=0.0)
+    assert leases.use(LeaseValue("body", "e", (2,)), now=0.0)[0] == state.INVALID_LEASE
+    assert leases.use(LeaseValue("body", "e", (1, 5)), now=0.0)[0] == state.OK  # its own sublease
+    assert leases.use(LeaseValue("body", "e", (1,)), now=0.0)[0] == state.OK  # unchanged by it
+
+
+def test_tokens_expire_and_are_forgotten():
+    now = [0.0]
+    auth = Auth(clock=lambda: now[0])
+    old = auth.login("a", "b")
+    now[0] = state.TOKEN_SECONDS + 1.0
+    assert not auth.valid(old) and auth.refresh(old) is None
+    fresh = auth.login("a", "b")
+    assert auth.valid(fresh) and old not in auth._tokens
+
+
+def test_every_stop_is_counted_even_one_released_at_once():
+    estop, endpoint = _registered(timeout=2.0)
+    _, challenge = estop.check_in(endpoint.unique_id, 0, 0, state.NONE, 0.0)
+    _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 0.0)
+    assert estop.stops(0.0) == state.Stops()
+    _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.CUT, 0.1)
+    _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 0.2)
+    assert estop.level(0.2) == state.NONE and estop.stops(0.2) == state.Stops(cuts=1)
+    _, challenge = estop.check_in(
+        endpoint.unique_id, challenge, response_for(challenge), state.SETTLE_THEN_CUT, 0.3
+    )
+    assert estop.stops(0.3) == state.Stops(cuts=1, settles=1)
+
+
+def test_a_lapse_counts_once_whether_read_or_followed_by_a_check_in():
+    estop, endpoint = _registered(timeout=1.0)
+    _, challenge = estop.check_in(endpoint.unique_id, 0, 0, state.NONE, 0.0)
+    _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 0.0)
+    assert estop.level(2.0) == state.CUT  # read: the lapse is counted
+    assert estop.stops(3.0) == state.Stops(cuts=1)  # and only once
+    _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 3.0)
+    assert estop.stops(3.0) == state.Stops(cuts=1)
+    # timed out and checked in again before anything read the level: still a stop
+    estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 5.0)
+    assert estop.level(5.0) == state.NONE and estop.stops(5.0) == state.Stops(cuts=2)
+
+
+def test_a_request_the_simulation_never_ran_in_time_never_runs():
+    """``on_physics`` that times out cancels the work: the client was told it failed."""
+    from collections import deque
+
+    from roqsim_spot_sdk.clock import RobotClock
+    from roqsim_spot_sdk.server import Robot
+
+    class Future:
+        def __init__(self):
+            self.value, self.error, self.ready = None, None, False
+
+        def result(self, timeout=None):
+            if not self.ready:
+                raise TimeoutError("not run")
+            if self.error:
+                raise self.error
+            return self.value
+
+    class Ctx:
+        def __init__(self):
+            self.queue = deque()
+
+        def submit(self, fn):
+            future = Future()
+            self.queue.append((fn, future))
+            return future
+
+        def drain(self):
+            while self.queue:
+                fn, future = self.queue.popleft()
+                future.value, future.ready = fn(self), True
+
+    ctx = Ctx()
+    robot = Robot(ctx=ctx, entity="robot", handle=None, auth=Auth(), clock=RobotClock())
+    ran = []
+    with pytest.raises(TimeoutError):
+        robot.on_physics(lambda _ctx: ran.append("stood up"), timeout=0.01)
+    ctx.drain()  # the simulation comes back
+    assert ran == []

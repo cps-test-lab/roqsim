@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import threading
 import time
 from collections.abc import Callable
 from concurrent import futures
@@ -41,6 +42,10 @@ NO_TOKEN = frozenset(
 
 #: How long a handler waits for the physics thread (s); past it the request fails, never succeeds.
 PHYSICS_TIMEOUT = 5.0
+
+
+class Cancelled(Exception):
+    """Work for the physics thread whose caller stopped waiting before it ran: it is not run."""
 
 
 class Refused(Exception):
@@ -83,8 +88,33 @@ class Robot:
 
     def on_physics(self, fn: Callable, timeout: float = PHYSICS_TIMEOUT):
         """Run ``fn(ctx)`` on the physics thread and return what it returned (or raise what it
-        raised); a run that neither steps nor idles within ``timeout`` raises ``TimeoutError``."""
-        return self.ctx.submit(fn).result(timeout)
+        raised); a run that neither steps nor idles within ``timeout`` raises ``TimeoutError``.
+
+        Either ``fn`` runs and its caller gets its outcome, or it never runs: on a timeout the
+        submitted work is cancelled before it starts, so a command a client was told failed is not
+        carried out later. Work the physics thread has already started is waited for to the end.
+        """
+        lock = threading.Lock()
+        started = cancelled = False
+
+        def run(ctx):
+            nonlocal started
+            with lock:
+                if cancelled:
+                    log.info("spot_sdk_server: dropped a request whose client stopped waiting")
+                    return None
+                started = True
+            return fn(ctx)
+
+        future = self.ctx.submit(run)
+        try:
+            return future.result(timeout)
+        except TimeoutError:
+            with lock:
+                if not started:
+                    cancelled = True
+                    raise
+            return future.result(None)  # it started just as the wait ran out: finish it
 
     def timestamp(self, proto, robot_ns: int | None = None) -> None:
         """Fill a ``google.protobuf.Timestamp`` with robot time (now, unless given)."""

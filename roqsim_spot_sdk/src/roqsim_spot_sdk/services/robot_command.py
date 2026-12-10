@@ -73,7 +73,8 @@ class Rejected(Exception):
 class Record:
     kind: str  # stand | sit | velocity | stop | full_stop | safe_power_off
     overridden: bool = False
-    until: float | None = None  # sim time a velocity ends
+    until: float | None = None  # sim time a velocity ends, set on the physics thread
+    end_ns: int | None = None  # its end in robot time, as the request gave it
     frame: str = "body"
     velocity: tuple[float, float, float] = (0.0, 0.0, 0.0)  # in ``frame``
 
@@ -158,7 +159,12 @@ class Commands:
             command_id = next(self._ids)
             self.records[command_id] = record
             self.active = command_id
+            for old in list(self.records)[: max(0, len(self.records) - self.KEPT)]:
+                del self.records[old]  # the oldest, long overridden: their feedback is forgotten
         return command_id
+
+    #: Commands remembered for their feedback; older ones answer as unknown.
+    KEPT = 256
 
     def _drive(self, record: Record) -> None:
         vx, vy, wz = record.velocity
@@ -291,7 +297,7 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
         )
         return Record(
             "velocity",
-            until=self.robot.clock.sim_time_of(end_ns),
+            end_ns=end_ns,
             frame=frame,
             velocity=tuple(float(v) for v in velocity),
         )
@@ -310,15 +316,25 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
             return
 
         def apply(ctx):
+            self.robot.power.enforce()
             needs_power = record.kind in ("stand", "sit", "velocity")
             if needs_power and not self.robot.spot.posture().motors:
-                return None
+                return "not powered"
+            if record.end_ns is not None:
+                # Here, not on the worker: a reset in between moves the robot clock's run offset.
+                record.until = self.robot.clock.sim_time_of(record.end_ns)
+                if record.until <= ctx.sim_time:
+                    return "expired"
             return self.commands.issue(record)
 
         command_id = self.robot.on_physics(apply)
-        if command_id is None:
+        if command_id == "not powered":
             response.status = Response.STATUS_NOT_POWERED_ON
             response.message = "the motors are off: power them on first"
+            return
+        if command_id == "expired":
+            response.status = Response.STATUS_EXPIRED
+            response.message = "the end time passed before the robot could act on it"
             return
         response.status = Response.STATUS_OK
         response.robot_command_id = command_id

@@ -1,4 +1,4 @@
-"""Print the CA certificate a Spot SDK client trusts to reach the simulation, making it if missing.
+"""Print the path of the CA certificate a Spot SDK client trusts, making it if missing.
 
 The server's default certificate is made once per user, under ``$XDG_DATA_HOME/roqsim/spot_sdk``
 (else ``~/.local/share/roqsim/spot_sdk``), and reused by every run, so a program names this path once::
@@ -20,7 +20,10 @@ from roqsim_spot_sdk import certs
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="roqsim spot-sdk cert",
-        description="Print the CA certificate a Spot SDK client trusts (made on first use).",
+        description=(
+            "Print the path of the CA certificate a Spot SDK client trusts, as cert_resource_glob; "
+            "the certificate is made on first use."
+        ),
     )
     parser.add_argument(
         "--dir", help="where the certificate lives (default: the per-user data directory)"

@@ -48,7 +48,8 @@ def fill_state(robot: Robot, ctx, out) -> None:
 
     power = out.power_state
     power.timestamp.FromNanoseconds(now)
-    power.motor_power_state = robot.power.motor_power_state()
+    robot.power.enforce()  # a stop not acted on yet is, before the state says the motors are on
+    power.motor_power_state = robot.power.motor_power_state(spot.posture())
     power.shore_power_state = RS.PowerState.SHORE_POWER_STATE_OFF
     power.robot_power_state = RS.PowerState.ROBOT_POWER_STATE_ON
     power.payload_ports_power_state = RS.PowerState.PAYLOAD_PORTS_POWER_STATE_ON
