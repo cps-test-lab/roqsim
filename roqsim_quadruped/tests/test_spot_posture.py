@@ -197,6 +197,32 @@ def test_a_sit_while_walking_comes_to_rest_first_and_ends_upright(speed, walked)
         engine.shutdown()
 
 
+#: Speeds and walking times at which a power cut, a power-on and a stand overturned the robot
+#: before a stand from where the legs fell folded them into the sit pose first (seed 1).
+OVERTURNED_STANDING_FROM_A_FALL = [(1.0, 1.0), (1.2, 1.0), (1.5, 1.5), (1.5, 2.0)]
+
+
+@needs_policy
+@pytest.mark.parametrize(("speed", "walked"), OVERTURNED_STANDING_FROM_A_FALL)
+def test_a_stand_after_a_power_cut_mid_stride_ends_upright(speed, walked):
+    engine = _engine()
+    try:
+        spot = engine.ctx.blackboard.get("spot:r")
+        _run(engine, 0.5)
+        spot.drive(speed, 0.0, 0.0)
+        _run(engine, walked)
+        spot.motor_power(False)
+        _run(engine, 2.0)
+        spot.motor_power(True)
+        assert spot.stand().mode == "standing"
+        _run(engine, 4.0)
+        posture = spot.posture()
+        assert posture.mode == "walking" and posture.standing, posture
+        assert engine.ctx.data.xmat[spot.base_body][8] > 0.9  # upright
+    finally:
+        engine.shutdown()
+
+
 @needs_policy
 def test_an_overturned_robot_is_neither_sitting_nor_standing():
     import mujoco
