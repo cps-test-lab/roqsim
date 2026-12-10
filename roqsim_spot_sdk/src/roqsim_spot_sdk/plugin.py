@@ -55,8 +55,8 @@ log = logging.getLogger(__name__)
 DEFAULT_PORT = 50443
 DEFAULT_BIND = "127.0.0.1"
 _KEYS = ("port", "bind", "credentials", "certificate")
-#: Keys an earlier version took, with what replaced them.
-_GONE = {
+#: Keys a world might expect from ``spot_locomotion``, refused with why.
+_REFUSED = {
     "start": "'start' is not a key: a robot the Spot SDK serves boots sitting with its motors off and "
     "its e-stop not released, as a Spot does; leave the server out for a standing start",
 }
@@ -92,7 +92,7 @@ class SpotSdkServerPlugin(Plugin):
 
     def validate_config(self, config: dict) -> list[str]:
         errors = [
-            _GONE.get(k, f"unknown key {k!r}; the keys are {', '.join(_KEYS)}")
+            _REFUSED.get(k, f"unknown key {k!r}; the keys are {', '.join(_KEYS)}")
             for k in config
             if k not in _KEYS
         ]
