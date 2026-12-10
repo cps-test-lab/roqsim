@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from roqsim.types import Length
+
 
 @dataclass
 class Posture:
@@ -24,14 +26,14 @@ class Posture:
             ``STAND_HEIGHT`` above its feet
         sitting: the body rests no more than ``SIT_HEIGHT`` above its feet, the sit pose held or
             the motors off
-        height: the base's height above its lowest foot, m
+        height: the base's height above the soles of its lowest foot
     """
 
     motors: bool
     mode: str
     standing: bool
     sitting: bool
-    height: float
+    height: Length
 
 
 @dataclass
