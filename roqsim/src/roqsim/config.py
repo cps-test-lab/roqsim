@@ -173,7 +173,7 @@ _RESERVED_SIBLINGS = frozenset({_NAME_KEY, _CHILDREN_KEY, _ENABLED_KEY, _BASE_DI
 #: them. ``enabled`` is deliberately not one: a plugin may intercept it in its own config and say
 #: something better than "move it out one level" -- for a SUBTRACTIVE plugin such as ``ceiling``,
 #: the sibling means the opposite of what a reader writing it into the config intends.
-_MISPLACED_IN_CONFIG = frozenset({_NAME_KEY, _CHILDREN_KEY})
+_MISPLACED_IN_CONFIG = frozenset({_NAME_KEY, _CHILDREN_KEY, _BASE_DIR_KEY})
 
 
 def entry_ref(entry: dict) -> str:
@@ -433,7 +433,12 @@ class SimConfig:
                     "entity": spec.entity,
                     "enabled": spec.enabled,
                     "config": spec.config,
-                    **({"base_dir": str(spec.base_dir)} if spec.base_dir is not None else {}),
+                    # only where it differs from the world's: an entry inherited from elsewhere
+                    **(
+                        {"base_dir": str(spec.base_dir)}
+                        if spec.base_dir is not None and spec.base_dir != self.base_dir
+                        else {}
+                    ),
                 }
                 for spec in self.plugins
             ],
@@ -1138,11 +1143,17 @@ def _did_you_mean(rest: tuple[str, ...], specs: list[PluginSpec]) -> str:
     return f" This document has: {known}."
 
 
-def apply_assignments(cfg_raw: dict, specs: list[PluginSpec], assignments) -> list[Assignment]:
+def apply_assignments(
+    cfg_raw: dict, specs: list[PluginSpec], assignments, world_dir: Path | None = None
+) -> list[Assignment]:
     """Apply what these *specs* answer to; return the assignments that matched.
 
     Everything outside the component tree (``sim.*``, and any other top-level key) merges into the
     document dict, as it always did. A component assignment is resolved against the tree.
+
+    An override belongs to the run, so a relative path it gives names a file beside the world being
+    run (*world_dir*), also on an entry inherited from a document elsewhere: such a value is written
+    as that file's absolute path (:func:`_anchor_to_world`).
     """
     matched: list[Assignment] = []
     for a in assignments:
@@ -1151,7 +1162,7 @@ def apply_assignments(cfg_raw: dict, specs: list[PluginSpec], assignments) -> li
             if not targets:
                 continue
             for spec, config_path in targets:
-                _assign_one(a, spec, config_path)
+                _assign_one(a, spec, config_path, world_dir)
             matched.append(a)
             continue
         node = cfg_raw
@@ -1167,7 +1178,28 @@ def apply_assignments(cfg_raw: dict, specs: list[PluginSpec], assignments) -> li
     return matched
 
 
-def _assign_one(a: Assignment, spec: PluginSpec, config_path: tuple) -> None:
+def _anchor_to_world(value: Any, world_dir: Path) -> Any:
+    """*value* with each relative path naming a file beside *world_dir* made absolute.
+
+    For an override on an entry that resolves its paths against another document's directory: the
+    override was written for the world being run, where such a path has always been looked up. A
+    string naming nothing there (a model's short name, a ref, a path meant for the entry's own
+    document) is left as written.
+    """
+    if isinstance(value, dict):
+        return {k: _anchor_to_world(v, world_dir) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_anchor_to_world(v, world_dir) for v in value]
+    if isinstance(value, str) and value and ":" not in value and not Path(value).is_absolute():
+        candidate = world_dir / value
+        if candidate.exists():
+            return str(candidate.resolve())
+    return value
+
+
+def _assign_one(
+    a: Assignment, spec: PluginSpec, config_path: tuple, world_dir: Path | None = None
+) -> None:
     """Apply one assignment to one component."""
     if not config_path:
         raise PluginError(
@@ -1226,7 +1258,10 @@ def _assign_one(a: Assignment, spec: PluginSpec, config_path: tuple) -> None:
                 f"'{here}' itself to the whole new value."
             )
         node = nxt
-    node[config_path[-1]] = a.value
+    value = a.value
+    if world_dir is not None and spec.base_dir is not None and spec.base_dir != world_dir:
+        value = _anchor_to_world(value, world_dir)
+    node[config_path[-1]] = value
 
 
 def overrides_from_files(paths) -> dict:
@@ -1631,15 +1666,21 @@ def _from_dict(raw: dict, base_dir: Path, assignments=None, where: str | None = 
     # `model:` -- and the second is what reaches a component a manifest supplied.
     declared_tree = [s for s in plugins if s.entity is None]
     keys_before = {id(s): set(s.config) for s in _subtrees(declared_tree)}
-    matched = apply_assignments(raw, declared_tree, component_assignments)
+    matched = apply_assignments(raw, declared_tree, component_assignments, base_dir)
     # Re-flatten: pass one may have ADDED components (`components:` on an address), and those have
     # to be wired, checked and ordered exactly like the ones the document declared -- so they go
     # back through the same walk rather than being spliced in beside it.
     plugins = flatten_specs(declared_tree)
+    # Every entry states where its paths resolve before anything expands, so an `expand` reading
+    # ANOTHER entry (a mount reading its carrier's model) resolves that entry's paths with its own
+    # directory rather than with the one it was handed for itself.
+    for spec in plugins:
+        if spec.base_dir is None:
+            spec.base_dir = base_dir
     effective, unresolved = expand_document(plugins, base_dir, where=where)
     _refuse_late_expansion_overrides(component_assignments, _as_tree(effective), plugins, base_dir)
     _refuse_late_additions(component_assignments, _as_tree(effective), plugins)
-    matched += apply_assignments(raw, _as_tree(effective), component_assignments)
+    matched += apply_assignments(raw, _as_tree(effective), component_assignments, base_dir)
     _drop_keys_that_named_injected_components(_as_tree(effective), keys_before)
     resolve_enabled(_as_tree(effective))
     unmatched = [a for a in component_assignments if a not in matched]

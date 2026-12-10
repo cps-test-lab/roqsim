@@ -214,6 +214,7 @@ import mujoco
 import numpy as np
 
 from roqsim import endpoint, raycast
+from roqsim.config import entry_dir
 from roqsim.context import Entity, SimContext
 from roqsim.frames import (
     add_frame_sites,
@@ -689,7 +690,9 @@ class SpawnSensorPlugin(Plugin):
             cfg.setdefault("prefix", f"{cfg['attach_prefix']}{spec.label}_")
             if cfg.get("parent_frame") and carrier.config.get("model"):
                 resolve_parent_frame(
-                    resolve_model(carrier.config["model"], base_dir=base_dir).path,
+                    resolve_model(
+                        carrier.config["model"], base_dir=entry_dir(carrier, base_dir)
+                    ).path,
                     str(cfg["parent_frame"]),
                     carrier.config.get("frames"),
                     f"spawn_sensor '{spec.address}'",
@@ -765,9 +768,11 @@ class SpawnSensorPlugin(Plugin):
             ):
                 continue
             try:
-                if not issubclass(resolve_plugin(other.ref, base_dir=base_dir), cls):
+                # the other mount resolves where IT was declared, not where this one was
+                other_dir = entry_dir(other, base_dir)
+                if not issubclass(resolve_plugin(other.ref, base_dir=other_dir), cls):
                     continue
-                other_file = resolve_model(other.config["model"], base_dir=base_dir).path
+                other_file = resolve_model(other.config["model"], base_dir=other_dir).path
                 other_cfg = {**other.config, **_identity(other.config, other_file)}
                 theirs = _published_frames(other_cfg, other_file, f"spawn_sensor {other.address}")
             except (PluginError, ModelError):

@@ -442,9 +442,16 @@ the child: a ``spawn_model`` model file, a ``./plugins/x.py:Foo`` ref or any fil
 written relative to the parent, keeps naming the parent's file wherever the child lives. Inheritance
 writes that directory on each inherited entry as its reserved ``base_dir:`` sibling (an entry from
 further up keeps its own), its nested components and what its model's manifest adds resolve there
-too, and a run's record keeps it per component. A document may state ``base_dir:`` on an entry
-itself, relative to that document; without it, an entry resolves against the world's own
-directory.
+too, and a run's record keeps it per component where it differs from the world's. A document may
+state ``base_dir:`` on an entry itself, relative to that document; without it, an entry resolves
+against the world's own directory. ``base_dir:`` is a sibling of the plugin ref: inside a plugin's
+config, or on a model manifest's entry (which resolves where its spawn does), it is refused.
+
+An override (``--set``, ``--override``, a scenario's ``world_overrides``) belongs to the run: a
+relative path it gives an inherited entry names a file beside the world being run, and is written
+into the entry as that file's absolute path. A value naming nothing there -- a model's short name, a
+ref, a path meant for the entry's own document -- is kept as written and resolves where the entry
+does.
 
 ``disable`` selectors match an entry's label -- its reserved ``name:``, else its plugin ref -- and
 set ``enabled: false`` on it, so the entry stays in the document, addressable and in the run's

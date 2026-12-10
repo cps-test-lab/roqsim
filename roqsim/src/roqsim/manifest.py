@@ -308,6 +308,7 @@ def expand_manifest(
     where = str(manifest_path(model_file))
     for entry in load_manifest(model_file, base_dir=base_dir):
         base = parse_plugin_entry(entry, "manifest plugin")
+        _refuse_stated_base_dir(base, where)
         if substitutions is not None:
             _substitute_tree(base, substitutions, where)
         if _provides_entity(base.ref, base_dir):
@@ -316,6 +317,22 @@ def expand_manifest(
             base.config.setdefault("prefix", prefix)
         _merge_or_inject(base, spec.address, declared, out, where, base_dir)
     return out
+
+
+def _refuse_stated_base_dir(spec: PluginSpec, where: str) -> None:
+    """Refuse ``base_dir:`` on a manifest entry or one nested in it.
+
+    What a manifest injects resolves where the spawn that brings it in does; a directory of its own
+    would be dropped when the entry is merged into the world's, so it is refused rather than kept
+    looking applied.
+    """
+    if spec.base_dir is not None:
+        raise PluginError(
+            f"{where}: '{spec.label}' states 'base_dir:', which a manifest entry cannot: what a "
+            f"manifest injects resolves its paths where the spawn that brings it in does."
+        )
+    for child in spec.children:
+        _refuse_stated_base_dir(child, where)
 
 
 def _substitute_tree(spec: PluginSpec, values: dict[str, str], where: str) -> None:

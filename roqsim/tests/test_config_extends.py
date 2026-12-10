@@ -381,3 +381,68 @@ def test_a_relative_base_dir_a_document_states_resolves_against_that_document(
     dirs = {p.label: p.base_dir for p in instantiate_plugins(load_config(child))}
     assert dirs["crate"] == (parent_dir / "shared").resolve()
     assert dirs["cone"] == (child_dir / "own").resolve()
+
+
+@pytest.mark.parametrize("how", ["set", "override_file"])
+def test_an_override_on_an_inherited_entry_names_a_file_beside_the_world_being_run(tmp_path, how):
+    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
+    parent_dir.mkdir(parents=True)
+    child_dir.mkdir()
+    _paths_parent(parent_dir)
+    _model(child_dir, "other")  # beside the child only, as on a run that swaps the model
+    child = _write(child_dir, "child.yaml", "extends: ../lib/base/parent.yaml\n")
+    if how == "set":
+        overrides = {"components": {"crate": {"model": "props/other.xml"}}}
+    else:
+        from roqsim.config import overrides_from_files
+
+        doc = _write(tmp_path, "run.yaml", "components:\n  crate:\n    model: props/other.xml\n")
+        overrides = overrides_from_files([doc])
+    cfg = load_config(child, overrides)
+    plugins = {
+        p.label: p for p in instantiate_plugins(cfg)
+    }  # refused before: looked up in lib/base
+    assert plugins["crate"].config["model"] == str((child_dir / "props" / "other.xml").resolve())
+    assert plugins["marker"].base_dir == parent_dir.resolve()  # the rest still resolves there
+
+
+def test_an_override_naming_nothing_beside_the_world_resolves_as_the_entry_does(tmp_path):
+    parent_dir = tmp_path / "base"
+    parent_dir.mkdir()
+    _paths_parent(parent_dir)
+    _model(parent_dir, "spare")  # beside the parent only
+    child = _write(tmp_path, "child.yaml", "extends: base/parent.yaml\n")
+    cfg = load_config(child, {"components": {"crate": {"model": "props/spare.xml"}}})
+    plugins = {p.label: p for p in instantiate_plugins(cfg)}
+    assert plugins["crate"].config["model"] == "props/spare.xml"
+
+
+def test_a_base_dir_inside_a_config_is_refused_as_a_sibling(tmp_path):
+    _model(tmp_path, "crate")
+    world = _write(
+        tmp_path,
+        "w.yaml",
+        """
+        components:
+          - spawn_model: {model: props/crate.xml, base_dir: elsewhere}
+            name: crate
+        """,
+    )
+    with pytest.raises(PluginError, match="'base_dir' is a reserved sibling key"):
+        load_config(world)
+
+
+def test_a_manifest_entry_stating_a_base_dir_is_refused(tmp_path):
+    from roqsim.config import PluginSpec
+    from roqsim.manifest import expand_manifest
+
+    _model(tmp_path, "robo")
+    (tmp_path / "props" / "robo.manifest.yaml").write_text(
+        "components:\n  - dummy: {}\n    name: helper\n    base_dir: elsewhere\n"
+    )
+    spawn = PluginSpec(ref="spawn_robot", name="robo", config={"model": "props/robo.xml"})
+    # dropped before: merged into the injected entry without it
+    with pytest.raises(
+        PluginError, match="'helper' states 'base_dir:', which a manifest entry cannot"
+    ):
+        expand_manifest(spawn, [spawn], base_dir=tmp_path)
