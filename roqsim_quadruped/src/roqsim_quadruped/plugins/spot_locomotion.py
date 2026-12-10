@@ -60,9 +60,10 @@ endpoint reports with what the model shows (:class:`roqsim_quadruped.handle.Post
 - ``limp`` -- the motors are off: each leg's position target follows its joint, so the actuator
   exerts only its damping, and the robot folds onto the floor;
 - ``hold`` -- the motors are on and the targets stay where the joints were when they came on;
-- ``sitting`` / ``standing`` -- the targets ramp, in ``SIT_SECONDS`` / ``STAND_SECONDS``, to the sit
-  pose (``SIT_POSE``) or to the policy's stance, after which a sit holds (``sat``) and a stand hands
-  the legs to the policy (``walking``).
+- ``sitting`` / ``standing`` -- the targets ramp, in ``SIT_SECONDS`` / ``STAND_SECONDS`` (longer
+  where ``joint_velocity_limits`` hold them slower), to the sit pose (``SIT_POSE``) or to the
+  policy's stance, after which a sit holds (``sat``) and a stand hands the legs to the policy
+  (``walking``).
 
 ``motor_power(on)``, ``stand()`` and ``sit()`` are commands (``robot/spot_locomotion/stand`` over
 the control socket) and calls of the ``spot:<entity>`` handle (:class:`~roqsim_quadruped.handle.SpotHandle`),
@@ -622,8 +623,12 @@ class SpotLocomotionPlugin(Plugin):
             return  # hold / sat: the targets stay
         start, target, t0, seconds, then = self._ramp
         a = min(1.0, (ctx.sim_time - t0 + ctx.dt) / seconds)
-        d.ctrl[self._leg_aid] = start + (target - start) * a
-        if a >= 1.0:
+        # The ramp's targets keep the joint velocity limits the policy's do, so a slow limit
+        # stretches the ramp past its seconds; it ends once the targets reach the pose.
+        prev = np.array(d.ctrl[self._leg_aid], dtype=np.float64)
+        step = np.clip(start + (target - start) * a - prev, -self._max_step, self._max_step)
+        d.ctrl[self._leg_aid] = prev + step
+        if a >= 1.0 and np.allclose(d.ctrl[self._leg_aid], target, rtol=0.0, atol=1e-6):
             self._ramp = None
             self._mode = then
             if then == "walking":
