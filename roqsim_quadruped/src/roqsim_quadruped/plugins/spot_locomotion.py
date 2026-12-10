@@ -66,7 +66,8 @@ endpoint reports with what the model shows (:class:`roqsim_quadruped.handle.Post
 - ``sitting`` / ``standing`` -- the targets ramp, in ``SIT_SECONDS`` / ``STAND_SECONDS`` (longer
   where ``joint_velocity_limits`` hold them slower), to the sit pose (``SIT_POSE``) or to the
   policy's stance, after which a sit holds (``sat``) and a stand hands the legs to the policy
-  (``walking``).
+  (``walking``). A stand from held legs that are not near the sit pose (``SIT_POSE_TOLERANCE``),
+  as a power cut mid-stride leaves them, folds them into it first.
 
 ``motor_power(on)``, ``stand()`` and ``sit()`` are commands (``robot/spot_locomotion/stand`` over
 the control socket) and calls of the ``spot:<entity>`` handle (:class:`~roqsim_quadruped.handle.SpotHandle`),
@@ -119,6 +120,9 @@ REST_SPEED = 0.05
 REST_YAW_RATE = 0.1
 REST_SECONDS = 0.3
 STOP_SECONDS = 3.0
+#: How far a hip y or knee joint may be from the sit pose (rad) for a stand from held legs to start
+#: at once; legs further off, as a power cut mid-stride leaves them, fold into the sit pose first.
+SIT_POSE_TOLERANCE = 0.3
 #: The body counts as upright while its z axis points at least this far up (cosine of its tilt).
 UPRIGHT = 0.7
 #: How long the policy must have held the stance before a stand counts as done (s).
@@ -452,6 +456,9 @@ class SpotLocomotionPlugin(Plugin):
         self._stop_command()
         if self._mode == "stopping":  # a sit that has not begun to fold: keep standing
             self._mode = "walking"
+        elif self._mode == "hold" and self._far_from_sit_pose():
+            # Legs where a power cut dropped them: straight to the stance tips the robot over.
+            self._start_ramp(np.asarray(SIT_POSE, dtype=np.float64), SIT_SECONDS, then="stand")
         elif self._mode not in ("walking", "standing"):
             self._start_ramp(self._default_angles, STAND_SECONDS, then="walking")
         return self.posture()
@@ -504,6 +511,11 @@ class SpotLocomotionPlugin(Plugin):
                 "power them on first (motor_power true)"
             )
 
+    def _far_from_sit_pose(self) -> bool:
+        # Hip y and knee: the hips' x splay as limp legs settle, which a stand recovers from.
+        q = self._ctx.data.qpos[self._leg_qadr[4:]]
+        return float(np.max(np.abs(q - np.asarray(SIT_POSE[4:])))) > SIT_POSE_TOLERANCE
+
     def _stop_command(self) -> None:
         self._cmd[:] = 0.0
         self._until = None
@@ -522,7 +534,7 @@ class SpotLocomotionPlugin(Plugin):
             seconds,
             then,
         )
-        self._mode = "standing" if then == "walking" else "sitting"
+        self._mode = "standing" if then in ("walking", "stand") else "sitting"
 
     # -- command / readback -------------------------------------------------------------------
     def drive(self, vx: float, vy: float, w: float, until: float | None = None) -> None:
@@ -686,6 +698,9 @@ class SpotLocomotionPlugin(Plugin):
         d.ctrl[self._leg_aid] = prev + step
         if a >= 1.0 and np.allclose(d.ctrl[self._leg_aid], target, rtol=0.0, atol=1e-6):
             self._ramp = None
+            if then == "stand":  # folded into the sit pose: now the stance
+                self._start_ramp(self._default_angles, STAND_SECONDS, then="walking")
+                return
             self._mode = then
             if then == "walking":
                 # The policy starts afresh from the stance, as after a reset.
