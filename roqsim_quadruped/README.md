@@ -60,7 +60,7 @@ command lapse -- renames them through `spot_locomotion`'s `topics:`, `qos:`, `jo
 `motor_power(on)`, `stand()` and `sit()` are commands (`roqsim call robot/spot_locomotion/stand`)
 and calls of the `spot:<entity>` blackboard handle, and `posture` reports the motors, the leg mode
 and whether the body stands or sits, measured on the model. With the motors off the legs go limp;
-a sit ramps them into a folded pose in 1.5 s and a stand ramps them to the stance before the policy
+a sit brings a walking body to rest under the policy, then ramps the legs into a folded pose in 1.5 s and a stand ramps them to the stance before the policy
 takes over. `start: powered_off` begins every run sitting with the motors off, as a Spot boots; the
 handle's `power_off_sitting()` does the same from another plugin's reset. The handle's `drive(vx, vy, wz, until=t)` takes a velocity
 that ends at a sim time.

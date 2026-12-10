@@ -172,3 +172,63 @@ def test_the_sit_and_stand_ramps_keep_the_joint_velocity_limits():
         assert largest <= limit * engine.ctx.dt + 1e-9
     finally:
         engine.shutdown()
+
+
+#: Speeds and walking times at which folding mid-stride overturned the robot before a sit stopped it
+#: first (seed 1): it ended on its back with ``sitting`` true.
+OVERTURNED_MID_STRIDE = [(0.3, 2.5), (0.6, 1.0), (1.2, 1.73), (1.5, 1.37)]
+
+
+@needs_policy
+@pytest.mark.parametrize(("speed", "walked"), OVERTURNED_MID_STRIDE)
+def test_a_sit_while_walking_comes_to_rest_first_and_ends_upright(speed, walked):
+    engine = _engine()
+    try:
+        spot = engine.ctx.blackboard.get("spot:r")
+        _run(engine, 0.5)
+        spot.drive(speed, 0.0, 0.0)
+        _run(engine, walked)
+        assert spot.sit().mode == "stopping"
+        _run(engine, 4.0)
+        posture = spot.posture()
+        assert posture.mode == "sat" and posture.sitting and posture.height > 0, posture
+        assert engine.ctx.data.xmat[spot.base_body][8] > 0.9  # upright
+    finally:
+        engine.shutdown()
+
+
+@needs_policy
+def test_an_overturned_robot_is_neither_sitting_nor_standing():
+    import mujoco
+
+    engine = _engine(start="powered_off")
+    try:
+        spot = engine.ctx.blackboard.get("spot:r")
+        d = engine.ctx.data
+        d.qpos[spot.base_qpos + 2] += 0.4
+        d.qpos[spot.base_qpos + 3 : spot.base_qpos + 7] = [0.0, 1.0, 0.0, 0.0]  # on its back
+        mujoco.mj_forward(engine.ctx.model, d)
+        _run(engine, 2.0)
+        posture = spot.posture()
+        assert d.xmat[spot.base_body][8] < -0.5
+        assert not posture.sitting and not posture.standing, posture
+    finally:
+        engine.shutdown()
+
+
+@needs_policy
+def test_a_velocity_with_an_end_time_outlasts_the_command_watchdog():
+    engine = _engine(cmd_vel_timeout=0.125)
+    try:
+        spot = engine.ctx.blackboard.get("spot:r")
+        _run(engine, 0.5)
+        x0, y0 = spot.read_odom()[:2]
+        spot.drive(0.5, 0.0, 0.0, until=engine.ctx.sim_time + 3.0)
+        _run(engine, 4.5)
+        x, y = spot.read_odom()[:2]
+        assert math.hypot(x - x0, y - y0) == pytest.approx(1.5, rel=0.2)
+        spot.drive(0.5, 0.0, 0.0)  # without an end time the watchdog still stops it
+        _run(engine, 2.0)
+        assert math.hypot(*spot.read_odom()[3:5]) < 0.15
+    finally:
+        engine.shutdown()

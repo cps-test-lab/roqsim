@@ -53,13 +53,16 @@ plugin never asks a leg for more speed than its motor has. MuJoCo has no joint v
 joint the PD loop or a contact accelerates can still exceed it. The model's manifest sets the
 description's limits.
 
-**Motor power and posture.** The legs are driven in one of six modes, which the ``posture``
+**Motor power and posture.** The legs are driven in one of seven modes, which the ``posture``
 endpoint reports with what the model shows (:class:`roqsim_quadruped.handle.Posture`):
 
 - ``walking`` -- the policy follows the velocity command (the mode after a reset by default);
 - ``limp`` -- the motors are off: each leg's position target follows its joint, so the actuator
   exerts only its damping, and the robot folds onto the floor;
 - ``hold`` -- the motors are on and the targets stay where the joints were when they came on;
+- ``stopping`` -- a sit asked for while walking: the policy walks on a zero velocity until the body
+  is at rest (``REST_SPEED``, ``REST_YAW_RATE`` for ``REST_SECONDS``; ``STOP_SECONDS`` at most),
+  since folding the legs mid-stride overturns the robot; then the sit ramps;
 - ``sitting`` / ``standing`` -- the targets ramp, in ``SIT_SECONDS`` / ``STAND_SECONDS`` (longer
   where ``joint_velocity_limits`` hold them slower), to the sit pose (``SIT_POSE``) or to the
   policy's stance, after which a sit holds (``sat``) and a stand hands the legs to the policy
@@ -68,7 +71,10 @@ endpoint reports with what the model shows (:class:`roqsim_quadruped.handle.Post
 ``motor_power(on)``, ``stand()`` and ``sit()`` are commands (``robot/spot_locomotion/stand`` over
 the control socket) and calls of the ``spot:<entity>`` handle (:class:`~roqsim_quadruped.handle.SpotHandle`),
 which also takes a velocity that ends at a sim time (``drive(vx, vy, wz, until=t)``). A stand or a sit
-with the motors off is refused, naming why. ``start: powered_off`` puts the legs in the sit pose,
+with the motors off is refused, naming why. ``posture`` counts the body as standing or sitting only
+while it is upright (its z axis within about 45 degrees of vertical) and above its soles, so an
+overturned robot is neither. A velocity with an end time runs to that end: ``cmd_vel_timeout``
+lapses only a velocity without one. ``start: powered_off`` puts the legs in the sit pose,
 the body on the floor and the motors off at every reset -- the state a Spot boots in -- and the
 robot then needs ``motor_power(true)`` and ``stand()`` before it walks.
 
@@ -106,6 +112,15 @@ STAND_SECONDS = 1.5
 #: stands at about 0.47 to 0.55 m; the sit pose rests at about 0.12 m.
 STAND_HEIGHT = 0.35
 SIT_HEIGHT = 0.25
+#: A sit asked for while walking first brings the body to rest under the policy: below these speeds
+#: (m/s over the ground, rad/s of yaw) for ``REST_SECONDS``, or after ``STOP_SECONDS`` at the latest.
+#: Folding the legs mid-stride overturned the robot in about half of the runs at 0.3 to 1.5 m/s.
+REST_SPEED = 0.05
+REST_YAW_RATE = 0.1
+REST_SECONDS = 0.3
+STOP_SECONDS = 3.0
+#: The body counts as upright while its z axis points at least this far up (cosine of its tilt).
+UPRIGHT = 0.7
 #: How long the policy must have held the stance before a stand counts as done (s).
 STAND_SETTLE_SECONDS = 0.5
 #: What ``start:`` takes.
@@ -183,6 +198,8 @@ class SpotLocomotionPlugin(Plugin):
         self._mode = "walking"
         self._ramp = None  # (from, to, start sim time, duration, mode after)
         self._until: float | None = None  # sim time a velocity command ends
+        self._stopping_since = 0.0  # sim time a sit asked the walking robot to stop
+        self._rest_since: float | None = None  # sim time the stopping body came to rest
         self._walking_since = 0.0  # sim time the policy took the legs
         self._foot_gids = None
 
@@ -433,16 +450,26 @@ class SpotLocomotionPlugin(Plugin):
         """
         self._require_motors("stand")
         self._stop_command()
-        if self._mode not in ("walking", "standing"):
+        if self._mode == "stopping":  # a sit that has not begun to fold: keep standing
+            self._mode = "walking"
+        elif self._mode not in ("walking", "standing"):
             self._start_ramp(self._default_angles, STAND_SECONDS, then="walking")
         return self.posture()
 
     @endpoint.command(ros2=None)
     def sit(self) -> Posture:
-        """Stop and fold the legs into the sit pose; refused with the motors off."""
+        """Stop, come to rest, and fold the legs into the sit pose; refused with the motors off.
+
+        A walking robot keeps walking on a zero velocity until its body is at rest (mode
+        ``stopping``), then folds; a robot that is not walking folds at once.
+        """
         self._require_motors("sit")
         self._stop_command()
-        if self._mode not in ("sitting", "sat"):
+        if self._mode == "walking":
+            self._mode = "stopping"
+            self._stopping_since = self._ctx.sim_time
+            self._rest_since = None
+        elif self._mode not in ("sitting", "sat", "stopping"):
             self._start_ramp(np.asarray(SIT_POSE, dtype=np.float32), SIT_SECONDS, then="sat")
         return self.posture()
 
@@ -453,8 +480,18 @@ class SpotLocomotionPlugin(Plugin):
         feet = d.geom_xpos[self._foot_gids, 2] - self.model_foot_radius
         height = float(d.xpos[self._base_bid][2] - feet.min())
         settled = self._ctx.sim_time - self._walking_since >= STAND_SETTLE_SECONDS - 1e-9
-        standing = self._motors and self._mode == "walking" and settled and height >= STAND_HEIGHT
-        sitting = (self._mode == "sat" or not self._motors) and height <= SIT_HEIGHT
+        upright = float(d.xmat[self._base_bid][8]) >= UPRIGHT  # the body's z axis, world z
+        standing = (
+            self._motors
+            and self._mode == "walking"
+            and settled
+            and upright
+            and height >= STAND_HEIGHT
+        )
+        # On its belly, not on its back: an overturned body is lower than its soles.
+        sitting = (
+            (self._mode == "sat" or not self._motors) and upright and 0.0 < height <= SIT_HEIGHT
+        )
         return Posture(self._motors, self._mode, bool(standing), bool(sitting), height)
 
     #: The foot spheres' radius (spot.xml's foot class), so a height is measured from the soles.
@@ -491,8 +528,9 @@ class SpotLocomotionPlugin(Plugin):
     def drive(self, vx: float, vy: float, w: float, until: float | None = None) -> None:
         """Body-frame twist target (vx forward, vy left, w yaw-rate), clamped to the trained range.
 
-        ``until`` is the sim time the command ends at, after which it is zero; ``None`` keeps it
-        until the next one (or the ``cmd_vel_timeout``).
+        ``until`` is the sim time the command ends at, after which it is zero, and it holds until
+        then whatever ``cmd_vel_timeout`` says; ``None`` keeps it until the next one or until
+        ``cmd_vel_timeout`` lapses.
         """
         self._cmd[0] = float(np.clip(vx, -self.max_v, self.max_v))
         self._cmd[1] = float(np.clip(vy, -self.max_vy, self.max_vy))
@@ -571,13 +609,18 @@ class SpotLocomotionPlugin(Plugin):
         if "test_cmd" in self.config:
             vx, vy, w = self.config["test_cmd"]
             self.drive(float(vx), float(vy), float(w))
-        if self.watchdog.expired(ctx):
+        if self._until is None and self.watchdog.expired(ctx):
+            # A command with an end time states its own lapse; the watchdog is for a stream.
             self._cmd[:] = 0.0
         if self._until is not None and ctx.sim_time >= self._until - 1e-9:
             self._stop_command()
 
         d = ctx.data
-        if self._mode != "walking":
+        if self._mode == "stopping":
+            self._cmd[:] = 0.0
+            if self._at_rest(ctx):
+                self._start_ramp(np.asarray(SIT_POSE, dtype=np.float32), SIT_SECONDS, then="sat")
+        if self._mode not in ("walking", "stopping"):
             self._drive_posture(ctx)
             return
         qj = d.qpos[self._leg_qadr]
@@ -612,6 +655,19 @@ class SpotLocomotionPlugin(Plugin):
         else:
             d.ctrl[self._leg_aid] = self._target_q
         self._counter += 1
+
+    def _at_rest(self, ctx: SimContext) -> bool:
+        """Whether a stopping body has rested long enough, or stopped trying, to fold its legs."""
+        d = ctx.data
+        speed = float(np.hypot(*d.qvel[self._base_dadr : self._base_dadr + 2]))
+        yaw_rate = abs(float(d.qvel[self._base_dadr + 5]))
+        if speed < REST_SPEED and yaw_rate < REST_YAW_RATE:
+            if self._rest_since is None:
+                self._rest_since = ctx.sim_time
+        else:
+            self._rest_since = None
+        rested = self._rest_since is not None and ctx.sim_time - self._rest_since >= REST_SECONDS
+        return rested or ctx.sim_time - self._stopping_since >= STOP_SECONDS
 
     def _drive_posture(self, ctx: SimContext) -> None:
         """The legs outside the policy: limp, held, or ramping to a pose."""
