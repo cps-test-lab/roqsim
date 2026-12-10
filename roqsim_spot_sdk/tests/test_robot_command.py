@@ -224,6 +224,34 @@ def test_a_command_during_a_safe_power_off_is_refused_and_a_power_on_ends_it():
         running.close()
 
 
+def test_a_velocity_in_odom_ends_with_a_power_cut():
+    from bosdyn.api.basic_command_pb2 import RobotCommandFeedbackStatus
+    from bosdyn.client.robot_command import RobotCommandBuilder
+
+    running = RunningWorld(world())
+    s = Session(running)
+    try:
+        s.stand()
+        cid = s.command.robot_command(
+            RobotCommandBuilder.synchro_velocity_command(0.5, 0.0, 0.0, frame_name="odom"),
+            end_time_secs=_end_in(s, 10.0),
+        )
+        _wait_sim(s, 1.0)
+        s.robot.power_off(cut_immediately=True, timeout_sec=10)
+        s.robot.power_on(timeout_sec=10)
+        running.on_physics(lambda _c: running.spot.stand())  # through another interface
+        _wait_sim(s, 2.5)
+        x0 = _odom(s).x
+        _wait_sim(s, 1.5)
+        assert abs(_odom(s).x - x0) < 0.1  # the overridden velocity is not steered again
+        feedback = s.command.robot_command_feedback(cid).feedback
+        mobility = feedback.synchronized_feedback.mobility_command_feedback
+        assert mobility.status == RobotCommandFeedbackStatus.STATUS_COMMAND_OVERRIDDEN
+    finally:
+        s.close()
+        running.close()
+
+
 def test_a_settle_then_cut_refuses_commands_and_sits_before_the_cut():
     from bosdyn.client.robot_command import NotPoweredOnError, RobotCommandBuilder
 

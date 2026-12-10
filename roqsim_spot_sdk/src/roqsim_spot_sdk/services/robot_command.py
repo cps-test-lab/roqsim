@@ -180,9 +180,17 @@ class Commands:
         if active is None:
             return
         record = self.records[active]
-        if record.kind == "velocity" and record.frame in ("odom", "vision"):
-            if record.until is not None and ctx.sim_time < record.until:
-                self._drive(record)
+        if record.kind != "velocity" or record.frame not in ("odom", "vision"):
+            return
+        if not self.robot.spot.posture().motors:
+            # A power cut overrides the velocity: it is not steered again once the motors are back.
+            with self._lock:
+                record.overridden = True
+                if self.active == active:
+                    self.active = None
+            return
+        if record.until is not None and ctx.sim_time < record.until:
+            self._drive(record)
 
     def _reset(self, ctx) -> None:
         with self._lock:
