@@ -188,3 +188,32 @@ def test_a_power_on_the_simulation_never_ran_in_time_is_not_carried_out_later(ru
             running.thaw()
         time.sleep(3.0)  # long enough to have stood up, had the stand run late
         assert running.on_physics(lambda _c: running.spot.posture().mode) == "hold"
+
+
+def test_a_power_command_the_simulation_never_ran_in_time_is_dropped(running):
+    from bosdyn.api import power_pb2
+    from bosdyn.client.estop import EstopEndpoint, EstopKeepAlive
+    from bosdyn.client.lease import LeaseKeepAlive
+    from bosdyn.client.power import PowerClient
+
+    robot = sdk_robot(running)
+    lease_client, estop_client, _ = _clients(robot)
+    power = robot.ensure_client(PowerClient.default_service_name)
+    endpoint = EstopEndpoint(estop_client, "roqsim-test", estop_timeout=30.0)
+    endpoint.force_simple_setup()
+    with EstopKeepAlive(endpoint), LeaseKeepAlive(lease_client, must_acquire=True):
+        assert _wait(lambda: not robot.is_estopped())
+        if _motors(running):
+            robot.power_off(cut_immediately=True, timeout_sec=10)
+        running.freeze()  # the simulator stalls: nothing steps, nothing drains
+        try:
+            request = power_pb2.PowerCommandRequest.REQUEST_ON_MOTORS
+            command_id = power.power_command(request).power_command_id
+            time.sleep(6.0)  # past the server's 5 s, as a client's power_on gives up
+        finally:
+            running.thaw()
+        in_progress = power_pb2.STATUS_IN_PROGRESS
+        assert _wait(lambda: power.power_command_feedback(command_id) != in_progress)
+        assert power.power_command_feedback(command_id) == power_pb2.STATUS_INTERNAL_ERROR
+        time.sleep(0.5)
+        assert not _motors(running)

@@ -24,7 +24,7 @@ import threading
 from bosdyn.api import power_pb2, power_service_pb2, power_service_pb2_grpc, robot_state_pb2
 
 from .. import state
-from ..server import Refused, Robot, Service, monotonic, rpc
+from ..server import PHYSICS_TIMEOUT, Cancelled, Refused, Robot, Service, monotonic, rpc
 from . import lease
 
 Request = power_pb2.PowerCommandRequest
@@ -73,7 +73,8 @@ class PowerControl:
 
     def command(self, on: bool) -> int:
         asked = self.robot.estop.stops(monotonic())  # a stop after this refuses the power-on
-        future = self.robot.ctx.submit(lambda _ctx: self._power(on, asked))
+        sent = monotonic()
+        future = self.robot.ctx.submit(lambda _ctx: self._power(on, asked, sent))
         command_id = next(self._ids)
         with self._lock:
             self._commands[command_id] = ("on" if on else "off", future, monotonic())
@@ -99,7 +100,11 @@ class PowerControl:
         return power_pb2.STATUS_SUCCESS
 
     # -- physics thread -------------------------------------------------------------------------
-    def _power(self, on: bool, asked: state.Stops):
+    def _power(self, on: bool, asked: state.Stops, sent: float):
+        # A command the physics thread reaches only after PHYSICS_TIMEOUT is dropped, as every
+        # other request is (server.Robot.on_physics): a client has given up on it by then.
+        if monotonic() - sent > PHYSICS_TIMEOUT:
+            raise Cancelled("the simulation did not run the power command in time")
         # The worker thread checked the e-stop when it took the request; it may have stopped since,
         # and been released again.
         self.enforce()
