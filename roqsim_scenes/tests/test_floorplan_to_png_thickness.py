@@ -154,3 +154,18 @@ def test_an_underlay_shows_where_the_plan_lies_right_over_it(tmp_path):
     assert bare.shape == over.shape
     # the section's outline shows through the wall it lies under, along the wall's length
     assert int((np.abs(bare - over).sum(axis=2) > 30).sum()) > 400
+
+
+def test_a_double_door_is_drawn_as_two_leaves_opening_to_one_side():
+    from roqsim_scenes.floorplan_geometry import plan_walls
+
+    lines = [_line(1, (0, 0), (6, 0))]
+    doors = [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 1.8}]
+    (wall,) = plan_walls(lines, doors, thickness=0.1)
+    (op,) = wall.openings
+    leaves = f2p.leaf_geometries(wall, op, {"leaves": 2}, 90.0)
+    assert len(leaves) == 2
+    hinges = sorted(h[0] for h, _, _ in leaves)
+    assert hinges == [pytest.approx(2.1), pytest.approx(3.9)]  # one on each jamb
+    assert all(tip[1] == pytest.approx(0.9) for _, tip, _ in leaves)  # both to +y, half as wide
+    assert len(f2p.leaf_geometries(wall, op, {}, 90.0)) == 1

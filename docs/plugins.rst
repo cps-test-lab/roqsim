@@ -39,7 +39,8 @@ cut the same openings, and walls meet as the baker joins them: where walls meet 
 crossing or a lintel, no two boxes show a face in one place (``roqsim.floorplan_geometry.wall_pieces``);
 two lines drawn over each other along their length still do. Each wall is as thick as its line's
 ``thickness_m`` (``thickness`` for a line without one), and a sketch's ``columns`` stand as boxes,
-or cylinders where round, from the floor to ``height``.
+or cylinders where round, from the floor to ``height``. A sketch whose ``floor`` is ``outline``
+is refused by name: this plugin lays its ground plane under the whole layout, and an outline floor is baked by ``roqsim scenes floorplan-to-world``.
 
 Any endpoint-producing plugin below accepts an optional ``topics:`` map to set an endpoint's ROS
 topic. An absolute name **hardwires** it, overriding the namespace+default — e.g. ``topics: {image:
@@ -2373,7 +2374,8 @@ exists for the consumer that needs a passive joint -- a suspension travel, a cas
 the **same** message as the wheels: the core ``joint_state_publisher`` publishes every hinge and
 slide joint of the entity in one message, the way ``ros2_control``'s ``joint_state_broadcaster``
 does, and the base's own two-joint message is then switched off rather than left to interleave
-with it::
+with it. Either message carries the joints as the step started (``ctx.step_start``), the instant
+of the step's odometry, poses and scan::
 
    - spawn_robot: {model: turtlebot4}
      name: robot
@@ -2551,9 +2553,23 @@ first ``odom`` message reads ``(0, 0, 0)`` whatever the world's ``pose:``, and d
 as ``+x`` whatever the spawn heading. A wheeled base integrates its wheels from zero, so its
 odometry drifts as wheel odometry does. A legged controller reads its base pose from the simulator
 and states it relative to the spawn pose, so its odometry is exact, and its ``z`` stays the base
-height, so ``base_link`` stands where the robot does. The true pose is not in ``odom``: it is the
+height, so ``base_link`` stands where the robot does. Its ``odom`` is level by default, heading only,
+as a 2D stack expects; ``odom_orientation: full`` on a legged controller (``spot_locomotion``,
+``g1_locomotion``, ``oli_locomotion``) states the body's roll and pitch as well, and the twist in
+the body frame, for a 3D mapping stack whose sensors see the body tilt
+(:class:`roqsim.odometry.OdomOrientation`). The true pose is not in ``odom``: it is the
 core pose endpoint ``sim/entities/<name>/pose`` and the run's recording (:doc:`ground_truth`). A ``map -> odom`` identity is therefore right
 only for a robot spawned at the map origin facing ``+x``.
+
+**Odometry describes the instant of its stamp's other outputs** (architecture §2, "One instant per
+step"): the step's start, or its end under ``rk4``. A wheeled base reads its wheels and steering at
+that instant (``ctx.step_start``) and adds each step's velocity of it times ``dt``. Every
+integrator but ``rk4`` updates positions semi-implicitly, reaching the start pose the same way, so
+``odom``, ``joint_states``, the scan and the ground truth of one stamp describe one instant, one
+physics step before the stamp; under ``rk4`` the sum reaches the poses' instant to first order in
+``dt``. A legged base's pose is the body pose ``mj_step`` left and its twist that instant's
+(:func:`roqsim.odometry.planar_odom` takes both), and the quadrotor senses its ``odom`` after the
+step for the same reason.
 
 **A command expires.** ``cmd_vel_timeout`` (seconds of sim time) is how long a command holds; once
 the last one is older, the robot stops, through the same limits as any command to zero; a
@@ -3240,7 +3256,10 @@ What a program has:
   each actuator is held where its joint stands (its servo's standing offset under load kept), and
   each setpoint keeps its value;
 - ``self.value(name)``, ``self.goal(name)``, ``self.position(name)``, ``self.reached(name)``,
-  ``self.at_home(*names)``.
+  ``self.at_home(*names)``. A program runs in ``post_step``, so ``position``, ``reached`` and
+  ``at_home`` -- and every wait built on them -- judge the instant that step's outputs describe
+  (``ctx.step_start``: its start, its end under rk4); a program reading a joint itself
+  reads ``ctx.step_start.qpos``/``qvel`` too (architecture §2, "One instant per step").
 
 ``SETPOINTS = {"speed": "m/s"}`` declares a quantity the plugin applies itself -- read
 ``self.value("speed")`` in its ``pre_step`` after ``super().pre_step(ctx)`` -- that ramps, homes and

@@ -35,10 +35,15 @@ sits rather than a config key::
       max_lateral_vel: 0.8         # |vy| clamp (m/s)
       max_angular_vel: 1.5         # |yaw_rate| clamp (rad/s)
       cmd_vel_timeout: 0.0         # s; > 0 stops the robot when no command arrives for this long
+      odom_orientation: planar     # planar: odom states heading only; full: roll and pitch too
       test_cmd: [0.5, 0.0, 0.0]    # optional [vx, vy, w] applied every tick (standalone demo)
       joint_velocity_limits: {}    # rad/s by MJCF joint name: no position target moves faster
       joint_names: {}              # the name joint_states publishes each joint under, by MJCF name
                                    #   ({fl_hx: front_left_hip_x, ...}); unlisted joints keep theirs
+
+``odom_orientation: full`` publishes the body's tilt in ``odom`` and in its TF, and the twist in
+the body frame, all three axes: the cameras and lidars on a walking Spot see the body pitch and
+roll, and a 3D mapping stack must be told. ``planar`` keeps the base level, as nav2 expects.
 
 ``joint_velocity_limits`` bounds the command, not the joint: each physics step the position target
 written to a joint's actuator moves towards the policy's by at most ``limit * timestep``, so the
@@ -62,7 +67,7 @@ import yaml
 
 from roqsim import endpoint
 from roqsim.context import RobotHandle, SimContext
-from roqsim.odometry import CommandWatchdog, SpawnFrame, planar_odom
+from roqsim.odometry import CommandWatchdog, OdomOrientation, SpawnFrame, planar_odom
 from roqsim.plugin import Plugin
 from roqsim.types import AngularSpeed, JointState, Odometry, Speed, Twist
 
@@ -133,6 +138,7 @@ class SpotLocomotionPlugin(Plugin):
         self._cmd = np.zeros(3, dtype=np.float32)
         self.watchdog = CommandWatchdog.from_config(self.config)
         self._odom_frame = SpawnFrame()
+        self._odom_orientation = OdomOrientation.from_config(self.config)
 
         # Loaded/resolved in configure().
         self._policy = None
@@ -187,6 +193,7 @@ class SpotLocomotionPlugin(Plugin):
         elif names and len(set(names.values())) != len(names):
             errors.append("'joint_names' publishes two joints under one name")
         errors += CommandWatchdog.validate(config)
+        errors += OdomOrientation.validate(config)
         return errors
 
     def configure(self, ctx: SimContext) -> None:
@@ -300,9 +307,12 @@ class SpotLocomotionPlugin(Plugin):
 
     @endpoint.out(rate=50.0, ros2={"emit_tf": True})
     def odom(self) -> Odometry:
-        """The base's pose and twist from the spawn pose; z is its height, about 0.5 m."""
-        x, y, yaw, vx, vy, w, z = self.read_odom()
-        return Odometry.planar(x, y, yaw, vx, vy, w, z=z)
+        """The base's pose and twist from the spawn pose; z is its height, about 0.5 m. Level unless
+        ``odom_orientation`` is ``full``."""
+        ctx = self._ctx
+        return self._odom_orientation.odometry(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     @endpoint.out(rate=50.0)
     def joint_states(self) -> JointState:
@@ -319,14 +329,19 @@ class SpotLocomotionPlugin(Plugin):
         self.watchdog.stamp(self._ctx)
 
     def read_odom(self):
-        # Computed on demand at the endpoint rate, from the post-mj_step data. Returns
-        # (x, y, yaw, vx, vy, w, z); z is the base height (Spot stands ~0.5 m up), nav2 stays 2D.
-        return planar_odom(self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr)
+        # Computed on demand at the endpoint rate, at the instant of the step's poses (planar_odom).
+        # Returns (x, y, yaw, vx, vy, w, z); z is the base height (Spot stands ~0.5 m up), nav2
+        # stays 2D.
+        ctx = self._ctx
+        return planar_odom(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     def read_joint_states(self):
-        # Computed on demand (see read_odom). Fancy-indexing qpos/qvel returns fresh arrays.
-        d = self._ctx.data
-        return (list(self._published_names), d.qpos[self._leg_qadr], d.qvel[self._leg_dadr])
+        # Computed on demand (see read_odom), at the outputs' instant (ctx.step_start).
+        # Fancy-indexing qpos/qvel returns fresh arrays.
+        s = self._ctx.step_start
+        return (list(self._published_names), s.qpos[self._leg_qadr], s.qvel[self._leg_dadr])
 
     def on_reset(self, ctx: SimContext) -> None:
         # spawn_robot.on_reset (runs first) placed the base; put the legs in the default standing

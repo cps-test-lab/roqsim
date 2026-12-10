@@ -444,6 +444,14 @@ class FloorplanPlugin(Plugin):
                 )
             doc = json.loads(path.read_text(encoding="utf-8"))
             check_sketch(doc, f"floorplan[{self.label}]: {path}")
+            if doc.get("floor", "rect") != "rect":
+                # this plugin lays a ground plane under the whole layout; a sketch asking for its
+                # floor to follow the outline is built by `roqsim scenes floorplan-to-world`
+                raise RuntimeError(
+                    f"floorplan[{self.label}]: {path} says 'floor': {doc['floor']!r}; this plugin "
+                    f"builds a ground plane under the whole layout, not an outline floor. Bake it "
+                    f"with `roqsim scenes floorplan-to-world`, or say 'floor': 'rect'"
+                )
             lines, doors = list(doc.get("lines") or []), list(doc.get("doors") or [])
             columns = list(doc.get("columns") or [])
         else:
