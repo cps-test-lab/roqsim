@@ -94,7 +94,8 @@ What each service answers
 ``auth`` gives a token for any login (or the configured one) and refuses a wrong one
 (``InvalidLoginError``); every call without a valid token, but the robot id's, is
 ``UNAUTHENTICATED``. A token is valid for 12 hours; the SDK fetches a fresh one every hour.
-``directory`` lists what the server answers, each under ``<name>.spot.robot``; every other service is
+``directory`` lists what the server answers, each under its authority (``auth.spot.robot``,
+``command.spot.robot``, ...); every other service is
 absent, so ``ensure_client`` raises ``UnregisteredServiceNameError``. ``robot-id`` says the robot is a
 simulation: species ``spot``, serial ``roqsim-<entity>``, release ``roqsim simulation``.
 
@@ -124,8 +125,8 @@ a client releases it.
 power-on through another interface such as ``spot_locomotion``'s ``motor_power`` -- the motors are
 cut, or the robot sits and then they are, at the next step or the next drain of a paused run.
 
-**A stop latches.** Every check-in at ``CUT`` or ``SETTLE_THEN_CUT``, and every endpoint that misses
-its timeout, is a stop, and the server acts on it at the next step, or at the next drain of a paused
+**A stop latches.** Every check-in at ``CUT`` or ``SETTLE_THEN_CUT``, every endpoint that misses
+its timeout, and every endpoint registered or deregistered and configuration replaced, is a stop, and the server acts on it at the next step, or at the next drain of a paused
 run, whatever the level is by then: ``CUT`` cuts the motors -- the legs go limp and the robot folds
 onto the floor -- and ``SETTLE_THEN_CUT`` sits it first. A stop released before the robot moved, or a
 lapse followed by a valid check-in, still stops it, and the motors stay off until a new power-on; a
@@ -240,7 +241,8 @@ These were chosen with no robot to compare against:
 * the image formats a robot chooses by default, the pixel formats each source offers, and the source
   list of a given robot;
 * which frames a robot's snapshots carry, and which one is their root (``body`` here);
-* the sign convention of a joint's ``load`` (the actuator's force here);
+* the sign convention of a joint's ``load`` (the actuator's force here), and the order of the
+  joints (hip x of every leg, then hip y, then knee, the policy's order, here);
 * the velocity limits (the policy's trained range, not the robot's), the sit pose and the height
   the robot stands at;
 * the robot-id's serial, version and release fields, which say it is a simulation.

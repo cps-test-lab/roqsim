@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 
 #: How long a token is valid (wall seconds). The SDK's token manager fetches a fresh one every hour.
 TOKEN_SECONDS = 12 * 3600.0
+#: Tokens kept at most; a login beyond it invalidates the oldest (its client logs in again).
+TOKENS_KEPT = 1024
 
 
 def _same(given: str, pinned) -> bool:
@@ -80,6 +82,8 @@ class Auth:
             for old in [t for t, (_, expiry) in self._tokens.items() if expiry <= now]:
                 del self._tokens[old]
             self._tokens[token] = (user, now + TOKEN_SECONDS)
+            while len(self._tokens) > TOKENS_KEPT:  # the oldest first: dicts keep insertion order
+                del self._tokens[next(iter(self._tokens))]
         return token
 
 
@@ -302,6 +306,11 @@ class Estop:
             e.lapsed = True
             self._stops = Stops(self._stops.cuts + 1, self._stops.settles)
 
+    def _count_cut(self) -> None:
+        # Every way to CUT is a stop, latched like a check-in at CUT: a check-in at NONE right
+        # after a registration must not release motors nothing has cut yet. Under the lock.
+        self._stops = Stops(self._stops.cuts + 1, self._stops.settles)
+
     def config(self) -> tuple[str, list[EstopEndpointState]]:
         with self._lock:
             return self.config_id, [EstopEndpointState(**vars(e)) for e in self._endpoints]
@@ -324,6 +333,7 @@ class Estop:
                 )
                 for e in endpoints
             ]
+            self._count_cut()
             return SUCCESS
 
     def register(self, target_config_id: str, role: str, unique_id: str, new: dict):
@@ -350,6 +360,7 @@ class Estop:
             slot.registered = True
             slot.level, slot.last_valid = CUT, None
             slot.challenge = secrets.randbits(64)
+            self._count_cut()
             return SUCCESS, EstopEndpointState(**vars(slot))
 
     def deregister(self, target_config_id: str, unique_id: str, motors_on: bool) -> str:
@@ -363,6 +374,7 @@ class Estop:
                 return MOTORS_ON
             slot.registered = False
             slot.level, slot.last_valid = CUT, None
+            self._count_cut()
             return SUCCESS
 
     def check_in(self, unique_id: str, challenge: int, response: int, level: str, now: float):

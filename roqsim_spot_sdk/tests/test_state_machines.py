@@ -215,31 +215,52 @@ def test_tokens_expire_and_are_forgotten():
     assert auth.valid(fresh) and old not in auth._tokens
 
 
+def test_tokens_kept_are_bounded():
+    auth = Auth(clock=lambda: 0.0)
+    first = auth.login("a", "b")
+    for _ in range(state.TOKENS_KEPT):
+        auth.login("a", "b")
+    assert len(auth._tokens) == state.TOKENS_KEPT and not auth.valid(first)
+
+
 def test_every_stop_is_counted_even_one_released_at_once():
     estop, endpoint = _registered(timeout=2.0)
     _, challenge = estop.check_in(endpoint.unique_id, 0, 0, state.NONE, 0.0)
     _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 0.0)
-    assert estop.stops(0.0) == state.Stops()
+    assert estop.stops(0.0) == state.Stops(cuts=2)  # the configuration and the registration
     _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.CUT, 0.1)
     _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 0.2)
-    assert estop.level(0.2) == state.NONE and estop.stops(0.2) == state.Stops(cuts=1)
+    assert estop.level(0.2) == state.NONE and estop.stops(0.2) == state.Stops(cuts=3)
     _, challenge = estop.check_in(
         endpoint.unique_id, challenge, response_for(challenge), state.SETTLE_THEN_CUT, 0.3
     )
-    assert estop.stops(0.3) == state.Stops(cuts=1, settles=1)
+    assert estop.stops(0.3) == state.Stops(cuts=3, settles=1)
+
+
+def test_registering_deregistering_and_configuring_are_stops():
+    estop, endpoint = _registered(timeout=2.0)
+    before = estop.stops(0.0).cuts
+    config_id, _ = estop.config()
+    estop.register(config_id, endpoint.role, endpoint.unique_id, {"name": "again", "timeout": 2.0})
+    assert estop.stops(0.0).cuts == before + 1
+    assert estop.deregister(config_id, endpoint.unique_id, motors_on=False) == state.SUCCESS
+    assert estop.stops(0.0).cuts == before + 2
+    assert estop.set_config(config_id, [], motors_on=False) == state.SUCCESS
+    assert estop.stops(0.0).cuts == before + 3
 
 
 def test_a_lapse_counts_once_whether_read_or_followed_by_a_check_in():
     estop, endpoint = _registered(timeout=1.0)
     _, challenge = estop.check_in(endpoint.unique_id, 0, 0, state.NONE, 0.0)
     _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 0.0)
+    base = estop.stops(0.0).cuts  # the configuration and the registration
     assert estop.level(2.0) == state.CUT  # read: the lapse is counted
-    assert estop.stops(3.0) == state.Stops(cuts=1)  # and only once
+    assert estop.stops(3.0) == state.Stops(cuts=base + 1)  # and only once
     _, challenge = estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 3.0)
-    assert estop.stops(3.0) == state.Stops(cuts=1)
+    assert estop.stops(3.0) == state.Stops(cuts=base + 1)
     # timed out and checked in again before anything read the level: still a stop
     estop.check_in(endpoint.unique_id, challenge, response_for(challenge), state.NONE, 5.0)
-    assert estop.level(5.0) == state.NONE and estop.stops(5.0) == state.Stops(cuts=2)
+    assert estop.level(5.0) == state.NONE and estop.stops(5.0) == state.Stops(cuts=base + 2)
 
 
 def test_a_request_the_simulation_never_ran_in_time_never_runs():

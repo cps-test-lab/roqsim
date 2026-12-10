@@ -224,9 +224,32 @@ def test_an_endpoint_registered_anew_at_cut_cuts_the_motors(running):
     robot, endpoint, lease = _powered(running)
     try:
         _, estop_client, _ = _clients(robot)
-        estop_client.register(endpoint._config_id, endpoint)  # no check-in: no stop is counted
+        estop_client.register(endpoint._config_id, endpoint)  # no check-in
         assert robot.is_estopped()
         assert _wait(lambda: not _motors(running), seconds=3.0)
+    finally:
+        lease.shutdown()
+
+
+def test_an_endpoint_registered_anew_and_released_at_once_still_cuts_the_motors(running):
+    """Registering is a stop: a check-in at NONE right after it, before any step, releases the
+    e-stop but not the motors."""
+    from roqsim_spot_sdk.state import response_for
+
+    robot, endpoint, lease = _powered(running)
+    try:
+        running.pause()
+        estop = running.server.robot.estop
+        config_id, slots = estop.config()
+        _, slot = estop.register(config_id, slots[0].role, slots[0].unique_id, {"timeout": 9.0})
+        estop.check_in(
+            slot.unique_id, slot.challenge, response_for(slot.challenge), "ESTOP_LEVEL_NONE", time.monotonic()
+        )
+        assert not robot.is_estopped()
+        assert _wait(lambda: not _motors(running), seconds=3.0)
+        running.resume()
+        time.sleep(0.3)
+        assert not _motors(running)  # off until a new power-on
     finally:
         lease.shutdown()
 
