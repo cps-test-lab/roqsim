@@ -102,7 +102,7 @@ SIT_POSE = (0.1, -0.1, 0.1, -0.1, 1.6, 1.6, 1.6, 1.6, -2.7, -2.7, -2.7, -2.7)
 SIT_SECONDS = 1.5
 STAND_SECONDS = 1.5
 #: Heights of the base above its lowest foot (m) that count as standing and as sitting. The policy
-#: stands at 0.40 to 0.50 m; the sit pose rests at about 0.12 m.
+#: stands at about 0.47 to 0.55 m; the sit pose rests at about 0.12 m.
 STAND_HEIGHT = 0.35
 SIT_HEIGHT = 0.25
 #: How long the policy must have held the stance before a stand counts as done (s).
@@ -426,8 +426,10 @@ class SpotLocomotionPlugin(Plugin):
 
     @endpoint.command(ros2=None)
     def stand(self) -> Posture:
-        """Stand up from wherever the legs are, then walk on the velocity command; refused with the
-        motors off. A walking robot stops."""
+        """Stand up from wherever the legs are, then walk on the velocity command.
+
+        Refused with the motors off. A walking robot stops.
+        """
         self._require_motors("stand")
         self._stop_command()
         if self._mode not in ("walking", "standing"):
