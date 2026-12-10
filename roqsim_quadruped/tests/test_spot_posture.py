@@ -148,3 +148,27 @@ def test_power_off_sitting_from_the_handle_is_the_powered_off_start():
         assert (posture.motors, posture.mode, posture.sitting) == (False, "limp", True)
     finally:
         engine.shutdown()
+
+
+@needs_policy
+def test_the_sit_and_stand_ramps_keep_the_joint_velocity_limits():
+    limit = 0.5  # rad/s, well below what an unlimited 1.5 s ramp asks of a joint
+    names = ("fl_hx", "fl_hy", "fl_kn", "fr_hx", "fr_hy", "fr_kn")
+    names += ("hl_hx", "hl_hy", "hl_kn", "hr_hx", "hr_hy", "hr_kn")
+    engine = _engine(joint_velocity_limits=dict.fromkeys(names, limit))
+    try:
+        spot = engine.ctx.blackboard.get("spot:r")
+        actuators = [j.actuator for j in spot.joints]
+        largest = 0.0
+        for command, done in ((spot.sit, "sat"), (spot.stand, "walking")):
+            command()
+            for _ in range(round(15.0 / engine.ctx.dt)):
+                before = engine.ctx.data.ctrl[actuators].copy()
+                engine.step()
+                largest = max(largest, float(abs(engine.ctx.data.ctrl[actuators] - before).max()))
+                if spot.posture().mode == done:
+                    break
+            assert spot.posture().mode == done
+        assert largest <= limit * engine.ctx.dt + 1e-9
+    finally:
+        engine.shutdown()
