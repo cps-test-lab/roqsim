@@ -61,6 +61,8 @@ class RobotClock:
 SAMPLES_FOR_ESTIMATE = 3
 #: Round trips kept per clock identifier; the estimate is the lowest-latency one among them.
 SAMPLES_KEPT = 10
+#: Clock identifiers kept; a new one beyond it forgets the one least recently used.
+IDENTIFIERS_KEPT = 256
 
 
 @dataclass
@@ -85,9 +87,12 @@ class TimeSync:
         """The identifier to answer with: the client's when known, else a new one."""
         with self._lock:
             if requested and requested in self._syncs:
+                self._syncs[requested] = self._syncs.pop(requested)  # most recently used last
                 return requested
             new = f"roqsim-{uuid.uuid4().hex[:12]}"
             self._syncs[new] = _Sync()
+            while len(self._syncs) > IDENTIFIERS_KEPT:
+                del self._syncs[next(iter(self._syncs))]
             return new
 
     def known(self, identifier: str) -> bool:

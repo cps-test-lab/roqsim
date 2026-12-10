@@ -10,6 +10,7 @@ clock matter whatever the simulation's pacing.
 from __future__ import annotations
 
 import ctypes
+import hmac
 import secrets
 import threading
 import time
@@ -21,6 +22,11 @@ from dataclasses import dataclass, field
 
 #: How long a token is valid (wall seconds). The SDK's token manager fetches a fresh one every hour.
 TOKEN_SECONDS = 12 * 3600.0
+
+
+def _same(given: str, pinned) -> bool:
+    """Whether a login field matches the pinned one, in a time that does not tell how much does."""
+    return hmac.compare_digest(str(given).encode(), str(pinned).encode())
 
 
 class Auth:
@@ -41,8 +47,8 @@ class Auth:
     def login(self, username: str, password: str) -> str | None:
         """A new token, or ``None`` for a login this server refuses."""
         if self.credentials is not None and (
-            username != self.credentials.get("username")
-            or password != self.credentials.get("password")
+            not _same(username, self.credentials.get("username"))
+            or not _same(password, self.credentials.get("password"))
         ):
             return None
         if self.credentials is None and not username:
