@@ -25,8 +25,10 @@ Config::
       certificate: null      # {cert, key, ca}: PEM files to serve and to trust (relative to the
                              #   world); null makes a CA and a *.spot.robot certificate once per user
                              #   under $XDG_DATA_HOME/roqsim/spot_sdk and reuses them
-      start: powered_off     # powered_off: every run starts sitting, motors off, as a Spot boots;
-                             #   standing: as spot_locomotion starts it (walking, motors on)
+
+Every run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released. The
+motors are never on while the e-stop is not released (``docs/spot_sdk.rst``), so a robot served here
+has no standing start; a world that wants Spot walking from the reset leaves the server out.
 
 The server starts in ``configure`` and stops in ``shutdown``: it lives exactly as long as the
 simulation, and a port already in use fails the world's start naming it. It is ``transport_only``,
@@ -52,8 +54,12 @@ log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 50443
 DEFAULT_BIND = "127.0.0.1"
-STARTS = ("powered_off", "standing")
-_KEYS = ("port", "bind", "credentials", "certificate", "start")
+_KEYS = ("port", "bind", "credentials", "certificate")
+#: Keys an earlier version took, with what replaced them.
+_GONE = {
+    "start": "'start' is not a key: a robot the Spot SDK serves boots sitting with its motors off and "
+    "its e-stop not released, as a Spot does; leave the server out for a standing start",
+}
 
 
 @dataclass
@@ -79,7 +85,6 @@ class SpotSdkServerPlugin(Plugin):
         super().__init__(config, name=name, entity=entity, label=label)
         self.port = self.config.get("port", DEFAULT_PORT)
         self.bind = str(self.config.get("bind", DEFAULT_BIND))
-        self.start = str(self.config.get("start", "powered_off"))
         self.robot = None
         self._server = None
         self._address: ServerAddress | None = None
@@ -87,7 +92,9 @@ class SpotSdkServerPlugin(Plugin):
 
     def validate_config(self, config: dict) -> list[str]:
         errors = [
-            f"unknown key {k!r}; the keys are {', '.join(_KEYS)}" for k in config if k not in _KEYS
+            _GONE.get(k, f"unknown key {k!r}; the keys are {', '.join(_KEYS)}")
+            for k in config
+            if k not in _KEYS
         ]
         port = config.get("port", DEFAULT_PORT)
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
@@ -102,8 +109,6 @@ class SpotSdkServerPlugin(Plugin):
         cert = config.get("certificate")
         if cert is not None and (not isinstance(cert, dict) or set(cert) != {"cert", "key", "ca"}):
             errors.append("'certificate' is {cert, key, ca}, three PEM files, or null")
-        if config.get("start", "powered_off") not in STARTS:
-            errors.append(f"'start' is one of {', '.join(STARTS)}, not {config.get('start')!r}")
         return errors
 
     # -- lifecycle --------------------------------------------------------------------------------
@@ -185,8 +190,7 @@ class SpotSdkServerPlugin(Plugin):
         if self.robot is None:
             return
         self.robot.clock.new_run()
-        if self.start == "powered_off":
-            self.robot.spot.power_off_sitting()
+        self.robot.spot.power_off_sitting()
         self.robot.frames.capture(ctx.data)
         for hook in self.robot.reset_hooks:
             hook(ctx)

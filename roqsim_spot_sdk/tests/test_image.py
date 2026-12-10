@@ -20,7 +20,7 @@ def images():
     """An image client against a world with the stations on; skipped where nothing can render."""
     from bosdyn.client.image import ImageClient
 
-    running = RunningWorld(world({"start": "standing"}, cameras=True))
+    running = RunningWorld(world(cameras=True))
     try:
         client = sdk_robot(running).ensure_client(ImageClient.default_service_name)
         probe = client.get_image_from_sources(["back_depth"])[0]

@@ -8,7 +8,7 @@ import math
 import mujoco
 import numpy as np
 import pytest
-from harness import HAVE_POLICY, NO_POLICY, RunningWorld, sdk_robot, world
+from harness import HAVE_POLICY, NO_POLICY, RunningWorld, Session, sdk_robot, world
 
 pytest.importorskip("bosdyn.client")
 pytestmark = pytest.mark.skipif(not HAVE_POLICY, reason=NO_POLICY)
@@ -18,8 +18,12 @@ API_NAMES = [f"{leg}.{j}" for j in ("hx", "hy", "kn") for leg in ("fl", "fr", "h
 
 @pytest.fixture(scope="module")
 def running():
-    w = RunningWorld(world({"start": "standing"}))
+    """A Spot a client powered on and stood up, holding its lease and its e-stop."""
+    w = RunningWorld(world())
+    session = Session(w)
+    session.stand()
     yield w
+    session.close()
     w.close()
 
 
@@ -93,9 +97,9 @@ def test_power_estop_battery_and_feet(running):
     st = _state(robot)
     from bosdyn.api import robot_state_pb2 as RS
 
-    assert st.power_state.motor_power_state == RS.PowerState.MOTOR_POWER_STATE_ON  # start: standing
+    assert st.power_state.motor_power_state == RS.PowerState.MOTOR_POWER_STATE_ON
     soft = next(e for e in st.estop_states if e.type == RS.EStopState.TYPE_SOFTWARE)
-    assert soft.state == RS.EStopState.STATE_ESTOPPED  # nobody configured an e-stop
+    assert soft.state == RS.EStopState.STATE_NOT_ESTOPPED  # the session's endpoint released it
     assert st.battery_states[0].charge_percentage.value == 100.0
     assert len(st.foot_state) == 4
     assert sum(f.contact == RS.FootState.CONTACT_MADE for f in st.foot_state) >= 2
@@ -110,6 +114,8 @@ def test_a_powered_off_start_reports_motors_off_and_sitting_low():
     try:
         st = _state(sdk_robot(w))
         assert st.power_state.motor_power_state == RS.PowerState.MOTOR_POWER_STATE_OFF
+        soft = next(e for e in st.estop_states if e.type == RS.EStopState.TYPE_SOFTWARE)
+        assert soft.state == RS.EStopState.STATE_ESTOPPED  # nobody configured an e-stop
         z = get_odom_tform_body(st.kinematic_state.transforms_snapshot).z
         assert z < 0.25
         assert math.isfinite(np.sum([j.load.value for j in st.kinematic_state.joint_states]))

@@ -7,40 +7,10 @@ import math
 import time
 
 import pytest
-from harness import HAVE_POLICY, NO_POLICY, RunningWorld, sdk_robot, world
+from harness import HAVE_POLICY, NO_POLICY, RunningWorld, Session, sdk_robot, world
 
 pytest.importorskip("bosdyn.client")
 pytestmark = pytest.mark.skipif(not HAVE_POLICY, reason=NO_POLICY)
-
-
-class Session:
-    """A client holding the lease and the e-stop, the motors on."""
-
-    def __init__(self, running):
-        from bosdyn.client.estop import EstopClient, EstopEndpoint, EstopKeepAlive
-        from bosdyn.client.lease import LeaseClient, LeaseKeepAlive
-        from bosdyn.client.robot_command import RobotCommandClient
-
-        self.running = running
-        self.robot = sdk_robot(running)
-        self.robot.time_sync.wait_for_sync(timeout_sec=10)
-        endpoint = EstopEndpoint(
-            self.robot.ensure_client(EstopClient.default_service_name), "test", 9.0
-        )
-        endpoint.force_simple_setup()
-        self.estop = EstopKeepAlive(endpoint)
-        self.lease = LeaseKeepAlive(
-            self.robot.ensure_client(LeaseClient.default_service_name), must_acquire=True
-        )
-        self.command = self.robot.ensure_client(RobotCommandClient.default_service_name)
-        end = time.monotonic() + 5
-        while self.robot.is_estopped() and time.monotonic() < end:
-            time.sleep(0.05)
-        self.robot.power_on(timeout_sec=10)
-
-    def close(self):
-        self.lease.shutdown()
-        self.estop.shutdown()
 
 
 @pytest.fixture(scope="module")
@@ -233,3 +203,67 @@ def test_commands_with_the_motors_off_are_refused_and_safe_power_off_sits_first(
     with pytest.raises(NotPoweredOnError):
         session.command.robot_command(RobotCommandBuilder.synchro_stand_command())
     session.robot.power_on(timeout_sec=10)
+
+
+def test_a_settle_then_cut_refuses_commands_and_sits_before_the_cut():
+    from bosdyn.client.robot_command import NotPoweredOnError, RobotCommandBuilder
+
+    running = RunningWorld(world())
+    s = Session(running)
+    try:
+        s.stand()
+        s.command.robot_command(
+            RobotCommandBuilder.synchro_velocity_command(1.0, 0.0, 0.0),
+            end_time_secs=_end_in(s, 5.0),
+        )
+        _wait_sim(s, 1.5)  # walking
+        s.estop.shutdown()
+        s.endpoint.settle_then_cut()
+        with pytest.raises(NotPoweredOnError):
+            s.command.robot_command(RobotCommandBuilder.synchro_stand_command())
+        _wait_sim(s, 6.0)
+        posture = running.on_physics(lambda _c: running.spot.posture())
+        assert not posture.motors and posture.sitting, posture  # sat down upright, then cut
+    finally:
+        s.lease.shutdown()
+        running.close()
+
+
+def test_a_safe_power_off_while_walking_sits_upright():
+    from bosdyn.client.robot_command import RobotCommandBuilder
+
+    running = RunningWorld(world())
+    s = Session(running)
+    try:
+        s.stand()
+        s.command.robot_command(
+            RobotCommandBuilder.synchro_velocity_command(1.2, 0.0, 0.0),
+            end_time_secs=_end_in(s, 5.0),
+        )
+        _wait_sim(s, 1.7)
+        s.robot.power_off(cut_immediately=False, timeout_sec=20)
+        posture = running.on_physics(lambda _c: running.spot.posture())
+        assert not posture.motors and posture.sitting, posture
+    finally:
+        s.close()
+        running.close()
+
+
+def test_a_velocity_is_whole_where_the_world_lapses_cmd_vel():
+    from bosdyn.client.robot_command import RobotCommandBuilder
+
+    running = RunningWorld(world(cmd_vel_timeout=0.125))
+    s = Session(running)
+    try:
+        s.stand()
+        start = _odom(s)
+        s.command.robot_command(
+            RobotCommandBuilder.synchro_velocity_command(0.5, 0.0, 0.0),
+            end_time_secs=_end_in(s, 3.0),
+        )
+        _wait_sim(s, 4.5)
+        end = _odom(s)
+        assert math.hypot(end.x - start.x, end.y - start.y) == pytest.approx(1.5, rel=0.2)
+    finally:
+        s.close()
+        running.close()

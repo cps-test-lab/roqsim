@@ -8,7 +8,10 @@ on is refused ``STATUS_ESTOPPED`` while the e-stop is not released, and its feed
 power, its payload ports or its radio are not simulated and refused ``CODE_INVALID_REQUEST``; fan
 control and the safety-stop reset are not served (``UNIMPLEMENTED``).
 
-:class:`PowerControl` is also what the e-stop and a safe power off act through. **A stop latches.**
+:class:`PowerControl` is also what the e-stop and a safe power off act through. **The motors are never
+on while the e-stop is not released**: whatever puts it at ``CUT`` or ``SETTLE_THEN_CUT`` -- a stop,
+a lapse, an endpoint registered or a configuration set anew -- the motors are cut, or the robot sits
+and then they are, at the next step or the next drain of a paused run. **A stop latches.**
 Every stop the e-stop counts (a check-in at a stop level, an endpoint missing its timeout) is acted on
 at the next step, or the next drain of a paused run, whatever the level is by then: ``CUT`` cuts the
 motors, ``SETTLE_THEN_CUT`` and a safe power off sit the robot first. The motors then stay off until a
@@ -44,6 +47,10 @@ class PowerControl:
         self._ids = itertools.count(1)
         self._commands: dict[int, tuple[str, object]] = {}
         self.settling = False  # sitting before the motors are cut
+        self._settle_since = 0.0  # sim time the sit before a cut began
+        self._enforce_posted = (
+            False  # the watch has posted an enforce the physics thread has not run
+        )
         self._acted = state.Stops()  # the e-stop's stops already acted on
         self.posture = None  # the last posture read, published for other threads
         robot.pre_step_hooks.append(self.enforce)
@@ -116,47 +123,62 @@ class PowerControl:
         self.posture = self.robot.spot.motor_power(on)
         return self.posture
 
+    #: How long a sit before a cut may take (s of sim time); past it the motors are cut where the
+    #: robot is -- a robot that cannot sit (overturned, held) is not left powered.
+    SETTLE_SECONDS = 6.0
+
     def safe_power_off(self) -> None:
         """Sit, then cut the motors (a safe power off and ``SETTLE_THEN_CUT``)."""
-        if self.robot.spot.posture().motors:
+        if self.robot.spot.posture().motors and not self.settling:
             self.settling = True
+            self._settle_since = self.robot.ctx.sim_time
 
     def enforce(self, ctx=None) -> None:
-        """Act on every stop not acted on yet (physics thread): cut, or sit then cut, the motors.
+        """Keep the motors off unless the e-stop is released (physics thread).
 
-        A robot a world starts standing, with no e-stop configured, stays up: being at CUT is not a
-        stop; a stop is what an endpoint asks for or misses.
+        Two rules, both acted on here: the motors are never on while the e-stop is not at
+        ``ESTOP_LEVEL_NONE`` -- whatever put it there: a stop, a lapse, a re-registered or
+        reconfigured endpoint, a power-on through another interface -- and every stop counted since
+        the last call is acted on even where the e-stop is released again by now (a stop latches).
+        ``CUT`` cuts the motors at once, ``SETTLE_THEN_CUT`` sits the robot first.
         """
-        stops = self.robot.estop.stops(monotonic())
-        cut = stops.cuts > self._acted.cuts
-        settle = stops.settles > self._acted.settles
+        self._enforce_posted = False
+        now = monotonic()
+        stops = self.robot.estop.stops(now)
+        level = self.robot.estop.level(now)
+        cut = stops.cuts > self._acted.cuts or level == state.CUT
+        settle = stops.settles > self._acted.settles or level == state.SETTLE_THEN_CUT
         self._acted = stops
-        if not (cut or settle):
-            return
         posture = self.robot.spot.posture()
         if posture.motors and cut:
             self.settling = False
             posture = self.robot.spot.motor_power(False)
-        elif posture.motors and not self.settling:
+        elif posture.motors and settle:
             self.safe_power_off()
         self.posture = posture
+
+    def released(self) -> bool:
+        """Whether the e-stop is at NONE with no stop pending (any thread): the motors may run."""
+        return self.robot.estop.level(monotonic()) == state.NONE and not self.stop_pending()
 
     def stop_pending(self) -> bool:
         """Whether the e-stop counted a stop not acted on yet (any thread)."""
         return self.robot.estop.stops(monotonic()).total > self._acted.total
 
     def watch(self, stop: threading.Event, period: float = 0.05) -> None:
-        """Until ``stop``: hand every stop not acted on yet to the physics thread.
+        """Until ``stop``: hand every stop not acted on yet, and motors on at a level not ``NONE``,
+        to the physics thread.
 
         The e-stop notices a lapse only when something reads it; this does, every ``period``, and
         posts :meth:`enforce`, which the next step -- or a paused run's next drain -- runs. Its own
         thread, started and stopped with the server.
         """
-        posted = None
         while not stop.wait(period):
-            stops = self.robot.estop.stops(monotonic())
-            if stops.total > self._acted.total and stops != posted:
-                posted = stops
+            due = self.stop_pending() or (
+                self.motors_on() and self.robot.estop.level(monotonic()) != state.NONE
+            )
+            if due and not self._enforce_posted:
+                self._enforce_posted = True
                 self.robot.ctx.post(self.enforce)
 
     def _after_step(self, ctx) -> None:
@@ -165,11 +187,11 @@ class PowerControl:
         if self.settling:
             if not posture.motors:
                 self.settling = False
-            elif posture.mode not in ("sitting", "sat"):
-                posture = spot.sit()
-            elif posture.sitting:
+            elif posture.sitting or ctx.sim_time - self._settle_since >= self.SETTLE_SECONDS:
                 posture = spot.motor_power(False)
                 self.settling = False
+            elif posture.mode not in ("stopping", "sitting", "sat"):
+                posture = spot.sit()  # a walking robot comes to rest first (spot_locomotion)
         self.posture = posture
 
     def _after_reset(self, ctx) -> None:

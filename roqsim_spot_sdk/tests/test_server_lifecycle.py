@@ -160,7 +160,7 @@ def test_a_given_certificate_not_for_spot_robot_is_refused(tmp_path):
         ({"port": "50443"}, "'port' is a TCP port"),
         ({"credentials": {"username": "a"}}, "'credentials' is"),
         ({"certificate": "x.pem"}, "'certificate' is"),
-        ({"start": "lying"}, "'start' is one of"),
+        ({"start": "standing"}, "'start' is not a key"),
         ({"prot": 1}, "unknown key 'prot'"),
     ],
 )

@@ -18,8 +18,8 @@ Refused, as the SDK expects: ``STATUS_UNSUPPORTED`` (``UnsupportedError``) for w
 cannot do -- the arm and the gripper, ``se2_trajectory``, ``stance``, ``follow_arm``, ``freeze``,
 ``selfright``, the battery-change pose, payload estimation, constrained manipulation, joint control,
 and mobility params asking for a body offset or rotation, a gait other than trot, stairs mode on,
-or an external force; ``STATUS_NOT_POWERED_ON``, ``STATUS_NO_TIMESYNC`` (an end time against an
-unknown clock), ``STATUS_EXPIRED`` (an end time already past), ``STATUS_UNKNOWN_FRAME`` and
+or an external force; ``STATUS_NOT_POWERED_ON`` (the motors off, or the e-stop not released),
+``STATUS_NO_TIMESYNC`` (an end time against an unknown clock), ``STATUS_EXPIRED`` (an end time already past), ``STATUS_UNKNOWN_FRAME`` and
 ``STATUS_INVALID_REQUEST`` (a velocity without an end time). Defaults the robot applies and the
 simulation does not -- obstacle avoidance, stair detection, terrain and swing parameters, slew-rate
 limits -- are accepted and not carried out (``docs/spot_sdk.rst``). ``ClearBehaviorFault`` answers
@@ -320,6 +320,8 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
             needs_power = record.kind in ("stand", "sit", "velocity")
             if needs_power and not self.robot.spot.posture().motors:
                 return "not powered"
+            if needs_power and not self.robot.power.released():
+                return "estopped"  # the motors are on their way off: a sit before the cut
             if record.end_ns is not None:
                 # Here, not on the worker: a reset in between moves the robot clock's run offset.
                 record.until = self.robot.clock.sim_time_of(record.end_ns)
@@ -331,6 +333,10 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
         if command_id == "not powered":
             response.status = Response.STATUS_NOT_POWERED_ON
             response.message = "the motors are off: power them on first"
+            return
+        if command_id == "estopped":
+            response.status = Response.STATUS_NOT_POWERED_ON
+            response.message = "the e-stop is not released: the motors are being cut"
             return
         if command_id == "expired":
             response.status = Response.STATUS_EXPIRED

@@ -217,3 +217,35 @@ def test_a_power_command_the_simulation_never_ran_in_time_is_dropped(running):
         assert power.power_command_feedback(command_id) == power_pb2.STATUS_INTERNAL_ERROR
         time.sleep(0.5)
         assert not _motors(running)
+
+
+def test_an_endpoint_registered_anew_at_cut_cuts_the_motors(running):
+    """Registering puts the endpoint back at CUT until it checks in: the motors go off."""
+    robot, endpoint, lease = _powered(running)
+    try:
+        _, estop_client, _ = _clients(robot)
+        estop_client.register(endpoint._config_id, endpoint)  # no check-in: no stop is counted
+        assert robot.is_estopped()
+        assert _wait(lambda: not _motors(running), seconds=3.0)
+    finally:
+        lease.shutdown()
+
+
+def test_a_configuration_set_beside_a_power_on_cuts_the_motors(running):
+    """The worker judged "motors off" from a posture one step old, and replaced the configuration
+    while a power-on ran: the e-stop is at CUT with the motors on, which never lasts."""
+    robot, endpoint, lease = _powered(running)
+    try:
+        estop = running.server.robot.estop
+        config_id, _ = estop.config()
+        assert estop.set_config(config_id, [], motors_on=False) == "STATUS_SUCCESS"  # the race
+        assert _wait(lambda: not _motors(running), seconds=3.0)
+    finally:
+        lease.shutdown()
+
+
+def test_motors_powered_while_e_stopped_through_another_interface_are_cut(running):
+    """spot_locomotion's own motor_power (the control socket's) does not get round the e-stop."""
+    assert running.server.robot.estop.level(time.monotonic()) != "ESTOP_LEVEL_NONE"
+    running.on_physics(lambda _ctx: running.spot.motor_power(True))
+    assert _wait(lambda: not _motors(running), seconds=3.0)

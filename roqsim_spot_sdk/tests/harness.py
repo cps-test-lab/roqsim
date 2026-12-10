@@ -133,3 +133,39 @@ def sdk_robot(running: RunningWorld, *, name: str = "roqsim-test", authenticate=
     if authenticate:
         robot.authenticate(*authenticate)
     return robot
+
+
+class Session:
+    """A client holding the lease and the e-stop, the motors on."""
+
+    def __init__(self, running):
+        from bosdyn.client.estop import EstopClient, EstopEndpoint, EstopKeepAlive
+        from bosdyn.client.lease import LeaseClient, LeaseKeepAlive
+        from bosdyn.client.robot_command import RobotCommandClient
+
+        self.running = running
+        self.robot = sdk_robot(running)
+        self.robot.time_sync.wait_for_sync(timeout_sec=10)
+        endpoint = EstopEndpoint(
+            self.robot.ensure_client(EstopClient.default_service_name), "test", 9.0
+        )
+        endpoint.force_simple_setup()
+        self.endpoint = endpoint
+        self.estop = EstopKeepAlive(endpoint)
+        self.lease = LeaseKeepAlive(
+            self.robot.ensure_client(LeaseClient.default_service_name), must_acquire=True
+        )
+        self.command = self.robot.ensure_client(RobotCommandClient.default_service_name)
+        end = time.monotonic() + 5
+        while self.robot.is_estopped() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.robot.power_on(timeout_sec=10)
+
+    def stand(self) -> None:
+        from bosdyn.client.robot_command import blocking_stand
+
+        blocking_stand(self.command, timeout_sec=10)
+
+    def close(self):
+        self.lease.shutdown()
+        self.estop.shutdown()

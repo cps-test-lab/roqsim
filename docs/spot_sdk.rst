@@ -70,7 +70,10 @@ Configuration
      bind: 127.0.0.1      # loopback; another address opens the robot to that network
      credentials: null    # {username, password}: only those log in; null accepts any login
      certificate: null    # {cert, key, ca}: PEM files to serve and to trust instead of the default
-     start: powered_off   # every run starts sitting, motors off, as a Spot boots; or standing
+
+Every run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released.
+There is no standing start, since the motors never run while the e-stop is not released (below); a
+world that wants Spot walking from the reset, with no SDK client, leaves the server out.
 
 **The certificate.** The SDK opens a channel per service authority (``auth.spot.robot``,
 ``api.spot.robot``, ...), so the server's certificate must cover ``*.spot.robot`` and the client must
@@ -116,14 +119,20 @@ in within its timeout with the answer to the server's challenge. With no endpoin
 past its timeout, the robot is stopped (``ESTOP_LEVEL_CUT``), so ``robot.is_estopped()`` is true until
 a client releases it.
 
+**The motors are never on while the e-stop is not released.** Whatever puts it at ``CUT`` or
+``SETTLE_THEN_CUT`` -- a stop, a lapse, an endpoint registered anew, a configuration replaced, a
+power-on through another interface such as ``spot_locomotion``'s ``motor_power`` -- the motors are
+cut, or the robot sits and then they are, at the next step or the next drain of a paused run.
+
 **A stop latches.** Every check-in at ``CUT`` or ``SETTLE_THEN_CUT``, and every endpoint that misses
 its timeout, is a stop, and the server acts on it at the next step, or at the next drain of a paused
 run, whatever the level is by then: ``CUT`` cuts the motors -- the legs go limp and the robot folds
 onto the floor -- and ``SETTLE_THEN_CUT`` sits it first. A stop released before the robot moved, or a
 lapse followed by a valid check-in, still stops it, and the motors stay off until a new power-on; a
-power-on asked for before the stop is refused. Being at ``CUT`` is not a stop: a world started
-``standing`` with no e-stop configured stays up. The server watches for lapses every 50 ms, so a
-lapse is acted on while nothing steps or asks. Lease staleness and e-stop timeouts are about whether
+power-on asked for before the stop is refused. A sit before a cut -- ``SETTLE_THEN_CUT``, a safe
+power off -- brings a walking robot to rest first, as ``spot_locomotion``'s sit does, and cuts the
+motors where the robot is if it has not sat within 6 s. The server checks every 50 ms, so all of
+this happens while nothing steps or asks. Lease staleness and e-stop timeouts are about whether
 a client still talks, and run on the wall clock.
 
 ``power`` switches the leg motors: on holds the legs where they are, off makes them limp. Power on is
@@ -149,8 +158,11 @@ hardware configuration and the link model are not served (``UnimplementedError``
 ``robot-command`` carries out, through ``spot_locomotion``, a mobility ``stand_request``, a
 ``sit_request``, an ``se2_velocity_request`` in ``body``, ``flat_body``, ``odom`` or ``vision`` held
 until its end time, a ``stop_request``, and the full-body ``stop_request`` and
-``safe_power_off_request`` (sit, then cut the motors). The feedback is read from the model: standing
-once the policy has held the stance for half a second, sitting once the sit pose is reached, a
+``safe_power_off_request`` (sit, then cut the motors). A sit while walking brings the body to rest
+under the policy first, then folds the legs. A velocity runs to its end time even where the world
+sets ``spot_locomotion``'s ``cmd_vel_timeout``. The feedback is read from the model: standing once
+the policy has held the stance for half a second, sitting once the sit pose is reached, either only
+while the body is upright, a
 velocity ``STATUS_COMMAND_TIMED_OUT`` past its end time, and a command ``STATUS_COMMAND_OVERRIDDEN``
 by a newer one or a power cut. ``MobilityParams.vel_limit`` clamps a velocity, and so does the
 policy's trained range (1.5 m/s forward, 0.8 m/s sideways, 1.5 rad/s).
@@ -169,7 +181,7 @@ Refused, as the SDK raises them:
        control; params asking for a body offset or rotation, a gait other than trot, stairs mode on,
        or an external force
    * - ``NotPoweredOnError``
-     - a stand, a sit or a velocity with the motors off
+     - a stand, a sit or a velocity with the motors off, or while the e-stop is not released
    * - ``NoTimeSyncError``
      - an end time in a clock the robot never synced with
    * - ``ExpiredError``
