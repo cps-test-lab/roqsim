@@ -26,8 +26,9 @@ Config::
                              #   world); null makes a CA and a *.spot.robot certificate once per user
                              #   under $XDG_DATA_HOME/roqsim/spot_sdk and reuses them
 
-Every run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released. The
-motors are never on while the e-stop is not released (``docs/spot_sdk.rst``), so a robot served here
+The first run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released.
+Every later run starts sitting with the motors off; the e-stop, the lease and the clients' tokens
+are the server's and keep their state across a reset, as they would on a robot. The motors are never on while the e-stop is not released (``docs/spot_sdk.rst``), so a robot served here
 has no standing start; a world that wants Spot walking from the reset leaves the server out.
 
 The server starts in ``configure`` and stops in ``shutdown``: it lives exactly as long as the
@@ -142,19 +143,22 @@ class SpotSdkServerPlugin(Plugin):
                     f"spot_sdk_server ({self.entity}): certificate file {path} not found"
                 )
         cert, key = files.cert.read_bytes(), files.key.read_bytes()
-        if not certs.covers(cert):
-            raise RuntimeError(
-                f"spot_sdk_server ({self.entity}): {files.cert} does not cover *.spot.robot, the "
-                "names the SDK connects under; every client handshake would fail"
-            )
-        self.robot = Robot(
+        robot = Robot(
             ctx=ctx,
             entity=self.entity,
             handle=handle,
             auth=Auth(self.config.get("credentials")),
             clock=RobotClock(),
         )
-        self.robot.services = [make(self.robot) for make in all_services()]
+        robot.services = [make(robot) for make in all_services()]
+        missing = [s.authority for s in robot.services if not certs.covers(cert, s.authority)]
+        if missing:
+            raise RuntimeError(
+                f"spot_sdk_server ({self.entity}): {files.cert} does not cover "
+                f"{', '.join(missing)}, names the SDK connects under (*.spot.robot); every "
+                "handshake under them would fail"
+            )
+        self.robot = robot
         try:
             self._server, port = start(
                 self.robot, bind=self.bind, port=int(self.port), cert=cert, key=key

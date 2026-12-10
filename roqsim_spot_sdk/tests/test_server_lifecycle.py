@@ -139,7 +139,11 @@ def test_starts_at_once_replace_an_incomplete_directory_whole(tmp_path):
         assert cert.public_key().public_numbers() == key.public_key().public_numbers()
 
 
-def test_a_given_certificate_not_for_spot_robot_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    "names, missing",
+    [(["example.com"], "auth.spot.robot"), (["auth.spot.robot"], "command.spot.robot")],
+)
+def test_a_given_certificate_not_for_spot_robot_is_refused(tmp_path, names, missing):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -152,7 +156,7 @@ def test_a_given_certificate_not_for_spot_robot_is_refused(tmp_path):
     cert = (
         x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
         .serial_number(1).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("example.com")]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), critical=False)
         .sign(key, hashes.SHA256())
     )
     (tmp_path / "c.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
@@ -168,7 +172,7 @@ def test_a_given_certificate_not_for_spot_robot_is_refused(tmp_path):
     )
     engine = Engine(load_config_from_dict(doc, base_dir="."))
     engine.ctx.seed = 1
-    with pytest.raises(RuntimeError, match=r"does not cover \*\.spot\.robot"):
+    with pytest.raises(RuntimeError, match=rf"does not cover .*{missing}"):
         engine.setup()
 
 

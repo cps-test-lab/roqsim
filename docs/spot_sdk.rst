@@ -71,8 +71,9 @@ Configuration
      credentials: null    # {username, password}: only those log in; null accepts any login
      certificate: null    # {cert, key, ca}: PEM files to serve and to trust instead of the default
 
-Every run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released.
-There is no standing start, since the motors never run while the e-stop is not released (below); a
+The first run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released.
+Every later run starts sitting with the motors off; the e-stop, the lease and the clients' tokens
+keep their state across a reset, as a robot's would. There is no standing start, since the motors never run while the e-stop is not released (below); a
 world that wants Spot walking from the reset, with no SDK client, leaves the server out.
 
 **The certificate.** The SDK opens a channel per service authority (``auth.spot.robot``,
@@ -104,10 +105,11 @@ client's skew against it: the NTP offset of the fastest of the last ten.
 
 **The robot's clock is simulation time.** It starts at the wall-clock time the server started and
 advances only with the simulation, continuously over resets. A velocity commanded for three seconds
-is held for three simulated seconds, so the distance is the speed times the time whatever the pacing.
-Under realtime pacing it reads like the robot's own clock. While the run is paused, or slower than
+is held for three simulated seconds of the end time the client sent, so the distance is the speed
+times the time. Under realtime pacing it reads like the robot's own clock. While the run is paused, or slower than
 realtime, it falls behind the wall clock and a client's skew estimate, refreshed by the SDK every
-60 s, goes stale by as much: run the world with ``pacing: realtime`` (the example world does).
+60 s, goes stale by as much, and the end times it computes then last that much longer: run the world
+with ``pacing: realtime`` (the example world does), and a pause stretches the next commands.
 
 ``lease`` keeps who holds the body: acquire, take, return, retain and list the ``body`` resource, one
 epoch per server, the holder stale 5 s after its last use. Another resource is refused, so is an

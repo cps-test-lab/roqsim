@@ -3,9 +3,9 @@
 **The robot's clock is simulation time.** It starts at the wall-clock time the server started and
 advances only with the simulation, continuously across resets: ``robot = anchor + every simulated
 second so far``. Under realtime pacing it reads like a robot's own clock; a command's end time is
-honoured in simulated seconds, so a velocity held for three seconds walks three simulated seconds
-whatever the pacing. While the run is paused, or slower than realtime, the robot's clock falls behind
-the wall clock, and a client's skew estimate (refreshed every 60 s by the SDK) goes stale by as much.
+honoured in simulated seconds of the robot's clock. While the run is paused, or slower than
+realtime, the robot's clock falls behind the wall clock, and a client's skew estimate (refreshed
+every 60 s by the SDK) goes stale by as much: the end times it computes then last that much longer.
 
 The clock advances on the physics thread (:meth:`RobotClock.advance`, once per step) and is read from
 any thread; its resolution is one physics step.
