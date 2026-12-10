@@ -190,3 +190,29 @@ def test_float_depth_in_metres_is_served_in_millimetres():
     assert status == image_pb2.ImageResponse.STATUS_OK
     served = np.frombuffer(payload, dtype="<u2").reshape(rows, cols)
     assert served.tolist() == [[353, 1500, 4000], [0, 0, 0]]
+
+
+@pytest.mark.parametrize("encoding", ["16UC1", "32FC1"])
+def test_a_depth_image_is_resized_without_blending(encoding):
+    from types import SimpleNamespace
+
+    from bosdyn.api import image_pb2
+
+    from roqsim_spot_sdk.services.image import _encode
+
+    img = image_pb2.Image
+    source = SimpleNamespace(
+        depth=True,
+        proto=SimpleNamespace(
+            pixel_formats=[img.PIXEL_FORMAT_DEPTH_U16], image_formats=[img.FORMAT_RAW]
+        ),
+    )
+    millimetres = np.arange(48, dtype=np.uint16).reshape(6, 8) * 100
+    data = millimetres.astype(np.float32) / 1000.0 if encoding == "32FC1" else millimetres
+    frame = SimpleNamespace(data=data, encoding=encoding)
+    request = image_pb2.ImageRequest(resize_ratio=0.5)
+    status, payload, cols, rows, _fmt, _pix = _encode(request, source, frame)
+    assert status == image_pb2.ImageResponse.STATUS_OK
+    assert (cols, rows) == (4, 3)
+    served = np.frombuffer(payload, dtype="<u2").reshape(rows, cols)
+    assert served.tolist() == millimetres[::2, ::2].tolist()

@@ -228,12 +228,17 @@ def _encode(request, source: Source, frame) -> tuple[int, bytes, int, int, int, 
     pixels = np.ascontiguousarray(pixels)
     rows, cols = pixels.shape[:2]
     if ratio < 1.0:
+        full_rows, full_cols = rows, cols
         cols, rows = max(1, round(cols * ratio)), max(1, round(rows * ratio))
-        mode = "I;16" if source.depth else None
-        img = PILImage.fromarray(pixels, mode=mode) if mode else PILImage.fromarray(pixels)
-        resample = PILImage.NEAREST if source.depth else PILImage.BILINEAR
-        img = img.resize((cols, rows), resample)
-        pixels = np.asarray(img, dtype=np.uint16 if source.depth else np.uint8)
+        if source.depth:
+            # Nearest neighbour, so no depth is blended across an edge; in NumPy, since Pillow has
+            # no 16-bit mode to resize a depth image in.
+            ys = (np.arange(rows) * full_rows) // rows
+            xs = (np.arange(cols) * full_cols) // cols
+            pixels = np.ascontiguousarray(pixels[ys[:, None], xs[None, :]])
+        else:
+            img = PILImage.fromarray(pixels).resize((cols, rows), PILImage.BILINEAR)
+            pixels = np.asarray(img, dtype=np.uint8)
     if fmt == IMG.FORMAT_JPEG:
         buf = io.BytesIO()
         quality = int(round(request.quality_percent or DEFAULT_QUALITY))
