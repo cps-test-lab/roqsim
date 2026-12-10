@@ -16,7 +16,9 @@ its handshake.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import fcntl
 import os
 import shutil
 import tempfile
@@ -66,14 +68,35 @@ def ensure_generated(directory: Path | None = None) -> CertificateFiles:
             os.rename(scratch, directory)  # succeeds where the directory is missing or empty
             return files
         except OSError:
-            if _complete(files):
-                return files
-            # An incomplete directory left by hand: fill it, the key and its certificate together.
-            for name in (files.key.name, files.cert.name, files.ca.name):
-                os.replace(scratch / name, directory / name)
-            return files
+            return _replace_incomplete(directory, scratch, files)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _replace_incomplete(
+    directory: Path, scratch: Path, files: CertificateFiles
+) -> CertificateFiles:
+    """Put the made directory in place of an incomplete one (left by hand), whole.
+
+    One start at a time, under a lock beside the directory; the incomplete directory is set aside
+    and the made one renamed into its place, so a reader finds no directory, the old incomplete one,
+    or a complete one -- never a key from one start and a certificate from another.
+    """
+    with open(directory.parent / f".{directory.name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if _complete(files):
+            return files
+        aside = Path(
+            tempfile.mkdtemp(prefix=f".{directory.name}-incomplete-", dir=directory.parent)
+        )
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.rename(directory, aside / directory.name)
+            with contextlib.suppress(OSError):
+                os.rename(scratch, directory)  # fails where a start that found none made one
+        finally:
+            shutil.rmtree(aside, ignore_errors=True)
+    return files
 
 
 def _complete(files: CertificateFiles) -> bool:

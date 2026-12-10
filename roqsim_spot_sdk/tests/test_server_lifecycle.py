@@ -121,6 +121,24 @@ def test_two_starts_at_once_share_one_certificate(tmp_path):
     cert.verify_directly_issued_by(ca)  # the certificate kept is the one its CA signed
 
 
+def test_starts_at_once_replace_an_incomplete_directory_whole(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    for trial in range(10):
+        directory = tmp_path / str(trial) / "spot_sdk"
+        directory.mkdir(parents=True)
+        (directory / "ca.pem").write_text("left by hand")  # incomplete: no key, no certificate
+        with ThreadPoolExecutor(8) as pool:
+            made = list(pool.map(lambda _: certs.ensure_generated(directory), range(8)))
+        cert = x509.load_pem_x509_certificate(made[0].cert.read_bytes())
+        key = serialization.load_pem_private_key(made[0].key.read_bytes(), None)
+        cert.verify_directly_issued_by(x509.load_pem_x509_certificate(made[0].ca.read_bytes()))
+        assert cert.public_key().public_numbers() == key.public_key().public_numbers()
+
+
 def test_a_given_certificate_not_for_spot_robot_is_refused(tmp_path):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
