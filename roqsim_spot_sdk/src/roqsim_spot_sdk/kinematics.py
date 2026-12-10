@@ -83,15 +83,16 @@ class Frames:
         opos, orot = self.origin
         return orot.T @ (data.xpos[b] - opos), orot.T @ quat_mat(data.xquat[b])
 
-    def velocity_in_odom(self, data) -> tuple[np.ndarray, np.ndarray]:
-        """The body's linear and angular velocity, expressed in ``odom``."""
+    def velocity_in_odom(self, data, start) -> tuple[np.ndarray, np.ndarray]:
+        """The body's linear and angular velocity, expressed in ``odom``: the pose from ``data``,
+        the velocity from ``start`` (``ctx.step_start``), the same instant."""
         if self.origin is None:
             self.capture(data)
         dof = self.spot.base_dof
         rot = quat_mat(data.xquat[self.spot.base_body])
         orot = self.origin[1]
-        linear = orot.T @ np.asarray(data.qvel[dof : dof + 3])  # a free joint's: world frame
-        angular = orot.T @ (rot @ np.asarray(data.qvel[dof + 3 : dof + 6]))  # body frame
+        linear = orot.T @ np.asarray(start.qvel[dof : dof + 3])  # a free joint's: world frame
+        angular = orot.T @ (rot @ np.asarray(start.qvel[dof + 3 : dof + 6]))  # body frame
         return linear, angular
 
     def fill_snapshot(self, snapshot, data) -> None:

@@ -43,6 +43,7 @@ def api_joint_name(name: str) -> str:
 def fill_state(robot: Robot, ctx, out) -> None:
     """Fill a ``RobotState`` from the model (physics thread)."""
     data = ctx.data
+    start = ctx.step_start  # joint state at the instant of data's poses (One instant per step)
     spot = robot.spot
     now = robot.clock.now_ns()
 
@@ -83,12 +84,12 @@ def fill_state(robot: Robot, ctx, out) -> None:
     for joint in spot.joints:
         row = kin.joint_states.add()
         row.name = api_joint_name(joint.name)
-        row.position.value = float(data.qpos[joint.qpos])
-        row.velocity.value = float(data.qvel[joint.dof])
+        row.position.value = float(start.qpos[joint.qpos])
+        row.velocity.value = float(start.qvel[joint.dof])
         row.acceleration.value = float(data.qacc[joint.dof])
         row.load.value = float(data.actuator_force[joint.actuator])
     robot.frames.fill_snapshot(kin.transforms_snapshot, data)
-    linear, angular = robot.frames.velocity_in_odom(data)
+    linear, angular = robot.frames.velocity_in_odom(data, start)
     fill_velocity(kin.velocity_of_body_in_odom, linear, angular)
     fill_velocity(kin.velocity_of_body_in_vision, linear, angular)
 

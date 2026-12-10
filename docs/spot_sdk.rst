@@ -141,10 +141,10 @@ position, velocity and load (the actuator's force), the frames ``body``, ``odom`
 ``flat_body`` and ``gpe`` with ``body`` at the root, the body's velocity in ``odom`` and ``vision``,
 and each foot's position and contact. It has no ``manipulator_state``, so ``robot.has_arm()`` is
 false. ``odom`` and ``vision`` are both ground truth from the pose at the last reset, on the ground
-under the body: they coincide and never drift. A read lands between two steps and sees the body at
-most one step (2 ms) behind its state. The lease is the lease service's to report, as on the robot:
-``RobotState`` has no field for it. Metrics, the hardware configuration and the link model are not
-served (``UnimplementedError``).
+under the body: they coincide and never drift. A read lands between two steps; joints, frames, feet
+and velocities all describe one instant, the one the last step's poses describe. The lease is the
+lease service's to report, as on the robot: ``RobotState`` has no field for it. Metrics, the
+hardware configuration and the link model are not served (``UnimplementedError``).
 
 ``robot-command`` carries out, through ``spot_locomotion``, a mobility ``stand_request``, a
 ``sit_request``, an ``se2_velocity_request`` in ``body``, ``flat_body``, ``odom`` or ``vision`` held

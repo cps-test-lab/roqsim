@@ -33,10 +33,14 @@ def test_joints_are_the_models_under_the_api_names(running):
     robot = sdk_robot(running)
     running.pause()
     try:
+        # A paused run's first drain takes the instant again (roqsim.step_start); every read after
+        # it, the state's and the model's below, then sees that one instant.
+        running.on_physics(lambda _ctx: None)
         st = _state(robot)
 
         def model(ctx):
-            m, d = ctx.model, ctx.data
+            # The joints at the instant of the poses the state sends (One instant per step).
+            m, d = ctx.model, ctx.step_start
             return {
                 n: float(d.qpos[m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n.replace(".", "_"))]])
                 for n in API_NAMES
