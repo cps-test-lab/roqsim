@@ -1075,8 +1075,10 @@ def main(argv: list | None = None) -> int:
         "(door|door_glass), hinge_side (left|right), swing (+1/-1), home ({openness: 0..1}), "
         "controllable (bool -> automatic door), name, prefix, namespace, max_angle, thickness, "
         "kp, kv, speed (rad/s of open and close), color, frame_color, leaf (false -> a cased "
-        "opening: casing welded, no leaf hung), leaves (2 -> a double door). Window keys: name, prefix, depth (shallower than the "
-        "wall, for a frame set in its reveal), frame, glass, color, glass_color, specular, shininess, glass_specular, glass_shininess. Both: skip (true -> emit no plugin at all, for an opening something else "
+        "opening: casing welded, no leaf hung), leaves (2 -> a double door). Window keys: name, "
+        "prefix, depth (shallower than the wall, for a frame set in its reveal), frame, glass, "
+        "color, glass_color, specular, shininess, glass_specular, glass_shininess. Both: skip "
+        "(true -> emit no plugin at all, for an opening something else "
         "fills or a deliberately bare gap). An id the floorplan has not, or any other key, is "
         "refused",
     )
