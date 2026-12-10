@@ -1239,9 +1239,13 @@ def _assign_one(
         )
     if config_path[0] in _RESERVED_SIBLINGS:
         raise PluginError(
-            f"override '{'.'.join(a.path)}' would set '{config_path[0]}', which is how "
-            f"'{spec.address}' is addressed rather than something it configures. Change it in "
-            f"the document."
+            f"override '{'.'.join(a.path)}' would set '{config_path[0]}', which is "
+            + (
+                f"where '{spec.address}' resolves its paths"
+                if config_path[0] == _BASE_DIR_KEY
+                else f"how '{spec.address}' is addressed"
+            )
+            + " rather than something it configures. Change it in the document."
         )
     node = spec.config
     for depth, key in enumerate(config_path[:-1]):

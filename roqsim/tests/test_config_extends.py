@@ -473,3 +473,21 @@ def test_a_manifest_entry_stating_a_base_dir_is_refused(tmp_path):
         PluginError, match="'helper' states 'base_dir:', which a manifest entry cannot"
     ):
         expand_manifest(spawn, [spawn], base_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "  - dummy: {}\n    name: helper\n    base_dir: elsewhere\n",
+        "  - dummy: {}\n    components:\n      - dummy: {}\n        name: helper\n"
+        "        base_dir: elsewhere\n",
+    ],
+)
+def test_every_reader_of_a_manifest_refuses_a_base_dir_in_it(tmp_path, entry):
+    # an end-effector's manifest is read straight, not expanded through a spawn
+    from roqsim.manifest import load_manifest
+
+    _model(tmp_path, "tool")
+    (tmp_path / "props" / "tool.manifest.yaml").write_text("components:\n" + entry)
+    with pytest.raises(PluginError, match="'helper' states 'base_dir:'"):
+        load_manifest(tmp_path / "props" / "tool.xml", base_dir=tmp_path)

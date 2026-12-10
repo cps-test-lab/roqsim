@@ -207,6 +207,8 @@ def load_manifest(
 ) -> list[dict]:
     """The manifest's ``components:`` list for a resolved model file, or ``[]`` when it has none.
 
+    An entry stating ``base_dir:``, or one nested in it, is refused (:func:`_refuse_stated_base_dir`).
+
     A manifest is a document like any other, so it may ``extends:`` another model's manifest and
     inherit its components: ``unitree_g1_dex1`` is ``unitree_g1`` plus hands, and says exactly that
     instead of repeating the base's ``g1_locomotion`` and ``lidar`` blocks for someone to keep in
@@ -242,7 +244,14 @@ def load_manifest(
             raise PluginError(f"manifest 'extends' cycle detected: {chain}")
         base_model = resolve_model(str(ext), base_dir=base_dir or path.parent).path
         inherited = load_manifest(base_model, base_dir=base_dir, seen=seen | {path})
-    return inherited + document_entries(data)
+    own = document_entries(data)
+    # here, not where one reader expands them: every reader of a manifest comes through this
+    for i, entry in enumerate(own):
+        if isinstance(entry, dict):
+            _refuse_stated_base_dir(
+                parse_plugin_entry(entry, f"manifest {path}: components[{i}]"), str(path)
+            )
+    return inherited + own
 
 
 def expand_manifest(
@@ -308,7 +317,6 @@ def expand_manifest(
     where = str(manifest_path(model_file))
     for entry in load_manifest(model_file, base_dir=base_dir):
         base = parse_plugin_entry(entry, "manifest plugin")
-        _refuse_stated_base_dir(base, where)
         if substitutions is not None:
             _substitute_tree(base, substitutions, where)
         if _provides_entity(base.ref, base_dir):
