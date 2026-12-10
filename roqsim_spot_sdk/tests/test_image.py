@@ -41,7 +41,7 @@ def test_fifteen_sources_with_the_stations_intrinsics(images):
     assert set(sources) == {f"{s}_{x}" for s in STATIONS for x in SUFFIXES}
     fisheye = sources["frontleft_fisheye_image"]
     assert (fisheye.cols, fisheye.rows) == (640, 480)
-    assert fisheye.pinhole.intrinsics.focal_length.x == pytest.approx(257.487)
+    assert fisheye.pinhole.intrinsics.focal_length.x == pytest.approx(330.27)  # spot_body_camera.xml
     depth = sources["frontleft_depth"]
     assert (depth.cols, depth.rows, depth.depth_scale) == (424, 240, 1000.0)
     assert depth.image_type == image_pb2.ImageSource.IMAGE_TYPE_DEPTH
