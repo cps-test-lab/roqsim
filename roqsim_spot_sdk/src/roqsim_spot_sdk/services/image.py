@@ -209,7 +209,11 @@ def _encode(request, source: Source, frame) -> tuple[int, bytes, int, int, int, 
     from PIL import Image as PILImage
 
     if source.depth:
-        pixels = data.astype(np.uint16)
+        if frame.encoding == "32FC1":  # metres, inf or nan for no return: millimetres, 0 for none
+            mm = np.where(np.isfinite(data) & (data > 0), np.rint(data * 1000.0), 0.0)
+            pixels = np.clip(mm, 0, np.iinfo(np.uint16).max).astype(np.uint16)
+        else:
+            pixels = data.astype(np.uint16)
     elif chosen == IMG.PIXEL_FORMAT_GREYSCALE_U8:
         if data.ndim == 3:
             rgb = data[..., ::-1] if frame.encoding == "bgr8" else data

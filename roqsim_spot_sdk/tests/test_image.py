@@ -168,3 +168,25 @@ def test_a_reset_ends_a_wait_for_a_frame_and_releases_its_claim(images):
         assert claims == 0
     finally:
         running.resume()
+
+
+def test_float_depth_in_metres_is_served_in_millimetres():
+    from types import SimpleNamespace
+
+    from bosdyn.api import image_pb2
+
+    from roqsim_spot_sdk.services.image import _encode
+
+    img = image_pb2.Image
+    source = SimpleNamespace(
+        depth=True,
+        proto=SimpleNamespace(
+            pixel_formats=[img.PIXEL_FORMAT_DEPTH_U16], image_formats=[img.FORMAT_RAW]
+        ),
+    )
+    metres = np.array([[0.353, 1.5, 4.0], [np.inf, np.nan, 0.0]], dtype=np.float32)
+    frame = SimpleNamespace(data=metres, encoding="32FC1")
+    status, payload, cols, rows, _fmt, _pix = _encode(image_pb2.ImageRequest(), source, frame)
+    assert status == image_pb2.ImageResponse.STATUS_OK
+    served = np.frombuffer(payload, dtype="<u2").reshape(rows, cols)
+    assert served.tolist() == [[353, 1500, 4000], [0, 0, 0]]
