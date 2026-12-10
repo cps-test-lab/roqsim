@@ -201,8 +201,8 @@ simulation -- a command, a state read, an image claim -- waits 5 s for the physi
 it between steps or, while paused, in the driver's idle loop. A simulator that neither steps nor idles
 in that time answers ``CODE_INTERNAL_SERVER_ERROR``, and the request is cancelled: it is not carried
 out once the simulation comes back. A power command is answered at once, as the robot answers it,
-and its feedback says it is in progress; one the simulation has not run within the same 5 s is
-dropped, and its feedback then answers ``STATUS_INTERNAL_ERROR``. A velocity's end time is turned
+and its feedback says it is in progress, for as long as the simulation stalls; one it reaches only
+after the same 5 s is dropped then, and its feedback answers ``STATUS_INTERNAL_ERROR``. A velocity's end time is turned
 into simulation time when the command is carried out, so a reset in between cannot shift it.
 
 Not checked against a real Spot
