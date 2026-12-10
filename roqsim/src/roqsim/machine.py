@@ -741,22 +741,24 @@ class MachinePlugin(Plugin):
         return float(ramp[0]) if ramp is not None else float(self._cmd[name])
 
     def position(self, name: str) -> float:
-        """Where an actuator's joint is now."""
-        return float(self._ctx.data.qpos[self._actuators[name].qadr])
+        """Where an actuator's joint is at the instant the step's outputs describe
+        (``ctx.step_start``): the step just taken's start, its end under rk4."""
+        return float(self._ctx.step_start.qpos[self._actuators[name].qadr])
 
     def reached(self, name: str, still: bool = False) -> bool:
-        """Whether ``name`` has arrived where it was sent (and, with ``still``, is at rest)."""
+        """Whether ``name`` has arrived where it was sent (and, with ``still``, is at rest), judged
+        at the instant the step's outputs describe (``ctx.step_start``), as they are."""
         self._check_driven(name)
         if name in self._ramps:
             return False
         act = self._actuators.get(name)
         if act is None:
             return True  # a setpoint is where its target is
-        d = self._ctx.data
+        start = self._ctx.step_start
         # Where the servo's target would hold it: a loaded joint settles short of its target by its
         # standing offset, and has arrived there; only something else stopping it leaves a gap.
-        near = abs(self._standing_target(act) - self._cmd[name]) <= self.REACHED
-        return near and (not still or abs(float(d.qvel[act.dadr])) <= self.STOPPED_SPEED)
+        near = abs(self._standing_target(act, start.qpos) - self._cmd[name]) <= self.REACHED
+        return near and (not still or abs(float(start.qvel[act.dadr])) <= self.STOPPED_SPEED)
 
     def at_home(self, *names: str) -> bool:
         """Whether each of ``names`` (all, by default) stands at its home and is at rest."""
@@ -776,23 +778,25 @@ class MachinePlugin(Plugin):
                 f"{sorted([*self._actuators, *self.SETPOINTS]) or 'nothing'})"
             )
 
-    def _standing_target(self, act: _Actuator) -> float:
-        """The target that holds ``act``'s joint where it stands: its position plus the servo's
-        standing offset under the load it carries (the force the servo supplies, gravity and the
-        bias forces less what springs and actuator gravity compensation take, over its stiffness).
-        Damping is no load: it acts only while the joint moves, and counting it would put a moving
-        joint's target ahead of it. A load carried through a contact is not seen here either."""
+    def _standing_target(self, act: _Actuator, qpos) -> float:
+        """The target that holds ``act``'s joint where it stands in *qpos*: its position plus the
+        servo's standing offset under the load it carries (the force the servo supplies, gravity
+        and the bias forces less what springs and actuator gravity compensation take, over its
+        stiffness). Damping is no load: it acts only while the joint moves, and counting it would
+        put a moving joint's target ahead of it. A load carried through a contact is not seen here
+        either."""
         m, d = self._ctx.model, self._ctx.data
         dof = act.dadr
         load = float(d.qfrc_bias[dof]) - (float(d.qfrc_passive[dof]) - float(d.qfrc_damper[dof]))
         if m.jnt_actgravcomp[act.jid]:
             load -= float(d.qfrc_gravcomp[dof])
-        return float(d.qpos[act.qadr]) + (load / act.kp if act.kp > 0 else 0.0)
+        return float(qpos[act.qadr]) + (load / act.kp if act.kp > 0 else 0.0)
 
     def _hold_target(self, act: _Actuator) -> float:
         """The target that keeps ``act``'s joint where it stands, in range. Holding at the position
-        alone would let a loaded joint sink by load/kp at every hold."""
-        here = self._standing_target(act)
+        alone would let a loaded joint sink by load/kp at every hold. A command, so it is taken
+        from the state the next step starts from, ``data.qpos``."""
+        here = self._standing_target(act, self._ctx.data.qpos)
         return min(max(here, act.lo), act.hi) if act.limited else here
 
     def _in_range(self, name: str, value: float) -> float:

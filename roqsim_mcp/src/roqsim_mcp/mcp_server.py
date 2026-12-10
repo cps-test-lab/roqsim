@@ -91,7 +91,8 @@ Every model and world row carries `use`, the line to write; a plugin is written 
 `{"error": "..."}` rather than as a tool failure.
 
 - check_world: after writing a world, whether it loads -- every problem at once, each with its stage
-  and a hint. It builds the world out of process and steps nothing.
+  and a hint. It builds the world out of process and steps it only briefly, to warn about outputs
+  that read the step's end (`instants` in the report).
 
 These tools do not start a run; a run is `roqsim sim`. Once one is running, these act on it:
 

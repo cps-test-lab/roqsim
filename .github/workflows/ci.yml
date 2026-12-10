@@ -80,8 +80,7 @@ jobs:
       # skips them, which makes this the only job that measures the review panel's real geometry.
       - name: Install GL libraries, ffmpeg and Tk
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libosmesa6 ffmpeg python3-tk
+          .github/scripts/apt-install.sh libegl1 libgl1 libosmesa6 ffmpeg python3-tk
 
       - name: Create venv and install packages
         run: make venv
@@ -117,8 +116,7 @@ jobs:
       # to ffmpeg. Without them this job fails the render tests while the core job stays green.
       - name: Install dependencies
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
+          .github/scripts/apt-install.sh \
             python3-venv python3-pip python3-colcon-common-extensions \
             libegl1 libgl1 libosmesa6 ffmpeg \
             ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
@@ -156,8 +154,7 @@ jobs:
       # builds worlds with cameras, rendered offscreen with osmesa on a runner.
       - name: Install GL libraries and ffmpeg
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libosmesa6 ffmpeg
+          .github/scripts/apt-install.sh libegl1 libgl1 libosmesa6 ffmpeg
 
       - name: Create venv and install packages
         run: make venv
@@ -182,8 +179,7 @@ jobs:
 
       - name: Install GL libraries and libfranka's build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libosmesa6 \
+          .github/scripts/apt-install.sh libegl1 libgl1 libosmesa6 \
             build-essential cmake libeigen3-dev libpoco-dev libfmt-dev
 
       - name: Create venv and install packages

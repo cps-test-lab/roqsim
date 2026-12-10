@@ -47,6 +47,11 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
   entity pool. Architecture §7, anti-patterns.
 - A plugin implements any subset of `build`, `build_late`, `configure`, `on_reset`, `pre_step`, `post_step`, `shutdown`
   and validates its own config in `validate_config`. Architecture §2–3.
+- **One instant per step.** Every output of a step describes the instant of the poses `mj_step`
+  leaves -- its start under every integrator but rk4, its end under rk4: `data`'s poses and
+  contacts, and `ctx.step_start` for joint state; never `data.qpos`, `qvel` or `act` in `post_step`
+  or an endpoint's reader, and no state write in `post_step`. Stamps stay the step's end.
+  `roqsim check` names what breaks it (`roqsim.instants`). Architecture §2.
 - **A capability is declared by the plugin, never listed in the core.** Consumers ask a class attribute
   (`transport_only`, `provides_world`, `parallel_safe`); a name list in core would silently serve only
   our own plugins. Architecture §3.
