@@ -417,6 +417,18 @@ def test_an_override_naming_nothing_beside_the_world_resolves_as_the_entry_does(
     assert plugins["crate"].config["model"] == "props/spare.xml"
 
 
+@pytest.mark.parametrize("value", ["crate", "."])
+def test_an_override_naming_a_directory_beside_the_world_is_kept_as_written(tmp_path, value):
+    # a prefix or a name is no path, though a directory beside the world may share it
+    parent_dir, child_dir = tmp_path / "lib" / "base", tmp_path / "worlds"
+    parent_dir.mkdir(parents=True)
+    (child_dir / "crate").mkdir(parents=True)
+    _paths_parent(parent_dir)
+    child = _write(child_dir, "child.yaml", "extends: ../lib/base/parent.yaml\n")
+    cfg = load_config(child, {"components": {"crate": {"prefix": value}}})
+    assert next(s for s in cfg.plugins if s.label == "crate").config["prefix"] == value
+
+
 def test_a_base_dir_inside_a_config_is_refused_as_a_sibling(tmp_path):
     _model(tmp_path, "crate")
     world = _write(

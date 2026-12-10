@@ -1183,8 +1183,8 @@ def _anchor_to_world(value: Any, world_dir: Path) -> Any:
 
     For an override on an entry that resolves its paths against another document's directory: the
     override was written for the world being run, where such a path has always been looked up. A
-    string naming nothing there (a model's short name, a ref, a path meant for the entry's own
-    document) is left as written.
+    string naming no file there (a model's short name, a ref, a prefix or a name that a directory
+    beside the world happens to share, a path meant for the entry's own document) is left as written.
     """
     if isinstance(value, dict):
         return {k: _anchor_to_world(v, world_dir) for k, v in value.items()}
@@ -1192,7 +1192,7 @@ def _anchor_to_world(value: Any, world_dir: Path) -> Any:
         return [_anchor_to_world(v, world_dir) for v in value]
     if isinstance(value, str) and value and ":" not in value and not Path(value).is_absolute():
         candidate = world_dir / value
-        if candidate.exists():
+        if candidate.is_file():
             return str(candidate.resolve())
     return value
 

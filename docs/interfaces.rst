@@ -449,9 +449,9 @@ config, or on a model manifest's entry (which resolves where its spawn does), it
 
 An override (``--set``, ``--override``, a scenario's ``world_overrides``) belongs to the run: a
 relative path it gives an inherited entry names a file beside the world being run, and is written
-into the entry as that file's absolute path. A value naming nothing there -- a model's short name, a
-ref, a path meant for the entry's own document -- is kept as written and resolves where the entry
-does.
+into the entry as that file's absolute path. A value naming no file there -- a model's short name, a
+ref, a prefix a directory beside the world happens to share, a path meant for the entry's own
+document -- is kept as written and resolves where the entry does.
 
 ``disable`` selectors match an entry's label -- its reserved ``name:``, else its plugin ref -- and
 set ``enabled: false`` on it, so the entry stays in the document, addressable and in the run's
