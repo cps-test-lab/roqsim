@@ -124,7 +124,7 @@ def test_the_endpoints_drive_the_same_modes():
 
 
 @needs_policy
-def test_the_default_start_walks_from_the_reset_as_before():
+def test_the_default_start_walks_from_the_reset():
     engine = _engine()
     try:
         spot = engine.ctx.blackboard.get("spot:r")
@@ -174,8 +174,8 @@ def test_the_sit_and_stand_ramps_keep_the_joint_velocity_limits():
         engine.shutdown()
 
 
-#: Speeds and walking times at which folding mid-stride overturned the robot before a sit stopped it
-#: first (seed 1): it ended on its back with ``sitting`` true.
+#: Speeds and walking times at which folding the legs mid-stride, without first coming to rest,
+#: overturns the robot (seed 1): it ends on its back with ``sitting`` true.
 OVERTURNED_MID_STRIDE = [(0.3, 2.5), (0.6, 1.0), (1.2, 1.73), (1.5, 1.37)]
 
 
@@ -197,8 +197,8 @@ def test_a_sit_while_walking_comes_to_rest_first_and_ends_upright(speed, walked)
         engine.shutdown()
 
 
-#: Speeds and walking times at which a power cut, a power-on and a stand overturned the robot
-#: before a stand from where the legs fell folded them into the sit pose first (seed 1).
+#: Speeds and walking times at which a power cut, a power-on and a ramp from where the legs fell
+#: straight to the stance overturn the robot (seed 1).
 OVERTURNED_STANDING_FROM_A_FALL = [(1.0, 1.0), (1.2, 1.0), (1.5, 1.5), (1.5, 2.0)]
 
 
