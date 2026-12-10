@@ -35,6 +35,7 @@ sits rather than a config key::
       max_lateral_vel: 0.5         # |vy| clamp (m/s)
       max_angular_vel: 1.0         # |yaw_rate| clamp (rad/s)
       cmd_vel_timeout: 0.0         # s; > 0 stops the robot when no command arrives for this long
+      odom_orientation: planar     # planar: odom states heading only; full: roll and pitch too
       test_cmd: [0.4, 0.0, 0.0]    # optional [vx, vy, w] applied every tick (standalone demo)
       station_keeping: true        # hold position when commanded to stop (see below)
       station_gain: [2.5, 2.5, 2.0]  # P gains on [x, y, yaw] error -> body-frame twist
@@ -83,7 +84,7 @@ import yaml
 
 from roqsim import endpoint
 from roqsim.context import RobotHandle, SimContext
-from roqsim.odometry import CommandWatchdog, SpawnFrame, planar_odom
+from roqsim.odometry import CommandWatchdog, OdomOrientation, SpawnFrame, planar_odom
 from roqsim.plugin import Plugin
 from roqsim.policy import ObservationState, PolicySpec
 from roqsim.pose import yaw_of
@@ -184,6 +185,7 @@ class G1LocomotionPlugin(Plugin):
         self._cmd = np.zeros(3, dtype=np.float32)
         self.watchdog = CommandWatchdog.from_config(self.config)
         self._odom_frame = SpawnFrame()
+        self._odom_orientation = OdomOrientation.from_config(self.config)
 
         # Station keeping: hold the pose the robot was standing at when the command went to zero.
         self.station_keeping = bool(self.config.get("station_keeping", False))
@@ -236,6 +238,7 @@ class G1LocomotionPlugin(Plugin):
         if "test_cmd" in config and len(config["test_cmd"]) != 3:
             errors.append("'test_cmd' must be [vx, vy, w]")
         errors += CommandWatchdog.validate(config)
+        errors += OdomOrientation.validate(config)
         if "station_gain" in config and len(config["station_gain"]) != 3:
             errors.append("'station_gain' must be [x, y, yaw] gains")
         if "station_deadband" in config and len(config["station_deadband"]) != 2:
@@ -366,9 +369,12 @@ class G1LocomotionPlugin(Plugin):
 
     @endpoint.out(rate=50.0, ros2={"emit_tf": True})
     def odom(self) -> Odometry:
-        """The pelvis's pose and twist from the spawn pose; z is its height, about 0.7 m."""
-        x, y, yaw, vx, vy, w, z = self.read_odom()
-        return Odometry.planar(x, y, yaw, vx, vy, w, z=z)
+        """The pelvis's pose and twist from the spawn pose; z is its height, about 0.7 m. Level
+        unless ``odom_orientation`` is ``full``."""
+        ctx = self._ctx
+        return self._odom_orientation.odometry(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     @endpoint.out(rate=50.0)
     def joint_states(self) -> JointState:
