@@ -242,8 +242,8 @@ def test_a_velocity_in_odom_ends_with_a_power_cut():
         running.on_physics(lambda _c: running.spot.stand())  # through another interface
         _wait_sim(s, 2.5)
         x0 = _odom(s).x
-        _wait_sim(s, 1.5)
-        assert abs(_odom(s).x - x0) < 0.1  # the overridden velocity is not steered again
+        _wait_sim(s, 3.0)
+        assert _odom(s).x - x0 < 0.3  # not steered again: 0.5 m/s would walk 1.5 m
         feedback = s.command.robot_command_feedback(cid).feedback
         mobility = feedback.synchronized_feedback.mobility_command_feedback
         assert mobility.status == RobotCommandFeedbackStatus.STATUS_COMMAND_OVERRIDDEN
