@@ -322,6 +322,8 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
                 return "not powered"
             if needs_power and not self.robot.power.released():
                 return "estopped"  # the motors are on their way off: a sit before the cut
+            if needs_power and self.robot.power.settling:
+                return "powering off"  # a safe power off sits the robot, then cuts the motors
             if record.end_ns is not None:
                 # Here, not on the worker: a reset in between moves the robot clock's run offset.
                 record.until = self.robot.clock.sim_time_of(record.end_ns)
@@ -337,6 +339,10 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
         if command_id == "estopped":
             response.status = Response.STATUS_NOT_POWERED_ON
             response.message = "the e-stop is not released: the motors are being cut"
+            return
+        if command_id == "powering off":
+            response.status = Response.STATUS_NOT_POWERED_ON
+            response.message = "the motors are powering off: the robot sits, then they are cut"
             return
         if command_id == "expired":
             response.status = Response.STATUS_EXPIRED

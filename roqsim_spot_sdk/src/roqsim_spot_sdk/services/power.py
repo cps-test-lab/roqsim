@@ -78,8 +78,11 @@ class PowerControl:
     #: Power commands remembered for their feedback; the oldest finished ones are forgotten.
     KEPT = 64
 
-    def command(self, on: bool) -> int:
-        asked = self.robot.estop.stops(monotonic())  # a stop after this refuses the power-on
+    def command(self, on: bool, asked: state.Stops | None = None) -> int:
+        """Post a power command; ``asked``, the stops counted when it was asked for, refuses a
+        power-on any later stop."""
+        if asked is None:
+            asked = self.robot.estop.stops(monotonic())
         sent = monotonic()
         future = self.robot.ctx.submit(lambda _ctx: self._power(on, asked, sent))
         command_id = next(self._ids)
@@ -120,6 +123,8 @@ class PowerControl:
             or self.robot.estop.stops(monotonic()).total > asked.total
         ):
             raise Estopped("the e-stop stopped the robot after the power-on was asked for")
+        if on:
+            self.settling = False  # a power-on the e-stop allows ends a sit before the cut
         self.posture = self.robot.spot.motor_power(on)
         return self.posture
 
@@ -210,6 +215,8 @@ class PowerServicer(power_service_pb2_grpc.PowerServiceServicer):
         if not lease.check(self.robot, request.lease, response.lease_use_result):
             response.status = power_pb2.STATUS_UNKNOWN
             return
+        # Read before the level, so a stop and release in between still refuses the power-on.
+        asked = self.robot.estop.stops(monotonic())
         if request.request == Request.REQUEST_ON_MOTORS:
             if self.robot.estop.level(monotonic()) != state.NONE:
                 response.status = power_pb2.STATUS_ESTOPPED
@@ -222,7 +229,7 @@ class PowerServicer(power_service_pb2_grpc.PowerServiceServicer):
                 f"{Request.Request.Name(request.request)} is not simulated: roqsim powers the leg "
                 "motors on and off only"
             )
-        response.power_command_id = self.robot.power.command(on)
+        response.power_command_id = self.robot.power.command(on, asked)
         response.status = power_pb2.STATUS_IN_PROGRESS
 
     @rpc(power_pb2.PowerCommandFeedbackResponse)

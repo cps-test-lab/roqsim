@@ -131,7 +131,9 @@ onto the floor -- and ``SETTLE_THEN_CUT`` sits it first. A stop released before 
 lapse followed by a valid check-in, still stops it, and the motors stay off until a new power-on; a
 power-on asked for before the stop is refused. A sit before a cut -- ``SETTLE_THEN_CUT``, a safe
 power off -- brings a walking robot to rest first, as ``spot_locomotion``'s sit does, and cuts the
-motors where the robot is if it has not sat within 6 s. The server checks every 50 ms, so all of
+motors where the robot is if it has not sat within 6 s. While it does, a stand, a sit or a velocity
+is refused (``NotPoweredOnError``); a power-on the e-stop allows ends it and keeps the motors on. The
+server checks every 50 ms, so all of
 this happens while nothing steps or asks. Lease staleness and e-stop timeouts are about whether
 a client still talks, and run on the wall clock.
 
@@ -227,6 +229,9 @@ These were chosen with no robot to compare against:
   safe power off takes;
 * every error text and message;
 * that a robot with no e-stop endpoint configured reports ``ESTOP_LEVEL_CUT``;
+* that an endpoint missing its timeout cuts the motors at once: its ``cut_power_timeout`` is kept and
+  reported, not waited for while the robot sits;
+* that a command during a safe power off is refused, and that a power-on ends the sit before the cut;
 * the lease's stale time (5 s), and that the body has no ``mobility`` sub-resource to lease;
 * the authority names other than ``auth``, ``api`` and ``id.spot.robot``, which the SDK hard-codes;
 * how many time-sync round trips a robot wants before its estimate is ``STATUS_OK`` (three here);

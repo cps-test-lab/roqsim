@@ -205,6 +205,25 @@ def test_commands_with_the_motors_off_are_refused_and_safe_power_off_sits_first(
     session.robot.power_on(timeout_sec=10)
 
 
+def test_a_command_during_a_safe_power_off_is_refused_and_a_power_on_ends_it():
+    from bosdyn.client.robot_command import NotPoweredOnError, RobotCommandBuilder
+
+    running = RunningWorld(world())
+    s = Session(running)
+    try:
+        s.stand()
+        s.command.robot_command(RobotCommandBuilder.safe_power_off_command())
+        with pytest.raises(NotPoweredOnError):  # the robot sits, then the motors are cut
+            s.command.robot_command(RobotCommandBuilder.synchro_stand_command())
+        s.robot.power_on(timeout_sec=10)  # a new power-on ends the sit before the cut
+        _wait_sim(s, 7.0)  # past the longest a sit before a cut may take
+        assert running.on_physics(lambda _c: running.spot.posture()).motors
+        s.command.robot_command(RobotCommandBuilder.synchro_stand_command())
+    finally:
+        s.close()
+        running.close()
+
+
 def test_a_settle_then_cut_refuses_commands_and_sits_before_the_cut():
     from bosdyn.client.robot_command import NotPoweredOnError, RobotCommandBuilder
 
