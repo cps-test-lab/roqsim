@@ -449,8 +449,7 @@ a document, an entry an override adds, a model manifest's entry, or a plugin's c
 refused. An entry the world itself declares resolves against the world's own directory.
 
 An override (``--set``, ``--override``, a scenario's ``world_overrides``) belongs to the run: a
-relative path it gives resolves beside the world being run, as it always has, also on an inherited
-entry. The value is kept as written; the entry records, for each key an override set, the world's
+relative path it gives resolves beside the world being run, also on an inherited entry. The value is kept as written; the entry records, for each key an override set, the world's
 directory (``key_dirs`` in the run's record), and a plugin resolves a file key through
 ``Plugin.dir_for(key)``, which answers that directory for an overridden key and the entry's own for
 the rest. So ``--set components.scene.output_dir=results`` writes beside the world being run, while

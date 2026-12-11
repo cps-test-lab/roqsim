@@ -315,7 +315,7 @@ def test_an_inherited_entry_resolves_its_paths_against_the_document_that_declare
         """,
     )
     cfg = load_config(child)
-    # refused before: props/crate.xml and plugins/marker.py were looked up beside child.yaml
+    # props/crate.xml and plugins/marker.py are the parent's: beside child.yaml there are none
     plugins = instantiate_plugins(cfg)
     dirs = {p.label: p.base_dir for p in plugins}
     assert dirs["crate"] == dirs["marker"] == parent_dir.resolve()
@@ -398,7 +398,7 @@ def test_an_override_on_an_inherited_entry_resolves_beside_the_world_being_run(t
 
         doc = _write(tmp_path, "run.yaml", "components:\n  crate:\n    model: props/other.xml\n")
         overrides = overrides_from_files([doc])
-    # refused before: looked up in lib/base
+    # the override's props/other.xml is beside the world being run, not in lib/base
     plugins = {p.label: p for p in instantiate_plugins(load_config(child, overrides))}
     crate = plugins["crate"]
     assert crate.config["model"] == "props/other.xml"  # kept as written
@@ -488,7 +488,7 @@ def test_a_manifest_entry_stating_a_base_dir_is_refused(tmp_path):
         "components:\n  - dummy: {}\n    name: helper\n    base_dir: elsewhere\n"
     )
     spawn = PluginSpec(ref="spawn_robot", name="robo", config={"model": "props/robo.xml"})
-    # dropped before: merged into the injected entry without it
+    # stated in a manifest, it is refused rather than merged into the injected entry
     with pytest.raises(
         PluginError, match="'helper' states 'base_dir:', which a manifest entry cannot"
     ):

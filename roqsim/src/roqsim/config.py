@@ -508,10 +508,12 @@ class SimConfig:
 
     @classmethod
     def from_record(cls, record: dict) -> SimConfig:
-        """Rebuild a config from :meth:`as_record`, without resolving anything.
+        """Rebuild a config from :meth:`as_record`.
 
         The components are already flat and in build order, and each already knows its entity -- so
-        this is a read, and nothing here can disagree with what the run actually had.
+        this is a read, and nothing here can disagree with what the run actually had. The one thing
+        it resolves is an entry's ``<package>:<dir>`` ``base_dir``, which raises ``PluginError``
+        where that package is not installed.
         """
         specs = [
             PluginSpec(
