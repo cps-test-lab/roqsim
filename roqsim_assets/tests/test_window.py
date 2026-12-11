@@ -144,3 +144,11 @@ def test_validate_config_refuses_a_sill_below_the_floor(tmp_path):
     for bad, expect in (({"sill": -0.1}, "'sill' must be >= 0"), ({"sill": "low"}, "a number")):
         assert any(expect in e for e in WindowPlugin(bad).validate_config(bad))
     assert WindowPlugin({"sill": 0.0}).validate_config({"sill": 0.0}) == []
+
+
+def test_glass_thicker_than_the_window_is_deep_is_flagged():
+    from roqsim_assets.plugins.window import WindowPlugin
+
+    bad = {"depth": 0.02, "glass": 0.03}
+    errors = " ".join(WindowPlugin(bad).validate_config(bad))
+    assert "'glass' (0.03 m) is thicker than the window's 'depth' (0.02 m)" in errors

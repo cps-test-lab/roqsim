@@ -135,6 +135,13 @@ class WindowPlugin(Plugin):
             extent = self._float(config.get(key, getattr(self, key)), getattr(self, key))
             if border > 0 and extent > 0 and 2 * border >= extent:
                 errors.append(f"'frame' ({border:g} m) leaves no glass in a {extent:g} m '{key}'")
+        # the glass sits in the frame's depth: thicker, it would stand out of both its faces
+        glass = self._float(config.get("glass", self.glass), self.glass)
+        deep = self._float(config.get("depth", self.depth), self.depth)
+        if glass > 0 and deep > 0 and glass > deep:
+            errors.append(
+                f"'glass' ({glass:g} m) is thicker than the window's 'depth' ({deep:g} m)"
+            )
         for key in ("color", "glass_color"):
             if key in config and self._rgba(config[key]) is None:
                 errors.append(f"'{key}' must be [r, g, b] or [r, g, b, a] numbers")

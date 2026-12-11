@@ -144,6 +144,7 @@ _WINDOW_FORWARDED_KEYS = (
 )
 _WINDOW_MAP_KEYS = ("skip", "name", "prefix", *_WINDOW_FORWARDED_KEYS)
 _WINDOW_FRAME_M = 0.05  # the window plugin's default frame border
+_WINDOW_GLASS_M = 0.012  # the window plugin's default glass thickness
 _JOINT_TOL = 1e-6  # m: a window this much narrower than its opening was not shortened
 #: m: how far a door leaf hangs proud of its wall's face, so it swings clear of the reveal. The door
 #: plugin's own default (0.06 m from the centreline) is this on the generator's default 0.1 m wall.
@@ -346,7 +347,9 @@ def opening_placements(
     window that leaves no glass inside its frame raises ``ValueError``. Its doors-map entry may set the look
     (``depth``, ``frame``, ``glass``, ``color``, ``glass_color``, ``specular``, ``shininess``,
     ``glass_specular``, ``glass_shininess``), ``name`` and ``prefix``, or ``skip``. A ``depth`` under
-    the wall's thickness leaves the reveal to the wall, for a shallow frame set in it.
+    the wall's thickness leaves the reveal to the wall, for a shallow frame set in it; it is no
+    shallower than the ``glass`` it holds, and the glass no thicker than the depth the wall leaves,
+    or ``ValueError`` names the opening.
 
     A door gets a swing leaf through the ``door`` plugin; ``hinge_side`` / ``swing`` / ``home`` /
     ``model`` / ``controllable`` come from ``doors_map[id]`` (defaults: a passive, closed wooden door
@@ -393,17 +396,30 @@ def opening_placements(
             # a default head on a wall lower than it is the wall top, as wall_pieces cuts it
             width = t1 - t0 - 2 * JOINT_INSET_M
             height = min(op.height_m, ceiling_h) - op.sill_m
+            # the glass, and the depth that holds it: the glass no thicker than the unit is deep,
+            # the unit no deeper than the wall, 1 mm inside each face
+            most = round(depth, 6)
+            glass = entry.get("glass", _WINDOW_GLASS_M)
+            if (
+                isinstance(glass, bool)
+                or not isinstance(glass, int | float)
+                or not 0 < glass <= most
+            ):
+                raise ValueError(
+                    f"door {did}: a window's glass must be a number above 0 and up to {most:g} m, "
+                    f"inside its {thick:g} m wall, not {glass!r}"
+                )
             if "depth" in entry:
                 # against the default as it is written, so the value it writes itself passes
-                stated, most = entry["depth"], round(depth, 6)
+                stated = entry["depth"]
                 if (
                     isinstance(stated, bool)
                     or not isinstance(stated, int | float)
-                    or not 0 < stated <= most
+                    or not glass <= stated <= most
                 ):
                     raise ValueError(
-                        f"door {did}: a window's depth must be a number above 0 and up to "
-                        f"{most:g} m, inside its {thick:g} m wall, not {stated!r}"
+                        f"door {did}: a window's depth must be a number from its glass, {glass:g} "
+                        f"m, up to {most:g} m, inside its {thick:g} m wall, not {stated!r}"
                     )
             frame = float(entry.get("frame", _WINDOW_FRAME_M))
             if min(width, height) <= 2 * frame:

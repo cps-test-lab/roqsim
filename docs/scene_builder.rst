@@ -262,7 +262,8 @@ version 2 added), else at ``version`` 1; an older sketch still reads::
   - a **window** (``"kind": "window"``) gets the parametric ``window`` plugin, sized from the opening
     itself: its width, sill and head, and the wall's thickness, 1 mm short at each side (at a
     corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``depth``
-    (up to that default, shallower for a frame set in the wall's reveal), ``frame``, ``glass``,
+    (from its ``glass`` up to that default, shallower for a frame set in the wall's reveal),
+    ``frame``, ``glass`` (no thicker than that depth),
     ``color``, ``glass_color``, the frame's and the glass's highlight (``specular``, ``shininess``,
     ``glass_specular``, ``glass_shininess``), ``name`` and ``prefix``.
 

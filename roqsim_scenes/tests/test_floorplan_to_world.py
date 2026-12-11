@@ -819,3 +819,27 @@ def test_a_wall_standing_in_a_window_opening_is_refused(other):
     lines = [_line(1, (0, 0), (4, 0)), other]
     with pytest.raises(ValueError, match=re.escape("door 2: line 2 stands in it")):
         fw.opening_placements(lines, [_window(width_m=1.5)], {}, 2.5, 2.0, wall_thickness=0.1)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"depth": 0.005},  # shallower than the default glass
+        {"depth": 0.03, "glass": 0.04},  # shallower than its own glass
+        {"glass": 0.2},  # glass thicker than the wall leaves room for
+        {"glass": 0},
+        {"glass": "thin"},
+    ],
+)
+def test_a_window_glass_and_depth_hold_each_other_inside_the_wall(entry):
+    lines = [_line(1, (0, 0), (0, 4))]
+    with pytest.raises(ValueError, match=r"door 2: a window's (depth|glass)"):
+        fw.opening_placements(lines, [_window()], {"2": entry}, 2.5, 2.0, wall_thickness=0.15)
+
+
+def test_a_window_as_deep_as_its_glass_is_taken():
+    lines = [_line(1, (0, 0), (0, 4))]
+    (entry,) = fw.opening_placements(
+        lines, [_window()], {"2": {"depth": 0.02, "glass": 0.02}}, 2.5, 2.0, wall_thickness=0.15
+    )
+    assert entry["window"]["depth"] == entry["window"]["glass"] == 0.02
