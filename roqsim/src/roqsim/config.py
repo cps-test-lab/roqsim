@@ -212,6 +212,13 @@ def _refuse_reserved_in_config(ref: str, config: dict | None, where: str) -> Non
     misplaced = sorted(_MISPLACED_IN_CONFIG & set(config or {}))
     if not misplaced:
         return
+    if _BASE_DIR_KEY in misplaced:
+        # not one to move out: as a sibling it is refused too, since only `extends` writes it
+        raise PluginError(
+            f"{where}: '{_BASE_DIR_KEY}' is a reserved sibling key that only 'extends' writes, not "
+            f"config for '{ref}': an entry's paths resolve against the document that declares it. "
+            f"Take it out."
+        )
     key = misplaced[0]
     keys = ", ".join(repr(k) for k in misplaced)
     one = len(misplaced) == 1
@@ -1289,14 +1296,16 @@ def _assign_one(
             f"block has -- a mapping here is read as a path into it instead."
         )
     if config_path[0] in _RESERVED_SIBLINGS:
-        raise PluginError(
-            f"override '{'.'.join(a.path)}' would set '{config_path[0]}', which is "
-            + (
-                f"where '{spec.address}' resolves its paths"
-                if config_path[0] == _BASE_DIR_KEY
-                else f"how '{spec.address}' is addressed"
+        if config_path[0] == _BASE_DIR_KEY:
+            raise PluginError(
+                f"override '{'.'.join(a.path)}' would set '{_BASE_DIR_KEY}', which is where "
+                f"'{spec.address}' resolves its paths and only 'extends' sets: an override's own "
+                f"paths already resolve beside the world being run. Take it out."
             )
-            + " rather than something it configures. Change it in the document."
+        raise PluginError(
+            f"override '{'.'.join(a.path)}' would set '{config_path[0]}', which is how "
+            f"'{spec.address}' is addressed rather than something it configures. Change it in "
+            f"the document."
         )
     node = spec.config
     for depth, key in enumerate(config_path[:-1]):

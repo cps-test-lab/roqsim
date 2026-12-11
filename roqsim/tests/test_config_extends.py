@@ -510,8 +510,17 @@ def test_a_base_dir_inside_a_config_is_refused_as_a_sibling(tmp_path):
             name: crate
         """,
     )
-    with pytest.raises(PluginError, match="'base_dir' is a reserved sibling key"):
+    # not told to move it out to a sibling, where it is refused as well
+    with pytest.raises(PluginError, match="'base_dir' is a reserved sibling key") as err:
         load_config(world)
+    assert "Take it out" in str(err.value) and "out one level" not in str(err.value)
+
+
+def test_an_override_setting_a_base_dir_is_refused_without_pointing_at_the_document(tmp_path):
+    _parent_dir, _child_dir, child = _swap_parent(tmp_path)
+    with pytest.raises(PluginError, match="would set 'base_dir'") as err:
+        load_config(child, {"components": {"crate": {"base_dir": "elsewhere"}}})
+    assert "Take it out" in str(err.value) and "in the document" not in str(err.value)
 
 
 def test_a_manifest_entry_stating_a_base_dir_is_refused(tmp_path):
