@@ -26,6 +26,8 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
 - `roqsim_humanoid/` — humanoids + RL locomotion. `roqsim_mobile`, `roqsim_manipulation`, `roqsim_sensors`.
 - `roqsim_quadruped/` — quadrupeds + RL locomotion. `roqsim_mobile`, `roqsim_sensors`.
 - `roqsim_aerial/` — aerial vehicles, flight control, wind, PX4 SITL (`[px4]`). `roqsim`, `roqsim_sensors`.
+- `roqsim_spot_sdk/` — Boston Dynamics' Spot SDK services (gRPC) for a simulated Spot; depends on the proprietary
+  `bosdyn-api` (`THIRD_PARTY.md`), so no other package depends on it and the images leave it out. `roqsim`, `roqsim_quadruped`, `roqsim_sensors`.
 - `roqsim_nav/` — shared 2D navigation and the `navigator`; no geometry, so any family may use it. `roqsim`.
   Embodiments and local planners plug in via `roqsim_nav.outputs` / `roqsim_nav.avoidance`; nothing branches on their names.
 - `roqsim_motion/` — the humanoid motion core (whole-body IK, hands) and the moves a humanoid's handle starts; no geometry. `roqsim`.
@@ -45,6 +47,11 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
   entity pool. Architecture §7, anti-patterns.
 - A plugin implements any subset of `build`, `build_late`, `configure`, `on_reset`, `pre_step`, `post_step`, `shutdown`
   and validates its own config in `validate_config`. Architecture §2–3.
+- **One instant per step.** Every output of a step describes the instant of the poses `mj_step`
+  leaves -- its start under every integrator but rk4, its end under rk4: `data`'s poses and
+  contacts, and `ctx.step_start` for joint state; never `data.qpos`, `qvel` or `act` in `post_step`
+  or an endpoint's reader, and no state write in `post_step`. Stamps stay the step's end.
+  `roqsim check` names what breaks it (`roqsim.instants`). Architecture §2.
 - **A capability is declared by the plugin, never listed in the core.** Consumers ask a class attribute
   (`transport_only`, `provides_world`, `parallel_safe`); a name list in core would silently serve only
   our own plugins. Architecture §3.

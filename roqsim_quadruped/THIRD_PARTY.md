@@ -27,7 +27,7 @@ no camera extrinsics, sizes or intrinsics: the robot reports them at runtime (Sp
 | --- | --- | --- |
 | Spot SDK, github.com/boston-dynamics/spot-sdk | `04537ddafe0641d1751af3eb9e76cb785fc18594` (5.2.0) | the stations and frames (`docs/concepts/geometry_and_frames.md`, `docs/concepts/about_spot.md`), depth in millimetres (`protos/bosdyn/api/image.proto`), the image rotation that levels each station (`python/examples/get_image/get_image.py` `ROTATION_ANGLE`), the 4 m operating range |
 | spot_ros2, github.com/bdaiinstitute/spot_ros2 | `949feb7b0d702d1923e5b5dd5c0a4a7728ddc88f` | topics, encodings, `camera_info` (plumb_bob, D = 0), QoS, the 15 Hz image rate, frame names; its `spot_description` submodule @ `156d1802bfb117f219dbfce7597d283d5fabc968` for `base_link` at `body` |
-| DARPA SubT Spot model, github.com/osrf/subt `submitted_models/bosdyn_spot` | `083c6a8acb0c25aa1a35e34517e628cd3b52ae77` | each station's position and direction of view, image sizes and intrinsics, the fisheye-to-depth offset -- estimated there from real-robot data, and secondary to the two above: where it disagrees with the SDK's `ROTATION_ANGLE` (the roll of `frontright` and `right`), the SDK wins |
+| A Spot, read through spot_ros2 | -- | each station's pose in `body` (the tf), image sizes and intrinsics (`camera_info`), the fisheye-to-depth offset: one robot's calibration, as it reported it |
 
 ## Locomotion policy — NVIDIA Isaac (NOT committed, fetched locally)
 

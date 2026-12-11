@@ -39,7 +39,8 @@ cut the same openings, and walls meet as the baker joins them: where walls meet 
 crossing or a lintel, no two boxes show a face in one place (``roqsim.floorplan_geometry.wall_pieces``);
 two lines drawn over each other along their length still do. Each wall is as thick as its line's
 ``thickness_m`` (``thickness`` for a line without one), and a sketch's ``columns`` stand as boxes,
-or cylinders where round, from the floor to ``height``.
+or cylinders where round, from the floor to ``height``. A sketch whose ``floor`` is ``outline``
+is refused by name: this plugin lays its ground plane under the whole layout, and an outline floor is baked by ``roqsim scenes floorplan-to-world``.
 
 Any endpoint-producing plugin below accepts an optional ``topics:`` map to set an endpoint's ROS
 topic. An absolute name **hardwires** it, overriding the namespace+default — e.g. ``topics: {image:
@@ -2121,7 +2122,8 @@ computed.
 
 **Transport hints are deviations.** ``ros2=`` gives only what the type's mapping does not: a frame
 id (``frame_id``, ``child_frame_id``), ``stamped`` (``TwistStamped`` for a ``Twist``, ``Pose``
-rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, a ``topic`` other than the
+rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, ``tf`` (a robot's own
+moving frames, on the bridge's TF topic with both ends namespaced), a ``topic`` other than the
 endpoint's name, a ``qos``, a ``field`` of a structure to publish alone, or ``type`` naming a message the type
 maps to by field name (see below). A dict, a callable of the plugin returning one -- for a value
 ``configure`` resolves -- or ``None`` to keep the endpoint off ROS. The control socket
@@ -2160,12 +2162,31 @@ is added with ``ctx.interface.add(Endpoint(...))``. The method never posts to th
 itself: marshalling is the framework's.
 
 **The world renames and tunes.** A plugin's ``topics:`` renames an endpoint (absolute with a leading
-``/``, else under its namespace) and its ``qos:`` sets its quality of service; both are keyed by
-endpoint name and applied by the bridge, so no plugin reads them::
+``/``, else under its namespace), its ``qos:`` sets its quality of service, and its ``frame_ids:``
+the ROS frames it is stamped in -- ``frame_id``, and for an odometry ``child_frame_id`` too, both
+under the namespace. All three are keyed by endpoint name and applied by the framework and the
+bridge, so no plugin reads them::
 
    diff_drive:
      topics: {cmd_vel: /teleop/cmd_vel}
      qos: {odom: sensor_data, cmd_vel: {reliability: best_effort, depth: 1}}
+     frame_ids: {odom: {frame_id: vision, child_frame_id: body}}
+
+``frame_ids:`` wins over a plugin's own key for the same frame, such as a wheeled drive's
+``odom_child_frame``. An odometry's ``child_frame_id`` -- set either way -- may name a frame inside
+the robot's own static chain, as a driver whose odometry places ``body`` rather than ``base_link``
+does. The chain is then rooted there: each static transform from that frame up to the robot's root
+is published the other way round (``body -> base_link``), the same rigid link, and the odometry
+states that frame's pose and twist rather than the root's, so no frame has two parents and every
+frame stands where it did; the log says which chain was turned. An odometry that implies no
+transform only has its pose and twist stated for the frame it names. This happens in the
+simulator, so an in-process reader, a recording and the ROS bridge all see the same tree. A child
+that no transform of the robot places -- a frame another publisher owns -- changes nothing, and a
+``frame_id`` is not checked against any tree. A ``frame_ids:`` naming an endpoint the plugin does not
+register, a ``child_frame_id`` for one that places no child, and one for an endpoint kept off ROS
+fail the world, and so do a child that a sensor's mount transform places, a turn that would give
+such a mount's frame a second parent, and a child away from the root of an odometry whose value is
+not an ``Odometry``.
 
 Custom types and QoS
 ~~~~~~~~~~~~~~~~~~~~
@@ -2264,8 +2285,8 @@ own transport thread (``px4_sitl``'s socket reader posts what it received; that 
      - --
    * - ``roqsim_humanoid``, ``roqsim_quadruped``, ``roqsim_aerial``, ``roqsim_walker``,
        ``roqsim_nav``, ``roqsim_assets``
-     - ``g1_locomotion``, ``oli_locomotion``, ``spot_locomotion`` (``cmd_vel``; ``odom``,
-       ``joint_states``), ``agibot_g2_controller`` (``joint_states``; ``joint_command``),
+     - ``g1_locomotion``, ``oli_locomotion``, ``spot_locomotion`` (``cmd_vel``, ``stand``, ``sit``,
+       ``motor_power``; ``odom``, ``joint_states``, ``posture``), ``agibot_g2_controller`` (``joint_states``; ``joint_command``),
        ``quadrotor_controller`` (``cmd_pos``; ``odom``), ``multirotor_motors`` (``motor_cmd``),
        ``walker`` (``play``, ``stop_clip``, ``look_at``;
        ``body_poses``, ``clips``), ``navigator`` (its route commands), ``conveyor`` (``speed``,
@@ -2373,13 +2394,26 @@ exists for the consumer that needs a passive joint -- a suspension travel, a cas
 the **same** message as the wheels: the core ``joint_state_publisher`` publishes every hinge and
 slide joint of the entity in one message, the way ``ros2_control``'s ``joint_state_broadcaster``
 does, and the base's own two-joint message is then switched off rather than left to interleave
-with it::
+with it. Either message carries the joints as the step started (``ctx.step_start``), the instant
+of the step's odometry, poses and scan::
 
    - spawn_robot: {model: turtlebot4}
      name: robot
      components:
        - diff_drive: {publish_joint_states: false}
        - joint_state_publisher: {rate_hz: 62}      # every joint, names without the spawn prefix
+
+A robot's moving links reach TF through the core ``link_tf``: every body of the entity with a joint
+of its own, each as a transform from its parent, live, on the bridge's TF topic with both frames
+under the robot's namespace -- what a driver or ``robot_state_publisher`` would publish, without a
+URDF. ``links`` renames a body to the frame a stack expects; Spot's manifest uses it for
+``spot_ros2``'s leg names. A world that runs its own ``robot_state_publisher`` switches it off
+(``enabled: false``), since two publishers of one link conflict::
+
+   - spawn_robot: {model: my_robot}
+     name: robot
+     components:
+       - link_tf: {rate_hz: 50, links: {base_link: body, fl_hip: front_left_hip}}
 
 The command's message type is the stack's choice, not the base's, so it stays a world key:
 ``stamped_cmd_vel: true`` where the stack publishes a ``TwistStamped`` -- a TurtleBot 4's own nav2
@@ -2551,9 +2585,23 @@ first ``odom`` message reads ``(0, 0, 0)`` whatever the world's ``pose:``, and d
 as ``+x`` whatever the spawn heading. A wheeled base integrates its wheels from zero, so its
 odometry drifts as wheel odometry does. A legged controller reads its base pose from the simulator
 and states it relative to the spawn pose, so its odometry is exact, and its ``z`` stays the base
-height, so ``base_link`` stands where the robot does. The true pose is not in ``odom``: it is the
+height, so ``base_link`` stands where the robot does. Its ``odom`` is level by default, heading only,
+as a 2D stack expects; ``odom_orientation: full`` on a legged controller (``spot_locomotion``,
+``g1_locomotion``, ``oli_locomotion``) states the body's roll and pitch as well, and the twist in
+the body frame, for a 3D mapping stack whose sensors see the body tilt
+(:class:`roqsim.odometry.OdomOrientation`). The true pose is not in ``odom``: it is the
 core pose endpoint ``sim/entities/<name>/pose`` and the run's recording (:doc:`ground_truth`). A ``map -> odom`` identity is therefore right
 only for a robot spawned at the map origin facing ``+x``.
+
+**Odometry describes the instant of its stamp's other outputs** (architecture §2, "One instant per
+step"): the step's start, or its end under ``rk4``. A wheeled base reads its wheels and steering at
+that instant (``ctx.step_start``) and adds each step's velocity of it times ``dt``. Every
+integrator but ``rk4`` updates positions semi-implicitly, reaching the start pose the same way, so
+``odom``, ``joint_states``, the scan and the ground truth of one stamp describe one instant, one
+physics step before the stamp; under ``rk4`` the sum reaches the poses' instant to first order in
+``dt``. A legged base's pose is the body pose ``mj_step`` left and its twist that instant's
+(:func:`roqsim.odometry.planar_odom` takes both), and the quadrotor senses its ``odom`` after the
+step for the same reason.
 
 **A command expires.** ``cmd_vel_timeout`` (seconds of sim time) is how long a command holds; once
 the last one is older, the robot stops, through the same limits as any command to zero; a
@@ -3240,7 +3288,10 @@ What a program has:
   each actuator is held where its joint stands (its servo's standing offset under load kept), and
   each setpoint keeps its value;
 - ``self.value(name)``, ``self.goal(name)``, ``self.position(name)``, ``self.reached(name)``,
-  ``self.at_home(*names)``.
+  ``self.at_home(*names)``. A program runs in ``post_step``, so ``position``, ``reached`` and
+  ``at_home`` -- and every wait built on them -- judge the instant that step's outputs describe
+  (``ctx.step_start``: its start, its end under rk4); a program reading a joint itself
+  reads ``ctx.step_start.qpos``/``qvel`` too (architecture §2, "One instant per step").
 
 ``SETPOINTS = {"speed": "m/s"}`` declares a quantity the plugin applies itself -- read
 ``self.value("speed")`` in its ``pre_step`` after ``super().pre_step(ctx)`` -- that ramps, homes and

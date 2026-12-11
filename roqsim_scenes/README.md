@@ -314,7 +314,7 @@ roqsim scenes floorplan-to-world \
 ### Roofing it: `--ceiling`
 
 By default a generated building has no ceiling — an open plan reads better from above, and that is
-what most worlds want. `--ceiling` adds a concrete slab over the whole plan with its **soffit at
+what most worlds want. `--ceiling` adds a concrete slab over the plan's floor with its **soffit at
 `--ceiling-h`** (`meshes/Ceiling.obj`, a `Ceiling` object in `scene.json`) and pulls the bake's
 overhead light under it, since a light left above a solid slab leaves the room black. Take the roof
 back off at run time with the core `ceiling` plugin, which deletes by height rather than by name:
@@ -325,6 +325,23 @@ back off at run time with the core `ceiling` plugin, which deletes by height rat
 
 List that plugin **last**: it can only remove what the plugins before it built, and what hangs under
 a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built by them.
+
+### The floor's extent: `--floor`
+
+By default the floor and the ceiling cover the walls' bounding rectangle. `--floor outline` makes
+them cover what the walls enclose instead, ending up to 8 cm past their outer faces (as measured;
+5 cm past a face along the 5 cm trace, down to flush where a face runs across it at an angle, and
+up to 11 cm past a wall thinner than 7.5 cm), with no ground plane drawn round them
+(the one under the scene still collides). The outline is traced over whole walls, doorways closed,
+and a wall is traced at least 7.5 cm thick, so a thinner one still closes it.
+
+What it cannot floor cleanly it refuses rather than guesses, naming where: walls that enclose
+nothing; an outline left open by a gap of up to about 1 m, naming the gap; and any wall with the
+outside on both its faces (an open hall beside a closed room, a fin, a wall run on past a corner)
+or any column with the outside all round it, naming them. A corner of any angle is no such wall.
+`--floor rect` builds all of these. A stated floor is kept in the scene's `floorplan.json`
+(`"floor"`), so a rebuild keeps it; scene.json records an outline floor (`"floor": "outline"`, scene
+manifest version 2, which an older bake refuses rather than draw a ground plane round it).
 
 ### The look: `--bake-config`
 

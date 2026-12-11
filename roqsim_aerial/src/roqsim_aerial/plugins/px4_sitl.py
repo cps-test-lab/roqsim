@@ -440,9 +440,14 @@ class Px4SitlPlugin(Plugin):
     def post_step(self, ctx: SimContext) -> None:
         """Send this tick's sensors and, in lockstep, wait for PX4's answer before returning.
 
-        ``post_step`` and not ``pre_step``: the sensors must describe the state the step produced,
-        and the controls that come back are applied by ``multirotor_motors`` on the next tick --
-        which is exactly the one-sample actuation delay a real autopilot has.
+        ``post_step`` and not ``pre_step``: the sensors are read from what ``mj_step`` computed and
+        stamped with the step's end, and the controls that come back are applied by
+        ``multirotor_motors`` on the next tick, which is exactly the one-sample actuation delay a
+        real autopilot has. Under every integrator but ``rk4`` the sensor data and
+        the poses (the barometer's altitude) both describe the state the step started from, the
+        instant of every output of the step (architecture §2, "One instant per step"). Under
+        ``rk4`` the poses are the step's end but the gyro, accelerometer and attitude, sensor data
+        MuJoCo computes in RK4's first stage, are still its start: one step apart in one message.
         """
         self._tick += 1
         if self._conn is None:

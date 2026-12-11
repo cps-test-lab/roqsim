@@ -44,15 +44,17 @@ _VERDICTS = (exit_status.OK, exit_status.BAD_INPUT, exit_status.FINDING)
 def check_world(world: str) -> dict:
     """Load a world as far as it goes and report every problem at once, as ``roqsim check --json``.
 
-    Use it after writing or editing a world, before running it. Nothing is stepped.
+    Use it after writing or editing a world, before running it. Once it loads and resets, the world
+    is stepped briefly to find outputs that read the step's end (``instants``, a warning each).
 
     Args:
         world: a world YAML path, or a ``<package>:<world>`` ref -- what ``roqsim check`` takes.
 
     Returns:
         ``roqsim check``'s report: ``{"target", "ok", "reached", "problems", "warnings", "inputs",
-        "world", "derived"}``. ``ok`` is false when any stage found a problem, each problem naming its
-        ``stage``, ``message`` and ``hint``; ``warnings`` never change ``ok``.
+        "world", "derived", "instants"}``. ``ok`` is false when any stage found a problem, each
+        problem naming its ``stage``, ``message`` and ``hint``; ``warnings`` never change ``ok``.
+        ``instants`` says whether the outputs were judged, in how many steps and how long it took.
 
     Raises:
         ValueError: if ``world`` is empty.

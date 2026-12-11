@@ -59,6 +59,7 @@ def _build(gravity=None):
 def _plugins(model, data):
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
     ctx.entities.add(
         Entity(name="robot", kind="robot", body="base_link", meta={"prefix": "", "namespace": ""})
     )
@@ -84,6 +85,7 @@ def _run(v, w, seconds):
         dd.drive(v, 0.0, w)
         dd.pre_step(ctx)
         body.pre_step(ctx)
+        ctx.step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         dd.post_step(ctx)
         assert np.all(np.isfinite(data.qpos)), f"diverged at t={data.time:.3f}"
