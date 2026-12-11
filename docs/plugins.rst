@@ -2161,12 +2161,31 @@ is added with ``ctx.interface.add(Endpoint(...))``. The method never posts to th
 itself: marshalling is the framework's.
 
 **The world renames and tunes.** A plugin's ``topics:`` renames an endpoint (absolute with a leading
-``/``, else under its namespace) and its ``qos:`` sets its quality of service; both are keyed by
-endpoint name and applied by the bridge, so no plugin reads them::
+``/``, else under its namespace), its ``qos:`` sets its quality of service, and its ``frame_ids:``
+the ROS frames it is stamped in -- ``frame_id``, and for an odometry ``child_frame_id`` too, both
+under the namespace. All three are keyed by endpoint name and applied by the framework and the
+bridge, so no plugin reads them::
 
    diff_drive:
      topics: {cmd_vel: /teleop/cmd_vel}
      qos: {odom: sensor_data, cmd_vel: {reliability: best_effort, depth: 1}}
+     frame_ids: {odom: {frame_id: vision, child_frame_id: body}}
+
+``frame_ids:`` wins over a plugin's own key for the same frame, such as a wheeled drive's
+``odom_child_frame``. An odometry's ``child_frame_id`` -- set either way -- may name a frame inside
+the robot's own static chain, as a driver whose odometry places ``body`` rather than ``base_link``
+does. The chain is then rooted there: each static transform from that frame up to the robot's root
+is published the other way round (``body -> base_link``), the same rigid link, and the odometry
+states that frame's pose and twist rather than the root's, so no frame has two parents and every
+frame stands where it did; the log says which chain was turned. An odometry that implies no
+transform only has its pose and twist stated for the frame it names. This happens in the
+simulator, so an in-process reader, a recording and the ROS bridge all see the same tree. A child
+that no transform of the robot places -- a frame another publisher owns -- changes nothing, and a
+``frame_id`` is not checked against any tree. A ``frame_ids:`` naming an endpoint the plugin does not
+register, a ``child_frame_id`` for one that places no child, and one for an endpoint kept off ROS
+fail the world, and so do a child that a sensor's mount transform places, a turn that would give
+such a mount's frame a second parent, and a child away from the root of an odometry whose value is
+not an ``Odometry``.
 
 Custom types and QoS
 ~~~~~~~~~~~~~~~~~~~~
