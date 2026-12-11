@@ -6,8 +6,8 @@ import textwrap
 
 import pytest
 
-from roqsim.config import instantiate_plugins, load_config
-from roqsim.plugin import PluginError
+from roqsim.config import PluginSpec, instantiate_plugins, load_config
+from roqsim.plugin import Plugin, PluginError
 
 
 def _write(dir_, name: str, text: str):
@@ -462,6 +462,41 @@ def test_a_package_parent_is_recorded_by_reference(tmp_path, monkeypatch):
     assert crate["base_dir"] == "labworlds:"  # found wherever the package is installed
     again = {p.label: p for p in instantiate_plugins(SimConfig.from_record(record))}
     assert again["crate"].base_dir == (pkg / "worlds").resolve()
+
+
+class _Spawner(Plugin):
+    """Stand-in for a spawn plugin: brings in one entry of its own, as a model's manifest does."""
+
+    @classmethod
+    def expand(cls, spec, world, base_dir):
+        return [PluginSpec(ref="dummy", name="helper", config={})]
+
+
+def test_what_a_package_parent_entry_expands_into_is_recorded_by_reference(tmp_path, monkeypatch):
+    from roqsim.config import SimConfig
+
+    pkg = tmp_path / "site" / "spawnworlds"
+    (pkg / "worlds").mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        "import os\nWORLDS_DIR = os.path.join(os.path.dirname(__file__), 'worlds')\n"
+    )
+    _write(
+        pkg / "worlds",
+        "parent.yaml",
+        f"""
+        components:
+          - "{__name__}:_Spawner": {{}}
+            name: spawner
+        """,
+    )
+    monkeypatch.syspath_prepend(str(tmp_path / "site"))
+    child = _write(tmp_path, "child.yaml", "extends: spawnworlds:parent\n")
+    record = load_config(child).as_record()
+    where = {c["name"]: c.get("base_dir") for c in record["components"]}
+    # the entry it brings in is found wherever the package is installed, as its spawn is
+    assert where == {"spawner": "spawnworlds:", "helper": "spawnworlds:"}
+    again = {s.name: s for s in SimConfig.from_record(record).plugins}
+    assert again["helper"].base_dir == (pkg / "worlds").resolve()
 
 
 def test_a_base_dir_inside_a_config_is_refused_as_a_sibling(tmp_path):

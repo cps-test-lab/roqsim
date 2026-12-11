@@ -289,6 +289,15 @@ def entry_dir(spec: PluginSpec, base_dir: Path, key: str | None = None) -> Path:
     return spec.base_dir if spec.base_dir is not None else base_dir
 
 
+def _resolve_where(sub: PluginSpec, owner: PluginSpec) -> None:
+    """Give *sub*, and each entry nested in it, *owner*'s directory where it states none: what an
+    entry expands into resolves, and is recorded, as that entry is -- by ``<package>:<dir>`` ref too."""
+    if sub.base_dir is None:
+        sub.base_dir, sub.base_ref = owner.base_dir, owner.base_ref
+    for child in sub.children:
+        _resolve_where(child, sub)
+
+
 def _is_dir_ref(value: str) -> bool:
     return ":" in value and not Path(value).is_absolute() and not Path(value).exists()
 
@@ -2226,8 +2235,7 @@ def expand_document(
                 subs = cls.expand(spec, world, own)
                 for sub in subs:
                     # what an entry expands into resolves where the entry itself does
-                    if sub.base_dir is None:
-                        sub.base_dir = spec.base_dir
+                    _resolve_where(sub, spec)
                     _check_expansion_chain(inner, sub, entry_dir(sub, base_dir))
             except input_errors() as exc:
                 raise PluginError(_located(str(exc), where, spec.address)) from exc
