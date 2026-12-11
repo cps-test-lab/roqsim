@@ -47,6 +47,8 @@ from . import lease
 
 Response = robot_command_pb2.RobotCommandResponse
 FB = basic_command_pb2.RobotCommandFeedbackStatus
+#: Commands a power cut does not end: they stop the robot, or power it off.
+POWERED_OFF_KINDS = ("safe_power_off", "full_stop", "stop")
 FRAMES = ("body", "flat_body", "odom", "vision")
 #: Gaits the policy walks: AUTO lets the robot choose, and it trots.
 GAITS = {
@@ -180,17 +182,19 @@ class Commands:
         if active is None:
             return
         record = self.records[active]
-        if record.kind != "velocity" or record.frame not in ("odom", "vision"):
+        if record.kind in POWERED_OFF_KINDS:
             return
         if not self.robot.spot.posture().motors:
-            # A power cut overrides the velocity: it is not steered again once the motors are back.
+            # A power cut overrides the command running: it stays overridden once the motors are
+            # back, and a velocity is not steered again.
             with self._lock:
                 record.overridden = True
                 if self.active == active:
                     self.active = None
             return
-        if record.until is not None and ctx.sim_time < record.until:
-            self._drive(record)
+        if record.kind == "velocity" and record.frame in ("odom", "vision"):
+            if record.until is not None and ctx.sim_time < record.until:
+                self._drive(record)
 
     def _reset(self, ctx) -> None:
         with self._lock:
@@ -203,9 +207,7 @@ class Commands:
         if record is None:
             raise Refused(f"no robot command {command_id} was issued by this robot")
         posture = self.robot.spot.posture()
-        ended = record.overridden or (
-            not posture.motors and record.kind not in ("safe_power_off", "full_stop", "stop")
-        )
+        ended = record.overridden or (not posture.motors and record.kind not in POWERED_OFF_KINDS)
         status = FB.STATUS_COMMAND_OVERRIDDEN if ended else FB.STATUS_PROCESSING
         if record.kind in ("safe_power_off", "full_stop"):
             full = out.full_body_feedback
