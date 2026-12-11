@@ -438,8 +438,9 @@ installed, so a run's provenance rebuilds on any machine that has the package. P
 themselves ``extends`` (cycles are rejected).
 
 Every entry a world inherits resolves its paths against the document that declared it, not against
-the child: a ``spawn_model`` model file, a ``./plugins/x.py:Foo`` ref or any file its config names,
-written relative to the parent, keeps naming the parent's file wherever the child lives. Inheritance
+the child: a ``spawn_model`` model file, a ``./plugins/x.py:Foo`` ref or a file its config names
+that the plugin resolves beside its document (``Plugin.dir_for``), written relative to the parent,
+keeps naming the parent's file wherever the child lives. Inheritance
 writes that directory on each inherited entry as its reserved ``base_dir:`` sibling (an entry from
 further up keeps its own), its nested components and what its model's manifest adds resolve there
 too, and a run's record keeps it per component where it differs from the world's: as a
