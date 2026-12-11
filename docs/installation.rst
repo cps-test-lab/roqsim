@@ -18,6 +18,9 @@ roqsim consists of multiple packages:
 * ``roqsim_humanoid`` / ``roqsim_quadruped`` — legged robot families; ``roqsim_aerial`` — aerial
   vehicles and their controllers; ``roqsim_walker`` — kinematic pedestrians (dynamic obstacles, not a
   robot family).
+* ``roqsim_spot_sdk`` — Boston Dynamics' Spot SDK services for a simulated Spot, so a
+  ``bosdyn-client`` program runs against roqsim (:doc:`spot_sdk`). It installs Boston Dynamics'
+  ``bosdyn-api``, which is proprietary under its own licence (``roqsim_spot_sdk/THIRD_PARTY.md``).
 * ``roqsim_nav`` — 2D navigation (A\* over the model's walls, a behaviour tree, the ``navigator``
   plugin), shared by robots, props and walkers.
 * ``roqsim_ros_messages`` — ROS 2 messages without ROS: the converters the ROS 2 bridge publishes
@@ -150,8 +153,8 @@ robot host) with nothing to select by hand:
 
 ``ghcr.io/cps-test-lab/roqsim``
    The lean core: ROS-free, headless MuJoCo, with every package except ``roqsim_quadruped`` and
-   ``roqsim_humanoid`` (they need torch; build with ``INCLUDE_TORCH_PKGS=1`` to add them) and
-   ``roqsim_scene_builder``. ``ENTRYPOINT`` is the ``roqsim`` command tree, so the image is used the
+   ``roqsim_humanoid`` (they need torch; build with ``INCLUDE_TORCH_PKGS=1`` to add them),
+   ``roqsim_scene_builder`` and ``roqsim_spot_sdk``. ``ENTRYPOINT`` is the ``roqsim`` command tree, so the image is used the
    way the CLI is:
 
    .. code-block:: bash
@@ -161,7 +164,8 @@ robot host) with nothing to select by hand:
           sim my_world.yaml --headless --seconds 10
 
 ``ghcr.io/cps-test-lab/roqsim-ros``
-   ROS 2 Jazzy, nav2, MoveIt and rviz2, every package except ``roqsim_scene_builder``, and every
+   ROS 2 Jazzy, nav2, MoveIt and rviz2, every package except ``roqsim_scene_builder`` and
+   ``roqsim_spot_sdk``, and every
    ``ros2_ws`` package colcon-built. Its entrypoint sources ROS and the workspace, then execs what
    you pass:
 
@@ -171,7 +175,8 @@ robot host) with nothing to select by hand:
 
 Neither image lists its packages. ``container/packages.py`` finds them the way the Makefile does and
 names each exclusion with its reason: ``roqsim_scene_builder``'s tools are windows a person answers
-in, and the images are headless. A new package therefore goes into both images with no edit, and
+in, and the images are headless; ``roqsim_spot_sdk`` would bring Boston Dynamics' proprietary SDK
+into an image that is then redistributed. A new package therefore goes into both images with no edit, and
 each build fails if what it installed differs from that set.
 
 Neither image sets ``MUJOCO_GL``: which offscreen backend works is a property of the node the image
