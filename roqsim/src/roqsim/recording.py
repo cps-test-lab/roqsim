@@ -411,8 +411,12 @@ class Recording:
         self._apply_presence(max(prior, 0), ctx, t)
         mujoco.mj_setState(model, self._data, np.asarray(row["s"], dtype=np.float64), STATE_SPEC)
         mujoco.mj_forward(model, self._data)
-        # As mj_step advances it, so the stamp is the run's to the last bit.
         self._data.time = t
+        if ctx is not None:
+            # The state the step started from, as a live step under every integrator but rk4
+            # kept it for its outputs.
+            ctx.step_start.take(self._data)
+        # As mj_step advances it, so the stamp is the run's to the last bit.
         self._data.time += model.opt.timestep
         return Sample(float(self._data.time), int(index), self._data, None, float(row["w"]))
 
@@ -608,6 +612,10 @@ class Recording:
         # step this time falls on, and a rebuilt frame is stamped with it.
         self._data.time = float(row["t"])
         mujoco.mj_forward(model, self._data)
+        if ctx is not None:
+            # A replayed output reads its joint state where a live one does: the restored state, the
+            # instant of the poses mj_forward just computed from it (architecture §2).
+            ctx.step_start.take(self._data)
         if self._run_sensors and ctx is not None:
             self._drive_sensors(ctx)
         cam = None

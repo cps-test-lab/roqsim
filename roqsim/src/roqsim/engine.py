@@ -9,7 +9,8 @@ Lifecycle::
                  spec.compile(); make data;
                  plugin.configure(ctx); mj_forward (the initial state's poses, no time advance)
     reset()   -> mj_resetData; plugin.on_reset(ctx); mj_forward; report an interpenetrating start
-    step()    -> drain posted commands; plugin.pre_step; mj_step; plugin.post_step; snapshot
+    step()    -> drain posted commands; plugin.pre_step; keep the poses' instant (ctx.step_start:
+                 before mj_step, after it under RK4); mj_step; plugin.post_step; snapshot
                  (mj_step1, GravityReaction, mj_step2 when a drive holds a mechanism on a moving base);
                  refused until a reset() has run since setup()
     idle()    -> drain posted commands; mj_forward if any ran (a paused driver, no time advance)
@@ -421,6 +422,7 @@ class Engine:
             self.ctx.model = spec.compile()
         with self._span("make_data"):
             self.ctx.data = mujoco.MjData(self.ctx.model)
+            self.ctx.step_start.bind(self.ctx.model)
         # Before configure, where every camera registers its view; nothing renders until one is due.
         self.ctx.render = RenderService.for_config(self.ctx.model, self.config, logger=self.logger)
         # Lights past the renderer's eight compile and are never drawn; every image of the world is
@@ -480,6 +482,7 @@ class Engine:
             # poses, sensor data and contacts of the initial state, not MjData's zeros, which put
             # every part at the origin. No time passes, and reset() starts from mj_resetData.
             mujoco.mj_forward(self.ctx.model, self.ctx.data)
+            self.ctx.step_start.take(self.ctx.data)
         except BaseException:
             self._shutdown_plugins(configured, " after a configure failed")
             self.ctx.render.close()
@@ -594,6 +597,7 @@ class Engine:
         # command, a presence: until the next step, the derived quantities (site poses, sensor data,
         # contacts) must describe that state and not the one before the plugins ran.
         mujoco.mj_forward(self.ctx.model, self.ctx.data)
+        self.ctx.step_start.take(self.ctx.data)
         # That state is what the trial starts from, so it is where an overlap the solver will blow
         # apart on the first steps is visible -- and the run's own log is where it must be said,
         # since what follows looks like a controller or protocol fault. Reported, never refused.
@@ -617,7 +621,12 @@ class Engine:
         for plugin in self.plugins:
             self._timed(plugin, "pre_step", plugin.pre_step, self.ctx)
         # Between the controllers and the physics: the state this step starts from, as mj_step
-        # receives it, for whoever asked to see it (a recorder's extra state samples).
+        # receives it -- for whoever asked to see it (a recorder's extra state samples) and, unless
+        # the integrator leaves the poses at the step's end, as the instant every output of this
+        # step describes (ctx.step_start).
+        start = self.ctx.step_start
+        if not start.after_step:
+            start.take(self.ctx.data)
         for observe in self.ctx.before_physics:
             observe(self.ctx)
         # 3) physics. In two halves when a drive holds a mechanism on a moving base, so its weight
@@ -636,6 +645,11 @@ class Engine:
             self._timed_physics("mj_step1", mujoco.mj_step1, m, d)
             self._timed_physics("gravity_reaction", self._gravity_reaction.apply, m, d)
             self._timed_physics("mj_step2", mujoco.mj_step2, m, d)
+        # Under RK4 mj_step leaves the poses at the step's end, and the outputs describe that.
+        if start.after_step:
+            start.take(d)
+        for observe in self.ctx.after_physics:
+            observe(self.ctx)
         # 4) the cameras due this tick, as one batch per renderer, read in post_step.
         render = self.ctx.render
         if render.views:
@@ -664,6 +678,7 @@ class Engine:
         ran = self.ctx.drain_commands()
         if ran:
             mujoco.mj_forward(self.ctx.model, self.ctx.data)
+            self.ctx.step_start.take(self.ctx.data)
         return ran
 
     def shutdown(self) -> None:

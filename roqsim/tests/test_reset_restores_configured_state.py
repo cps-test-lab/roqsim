@@ -252,6 +252,11 @@ def _machine_start(engine: Engine, endpoint) -> tuple:
 #: What to write into an ``in`` endpoint, by endpoint name: a value, or ``f(engine, endpoint)``.
 PAYLOADS: dict[str, Any] = {
     "cmd_vel": (0.2, 0.0, 0.3),
+    # spot_locomotion: the motors cut (written first, so the stand and the sit after it are
+    # refused) -- the reset puts it back walking, motors on.
+    "sit": None,
+    "stand": None,
+    "motor_power": False,
     "ackermann_cmd": ({"steering_angle": 0.3, "speed": 0.2},),
     "follow_joint_trajectory": _joint_command,
     "joint_command": _joint_command,
@@ -832,6 +837,10 @@ _FCI_MESSAGE_ID = (
 )
 
 EXEMPT: dict[str, dict[str | None, str]] = {
+    "spot_sdk_server": {
+        None: "a Spot SDK client outlives the run: its token, its lease, its e-stop endpoint, its "
+        "time sync and the robot's clock carry over a reset, as they do over a real robot's sit",
+    },
     "px4_sitl": {
         None: "an autopilot in another process does not reset with the simulation, and the bridge "
         "keeps its link, arming and last controls across the run boundary to match it",

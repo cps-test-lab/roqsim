@@ -39,11 +39,11 @@ looks up a camera from `body`, as it would on the real robot, finds it. A world 
 driver's odometry frames sets `frame_ids: {odom: {frame_id: vision, child_frame_id: body}}` on
 `spot_locomotion`; `base_link` then hangs from `body` instead, as in the driver's tree.
 
-The front pair looks across: `frontleft` sits on the left and looks to the right, 20° down. Every
+The front pair looks across: `frontleft` sits on the left and looks to the right, 21° down. Every
 image arrives rotated as the real one does -- rotating it by the Spot SDK's `ROTATION_ANGLE`
-(frontleft −78°, frontright −102°, right 180°) levels it. Where each pose and lens comes from is in
-the manifest and in `THIRD_PARTY.md`; `tests/test_spot_cameras.py` holds every value as a fixture
-naming its source.
+(frontleft −78°, frontright −102°, right 180°) levels it to within 1.6°. Where each pose and lens
+comes from is in the manifest and in `THIRD_PARTY.md`; `tests/test_spot_cameras.py` holds every
+value as a fixture naming its source.
 
 The stations render on demand: only for a ROS subscriber or an in-process claim, so a run that
 reads no image pays nothing. A world that wants colour bodies sets `color_encoding: bgr8` on a
@@ -55,6 +55,18 @@ The state interface stays roqsim's own (`odom`, `fl_hx` …, nav2's `/scan`), wh
 reads. A world that wants the driver's -- `odometry`, `front_left_hip_x` …, its QoS and its 0.125 s
 command lapse -- renames them through `spot_locomotion`'s `topics:`, `qos:`, `joint_names:` and
 `cmd_vel_timeout:`, as `ros2_ws/src/roqsim_nav2_example/worlds/spot_ros2_interface.yaml` does.
+
+## Motor power, sitting and standing
+
+`spot_locomotion` walks from the reset by default. It also keeps a robot's motor power and posture:
+`motor_power(on)`, `stand()` and `sit()` are commands (`roqsim call robot/spot_locomotion/stand`)
+and calls of the `spot:<entity>` blackboard handle, and `posture` reports the motors, the leg mode
+and whether the body stands or sits, measured on the model. With the motors off the legs go limp;
+a sit brings a walking body to rest under the policy, then ramps the legs into a folded pose in
+1.5 s, and a stand ramps them to the stance before the policy takes over -- through the folded pose
+first where a power cut left them sprawled. `start: powered_off` begins every run sitting with the
+motors off, as a Spot boots; the handle's `power_off_sitting()` does the same from another plugin's
+reset. The handle's `drive(vx, vy, wz, until=t)` takes a velocity that ends at a sim time.
 
 ## Policy weights — fetched, not committed (licensing)
 
