@@ -5,12 +5,13 @@
 # `components:` (it merges into this one, per key); to opt out, set spawn_sensor config
 # `default_plugins: false`. Each entry below attaches to the mount because it is nested under it --
 # there is no ownership key to fill in. `exclude_body: mount` skips the sensor's own housing (a
-# standalone mount has no chassis); `frame_id: seyond_lidar` matches Seyond's own ROS driver.
+# standalone mount has no chassis); `frame_id: seyond` is Seyond's own ROS driver's default
+# (seyond_ros_driver @ 41b1f20, src/seyond_lidar_ros/launch/start.py).
 #
 components:
   - seyond_robin_w1g:
       site: robin_w1g
-      frame_id: seyond_lidar
+      frame_id: seyond
       exclude_body: mount
 
 # Field of view for `spawn_sensor: {show_fov: true}`. The W1G is camera-less, so there is no `<camera>`

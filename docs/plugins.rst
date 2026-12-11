@@ -2122,7 +2122,8 @@ computed.
 
 **Transport hints are deviations.** ``ros2=`` gives only what the type's mapping does not: a frame
 id (``frame_id``, ``child_frame_id``), ``stamped`` (``TwistStamped`` for a ``Twist``, ``Pose``
-rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, a ``topic`` other than the
+rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, ``tf`` (a robot's own
+moving frames, on the bridge's TF topic with both ends namespaced), a ``topic`` other than the
 endpoint's name, a ``qos``, a ``field`` of a structure to publish alone, or ``type`` naming a message the type
 maps to by field name (see below). A dict, a callable of the plugin returning one -- for a value
 ``configure`` resolves -- or ``None`` to keep the endpoint off ROS. The control socket
@@ -2401,6 +2402,18 @@ of the step's odometry, poses and scan::
      components:
        - diff_drive: {publish_joint_states: false}
        - joint_state_publisher: {rate_hz: 62}      # every joint, names without the spawn prefix
+
+A robot's moving links reach TF through the core ``link_tf``: every body of the entity with a joint
+of its own, each as a transform from its parent, live, on the bridge's TF topic with both frames
+under the robot's namespace -- what a driver or ``robot_state_publisher`` would publish, without a
+URDF. ``links`` renames a body to the frame a stack expects; Spot's manifest uses it for
+``spot_ros2``'s leg names. A world that runs its own ``robot_state_publisher`` switches it off
+(``enabled: false``), since two publishers of one link conflict::
+
+   - spawn_robot: {model: my_robot}
+     name: robot
+     components:
+       - link_tf: {rate_hz: 50, links: {base_link: body, fl_hip: front_left_hip}}
 
 The command's message type is the stack's choice, not the base's, so it stays a world key:
 ``stamped_cmd_vel: true`` where the stack publishes a ``TwistStamped`` -- a TurtleBot 4's own nav2

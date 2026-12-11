@@ -37,7 +37,10 @@ frames (`body` → `head` → `frontleft`/`frontright`, `body` → `left`/`right
 `<station>_fisheye`). `body` is published as an identity child of `base_link`, so a consumer that
 looks up a camera from `body`, as it would on the real robot, finds it. A world that wants the
 driver's odometry frames sets `frame_ids: {odom: {frame_id: vision, child_frame_id: body}}` on
-`spot_locomotion`; `base_link` then hangs from `body` instead, as in the driver's tree.
+`spot_locomotion`; `base_link` then hangs from `body` instead, as in the driver's tree. The legs are
+on TF too, under `spot_ros2`'s names (`front_left_hip` → `front_left_upper_leg` →
+`front_left_lower_leg`, …, from `body`), so a viewer draws them without a URDF; a world running its
+own `robot_state_publisher` switches the manifest's `link_tf` off.
 
 The front pair looks across: `frontleft` sits on the left and looks to the right, 21° down. Every
 image arrives rotated as the real one does -- rotating it by the Spot SDK's `ROTATION_ANGLE`
@@ -94,10 +97,15 @@ at a 500 Hz sim / 50 Hz policy (decimation 10), and the plugin refuses any other
 ## Decimated meshes
 
 The visual link meshes in `models/meshes/` are **decimated** copies of the upstream Menagerie `.obj`
-meshes, not the originals. Each was reduced with Blender's Decimate (Collapse) modifier to a cap of
-**2000 triangles** (meshes already under the cap — including all collision meshes — are unchanged),
-taking the visual set from **~129k → ~34k triangles (~26%) and 43 MB → 12 MB**. The body shell drove
-the cost (`body_1` 27k→2k; each hip/leg ~7–8k→2k).
+meshes, not the originals. Each had its coincident vertices welded and was then reduced with
+Blender's Decimate (Collapse) modifier to a cap of **5000 triangles** (meshes already under the cap —
+including all collision meshes — are unchanged), taking the visual set from **~128k → ~96k triangles
+(~75%) and 43 MB → 10 MB**; a reduced mesh stays within about 1 mm of the original over almost all
+of its surface, a few millimetres at most. The weld
+matters: the upstream OBJs give every triangle its own vertices, and decimated unwelded they tear
+holes through the surface. The body shell `body_1` (27k triangles) ships at full resolution: it is
+about 1200 separate pieces joined by non-manifold edges, which Collapse cannot reduce without moving
+parts of it by centimetres.
 
 Why: the native MuJoCo viewer syncs the scene at the physics rate, so high-poly meshes drop the
 interactive view below real-time and inflate offscreen camera-render cost. The reduction is visually
@@ -109,7 +117,7 @@ different cap, re-run `external/convert/decimate_spot_meshes.py` over the upstre
 
 ```
 blender --background --python external/convert/decimate_spot_meshes.py -- <menagerie>/boston_dynamics_spot/assets \
-    src/roqsim_quadruped/models/meshes 2000
+    src/roqsim_quadruped/models/meshes 5000
 ```
 
 ## Files not in git
