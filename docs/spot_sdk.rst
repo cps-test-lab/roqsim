@@ -93,7 +93,7 @@ out, and ``roqsim sim --no-communication`` drops it.
 What each service answers
 -------------------------
 
-``auth`` gives a token for any login (or the configured one) and refuses a wrong one
+``auth`` gives a token for any login with a username (or the configured one) and refuses a wrong one
 (``InvalidLoginError``); every call without a valid token, but a login and the robot id, is
 ``UNAUTHENTICATED``. A token is valid for 12 hours; the SDK fetches a fresh one every hour.
 ``directory`` lists what the server answers, each under its authority (``auth.spot.robot``,
@@ -140,8 +140,8 @@ power-on asked for before the stop is refused. A sit before a cut -- ``SETTLE_TH
 power off -- brings a walking robot to rest first, as ``spot_locomotion``'s sit does, and cuts the
 motors where the robot is if it has not sat within 6 s. While it does, a stand, a sit or a velocity
 is refused (``NotPoweredOnError``); a power-on the e-stop allows ends it and keeps the motors on. The
-server checks every 50 ms, so all of
-this happens while nothing steps or asks. Lease staleness and e-stop timeouts are about whether
+server checks every 50 ms, so a stop is acted on while nothing steps or asks; motors a paused run
+powers on through another interface are cut at its first step, before anything moves. Lease staleness and e-stop timeouts are about whether
 a client still talks, and run on the wall clock.
 
 ``power`` switches the leg motors: on holds the legs where they are, off makes them limp. Power on is
