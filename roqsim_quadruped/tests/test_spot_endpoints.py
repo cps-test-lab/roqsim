@@ -18,7 +18,7 @@ POLICY = os.environ.get("SPOT_POLICY_PATH") or str(DEFAULT_POLICY)
 
 def test_the_endpoints_are_neutral_types():
     rows = {row["name"]: row for row in get_plugin_details("spot_locomotion")["endpoints"]}
-    assert set(rows) == {"cmd_vel", "odom", "joint_states"}
+    assert set(rows) == {"cmd_vel", "odom", "joint_states", "stand", "sit", "motor_power", "posture"}
     assert rows["cmd_vel"]["payload"] == "Twist"
     assert [(p["name"], p["unit"]) for p in rows["cmd_vel"]["params"]] == [
         ("vx", "m/s"),
@@ -27,6 +27,8 @@ def test_the_endpoints_are_neutral_types():
     ]
     assert rows["odom"]["payload"] == "Odometry"
     assert rows["joint_states"]["payload"] == "JointState"
+    assert [(p["name"], p["type"]) for p in rows["motor_power"]["params"]] == [("on", "bool")]
+    assert rows["posture"]["payload"] == "Posture"
 
 
 @pytest.mark.skipif(

@@ -252,6 +252,11 @@ def _machine_start(engine: Engine, endpoint) -> tuple:
 #: What to write into an ``in`` endpoint, by endpoint name: a value, or ``f(engine, endpoint)``.
 PAYLOADS: dict[str, Any] = {
     "cmd_vel": (0.2, 0.0, 0.3),
+    # spot_locomotion: the motors cut (written first, so the stand and the sit after it are
+    # refused) -- the reset puts it back walking, motors on.
+    "sit": None,
+    "stand": None,
+    "motor_power": False,
     "ackermann_cmd": ({"steering_angle": 0.3, "speed": 0.2},),
     "follow_joint_trajectory": _joint_command,
     "joint_command": _joint_command,
