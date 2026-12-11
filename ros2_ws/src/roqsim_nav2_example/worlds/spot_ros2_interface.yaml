@@ -12,12 +12,11 @@
 #     both reliable + transient_local with a depth of 1, as the driver publishes them
 #     (state_middleware_handle.cpp:51-56, include/spot_driver/api/middleware_handle_base.hpp:14-20);
 #   * a velocity command that lapses after 0.125 s, the driver's `cmd_duration`
-#     (spot_driver/spot_driver/spot_ros2.py:383, 2720-2727).
+#     (spot_driver/spot_driver/spot_ros2.py:383, 2720-2727);
+#   * the odometry places `body`, not `base_link` (src/conversions/robot_state.cpp:211-244), so
+#     `base_link` hangs from `body` as an identity, as in the driver's tree.
 #
-# The odometry's child frame stays `base_link`, where the driver's is `body`: `body` hangs from
-# `base_link` here as an identity, so every transform a consumer looks up is the driver's, but the
-# message field names the other end of that identity. nav2_spot.launch.py keeps using
-# spot_nav2.yaml, whose /odom and /scan nav2 reads.
+# nav2_spot.launch.py keeps using spot_nav2.yaml, whose /odom and /scan nav2 reads.
 #
 # timestep 0.002: the spot_locomotion policy's step (see spot_nav2.yaml).
 
@@ -36,6 +35,7 @@ components:
     components:
       - spot_locomotion:
           topics: {odom: odometry}
+          frame_ids: {odom: {child_frame_id: body}}
           qos:
             odom: {reliability: reliable, durability: transient_local, depth: 1}
             joint_states: {reliability: reliable, durability: transient_local, depth: 1}

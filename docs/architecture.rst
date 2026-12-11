@@ -1241,9 +1241,9 @@ name, and ``write`` refuses a missing, unknown or mistyped one before queueing
 plugin (``endpoint_owner``, ``endpoint_namespace``; ``owner=`` for one that belongs elsewhere).
 **The engine registers** a plugin's endpoints right after its ``configure``
 (``Plugin.register_endpoints``), so an option may read what ``configure`` resolved, and a bridge
-listed later binds them; it then applies the plugin's ``qos:`` to every endpoint the plugin
-registered, and the framework records its ``topics:`` renames as ``Endpoint.topic`` and renders a
-hint topic that names a sibling endpoint (``"{image}/compressed"``) from where that sibling is
+listed later binds them; it then applies the plugin's ``qos:`` and ``frame_ids:`` to every
+endpoint the plugin registered, and the framework records its ``topics:`` renames as
+``Endpoint.topic`` and renders a hint topic that names a sibling endpoint (``"{image}/compressed"``) from where that sibling is
 carried (:func:`roqsim.endpoint.topic_of`).
 :func:`roqsim.endpoint.declared` lists a class's endpoints with that schema without a world, and
 ``roqsim plugins describe`` publishes them, with how each installed transport (the

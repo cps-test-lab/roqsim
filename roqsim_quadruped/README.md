@@ -35,10 +35,12 @@ and nav2 drive Spot with no robot-specific wiring.
 `depth/<station>/image` in millimetres, and `depth_registered/<station>/image`, stamped in Spot's own
 frames (`body` → `head` → `frontleft`/`frontright`, `body` → `left`/`right`/`back`, each station →
 `<station>_fisheye`). `body` is published as an identity child of `base_link`, so a consumer that
-looks up a camera from `body`, as it would on the real robot, finds it. The legs are on TF too, under
-`spot_ros2`'s names (`front_left_hip` → `front_left_upper_leg` → `front_left_lower_leg`, …, from
-`body`), so a viewer draws them without a URDF; a world running its own `robot_state_publisher`
-switches the manifest's `link_tf` off.
+looks up a camera from `body`, as it would on the real robot, finds it. A world that wants the
+driver's odometry frames sets `frame_ids: {odom: {frame_id: vision, child_frame_id: body}}` on
+`spot_locomotion`; `base_link` then hangs from `body` instead, as in the driver's tree. The legs are
+on TF too, under `spot_ros2`'s names (`front_left_hip` → `front_left_upper_leg` →
+`front_left_lower_leg`, …, from `body`), so a viewer draws them without a URDF; a world running its
+own `robot_state_publisher` switches the manifest's `link_tf` off.
 
 The front pair looks across: `frontleft` sits on the left and looks to the right, 21° down. Every
 image arrives rotated as the real one does -- rotating it by the Spot SDK's `ROTATION_ANGLE`

@@ -68,8 +68,9 @@ from .config import (
     instantiate_plugins,
 )
 from .context import SimContext
-from .endpoint import apply_world_qos
+from .endpoint import apply_world_frame_ids, apply_world_qos
 from .flex import AUTO, IntegratorChoice, check_flex_options, resolve_integrator
+from .frames import reroot_at_odometry_children
 from .interpenetration import Interpenetration, interpenetrations, summary
 from .lights import summary as lights_summary
 from .lights import undrawn_lights
@@ -459,6 +460,8 @@ class Engine:
                 self.ctx.interface.producer = ""
                 # The world's `qos:` for what this plugin registered, hand-built endpoints included.
                 apply_world_qos(plugin, self.ctx.interface.all()[before:])
+                # Its `frame_ids:` likewise, before a bridge binds the frame names.
+                apply_world_frame_ids(plugin, self.ctx.interface.all()[before:])
                 # Each entity the plugin registered gets its core pose endpoint, likewise before a
                 # bridge listed next binds.
                 entity_pose.register(self.ctx)
@@ -467,6 +470,10 @@ class Engine:
                 # gets the world's `present:` honoured by declaring that it registers one.
                 plugin.apply_declared_presence(self.ctx)
                 plugin.check_topic_keys()
+            # Every frame chain has registered: an odometry whose child is a frame inside one roots
+            # that chain there, before a bridge sends the first static transform.
+            for note in reroot_at_odometry_children(self.ctx.interface.all()):
+                self.logger.info(note)
             # Every camera has registered: a renderer that cannot give what one asks for fails the
             # load here, naming it, rather than at its first frame.
             self.ctx.render.check()
