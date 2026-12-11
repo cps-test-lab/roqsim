@@ -160,7 +160,7 @@ stops at walls and objects (see *Occlusion* below); (2) otherwise (a camera-less
 FOV geoms -- non-colliding, name ending :data:`FOV_GEOM_SUFFIX` (``_fov``), hidden at rgba alpha 0 --
 they are made translucent (``fov_alpha``); (3) otherwise, if the model manifest
 declares an angular ``fov:`` band (``h_min``/``h_max``/``v_min``/``v_max`` -- the camera-less lidars,
-Mid-360 / Robin W1G) a translucent **sector** shell is synthesised from those datasheet angles between
+Mid-360 / Robin W1G) a translucent **sector** shell is synthesised from those angles between
 radii ``fov_near``..``fov_range``, using the very direction convention the capture plugin casts with (so
 the drawn shell matches the rays; a >= 2*pi azimuth span is a full 360deg dome). So every sensor can
 show its FOV, whether or not it ships a bundled mesh. ``show_fov: true`` on a model with none of a

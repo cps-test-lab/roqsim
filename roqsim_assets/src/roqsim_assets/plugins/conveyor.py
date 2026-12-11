@@ -334,18 +334,16 @@ class ConveyorPlugin(MachinePlugin):
 
     def pre_step(self, ctx: SimContext) -> None:
         super().pre_step(ctx)
+        # Wrap the belt position so it can run indefinitely (objects keep their world pose). A state
+        # change, so before the step that integrates it: a post_step only reads data.
+        q = ctx.data.qpos
+        if q[self._belt_qadr] > self.belt_wrap:
+            q[self._belt_qadr] -= 2 * self.belt_wrap
+        elif q[self._belt_qadr] < -self.belt_wrap:
+            q[self._belt_qadr] += 2 * self.belt_wrap
         # Ideal constant-velocity belt motor: force the joint velocity every step.
         speed = self.value("speed")
         ctx.data.qvel[self._belt_dadr] = speed
         omega = speed / self.roller_radius
         for dadr in self._roller_dadr:
             ctx.data.qvel[dadr] = omega
-
-    def post_step(self, ctx: SimContext) -> None:
-        super().post_step(ctx)
-        # Wrap the belt position so it can run indefinitely (objects keep their world pose).
-        q = ctx.data.qpos
-        if q[self._belt_qadr] > self.belt_wrap:
-            q[self._belt_qadr] -= 2 * self.belt_wrap
-        elif q[self._belt_qadr] < -self.belt_wrap:
-            q[self._belt_qadr] += 2 * self.belt_wrap
