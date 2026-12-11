@@ -46,6 +46,26 @@ components:
         hr_hx: 17.647
         hr_hy: 17.647
         hr_kn: 12.0
+  # The legs on TF, as spot_ros2 publishes them: each link in its parent, under spot_description's
+  # names (@ 156d180, urdf/spot_macro.xacro), whose joint origins are this MJCF's body positions, so
+  # a viewer draws the legs where the simulated ones are without a URDF or robot_state_publisher.
+  # The hips hang from `body`, the identity of `base_link`. A world that runs its own
+  # robot_state_publisher over the description sets `enabled: false` here.
+  - link_tf:
+      links:
+        base_link: body
+        fl_hip: front_left_hip
+        fl_uleg: front_left_upper_leg
+        fl_lleg: front_left_lower_leg
+        fr_hip: front_right_hip
+        fr_uleg: front_right_upper_leg
+        fr_lleg: front_right_lower_leg
+        hl_hip: rear_left_hip
+        hl_uleg: rear_left_upper_leg
+        hl_lleg: rear_left_lower_leg
+        hr_hip: rear_right_hip
+        hr_uleg: rear_right_upper_leg
+        hr_lleg: rear_right_lower_leg
   - lidar:
       site: lidar
       rays: 360
