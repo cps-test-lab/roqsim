@@ -12,7 +12,7 @@
 # realsense_d435 -> realsense_d435, realsense_d415 -> realsense_d415, realsense_d455 -> realsense_d455,
 # zivid -> zivid, oakd_pro -> oakd_camera).
 #
-# Covered here: livox_mid360 (3D lidar, 360° dome), seyond_robin_w1g (3D lidar, forward 120°×70°),
+# Covered here: livox_mid360 (3D lidar, 360° dome), seyond_robin_w1g (3D lidar, forward 120°×74.9°),
 # lidar (2D), realsense_d435, realsense_d415, realsense_d455, zivid (RGB-D), oakd_camera (RGB-D),
 # fiducial_marker, sensor_coverage_probe (coverage report/render), and — from the realsense_d435's
 # manifest, not declared below — the D435i's integrated imu on d435/camera/imu. Its mount is bolted
@@ -137,7 +137,7 @@ components:
   # --- Seyond Robin W1G forward solid-state lidar in a corner, looking toward the centre ----------
   # Its manifest auto-attaches seyond_robin_w1g -> `cloud` (PointCloud2, frame seyond_lidar, topic
   # seyond/points). Unlike the 360° Mid-360 it looks forward along +x, so yaw aims its boresight at the
-  # room centre. show_fov synthesises its forward 120°×70° angular sector from the datasheet angles.
+  # room centre. show_fov synthesises its forward 120°×74.9° angular sector, looking down.
   - spawn_sensor:
       model: robin_w1g
       prefix: "robin_"

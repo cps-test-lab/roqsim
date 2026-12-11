@@ -10,7 +10,7 @@ https://www.seyond.com/product/robin-w1g/ . Only the ~0.1 m sensor housing is ke
 CAD's ~29 m context/aiming solid (Open CASCADE material `mat_10`) is dropped.
 
 The sensor's FOV is NOT a mesh here: `spawn_sensor` synthesises it at build time as a
-translucent, bounded 120deg (H) x 70deg (V) angular sector from the datasheet angles in
+translucent, bounded 120deg (H) x 74.9deg (V) angular sector from the angles in
 robin_w1g.manifest.yaml, so no FOV geometry is derived from or redistributed with the CAD.
 
 Conversion pipeline (no geometry authored by hand):

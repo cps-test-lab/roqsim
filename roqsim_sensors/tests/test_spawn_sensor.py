@@ -141,7 +141,7 @@ def test_lidar_sector_reaches_the_datasheet_range():
 
 @needs_robin
 def test_show_fov_synthesises_robin_w1g_forward_sector():
-    # The Robin W1G is the other camera-less lidar: a bounded forward 120x70 sector, drawn to its 70 m
+    # The Robin W1G is the other camera-less lidar: a bounded forward sector, drawn to its 70 m
     # spec'd range. Same synthesis path, different manifest angles.
     import mujoco
 
@@ -157,7 +157,7 @@ def test_show_fov_synthesises_robin_w1g_forward_sector():
 
 
 def test_manifest_fov_angles_match_capture_plugin_defaults():
-    # The drawn sector must coincide with where the plugin casts; both encode the same datasheet FoV,
+    # The drawn sector must coincide with where the plugin casts; both encode the same FoV,
     # so guard the manifest angles against silently drifting from the capture plugin's defaults.
     import math
 
