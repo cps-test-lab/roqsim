@@ -60,9 +60,17 @@ bridge, an autopilot link) has its config validated and is then left out, with a
 warning naming it, because its ``configure`` would connect to -- or wait for -- a process a check
 does not run.
 
-Nor does it step the simulation. A world that passes here can still behave wrongly;
-what it cannot do is fail to start, which is the failure worth catching before a campaign queues a
-thousand of them.
+It steps the simulation only to judge its outputs' instants, after everything else is known:
+``instants`` replays the first ``0.05`` s of a run three times on the engine already set up and
+names every output that reads ``data.qpos``, ``qvel`` or ``act`` after ``mj_step`` -- the step's
+end -- rather than ``ctx.step_start``, the instant of the poses (:mod:`roqsim.instants`;
+architecture §2, "One instant per step"). It builds no second engine, its findings are warnings
+(``check: instants``), never a problem, so the exit status and ``ok`` stay what the load decides,
+and ``instants`` in the report gives the steps judged and the seconds it took. ``--no-instants``
+skips it (``{"skipped": true}``). The check's engine is a preview, so a plugin that does nothing in
+a preview -- a scenario's program -- is not judged.
+A world that passes here can still behave wrongly; what it cannot do is fail to start, which is the
+failure worth catching before a campaign queues a thousand of them.
 
 **Warnings** are what the load found that does not stop a world from starting but is likely to make
 it misbehave -- each one ``{"check", "message", "hint"}``, and none of them clears ``ok``. One
@@ -119,6 +127,7 @@ import contextlib
 import copy
 import json
 import sys
+import time
 from pathlib import Path
 
 from . import exit_status
@@ -145,7 +154,7 @@ def _warning(check: str, message: str, hint: str | None = None, **extra) -> dict
     return warning
 
 
-def check_world(target: str, overrides: dict | None = None) -> dict:
+def check_world(target: str, overrides: dict | None = None, instants: bool = True) -> dict:
     """Load *target* as far as it goes and report what happened, as plain data.
 
     *overrides* is the nested override dict ``roqsim sim`` applies
@@ -157,6 +166,12 @@ def check_world(target: str, overrides: dict | None = None) -> dict:
     "the config is fine and the model does not compile" without parsing messages.
     ``warnings`` never affect ``ok``: they are things a world that loads will do that its author
     probably did not mean.
+
+    With *instants* (the default), a world that resets is then replayed for a few steps on the same
+    engine to find the outputs that read the step's end (:mod:`roqsim.instants`): ``instants`` in
+    the report says what was read and how long it took, and each finding is a warning (``check:
+    instants``), so it never changes ``ok`` or the exit status. Without, ``instants`` is
+    ``{"skipped": true}``.
     """
     from roqsim.config import (
         PluginError,
@@ -177,6 +192,7 @@ def check_world(target: str, overrides: dict | None = None) -> dict:
         "inputs": [],
         "world": {},
         "derived": {},
+        "instants": {"skipped": not instants},
     }
 
     # -- resolve ---------------------------------------------------------------------------
@@ -289,7 +305,49 @@ def check_world(target: str, overrides: dict | None = None) -> dict:
         report["derived"], flex_warnings = _derive(engine)
         report["warnings"].extend(_warning(**warning) for warning in flex_warnings)
         report["ok"] = True
+        if instants:
+            # Last, on the engine already set up: everything above describes the reset state, and
+            # this resets and steps it. A finding is a warning, so a world that loads still exits 0.
+            report["instants"] = _instants(engine, report["warnings"])
     return report
+
+
+def _instants(engine, warnings: list) -> dict:
+    """Run :func:`roqsim.instants.end_reads` on *engine*; its findings go to *warnings*."""
+    from roqsim.instants import end_reads
+
+    t0 = time.perf_counter()
+    try:
+        found = end_reads(engine)
+    except Exception as exc:  # noqa: BLE001 - a world that cannot be stepped here still loads
+        warnings.append(
+            _warning(
+                "instants",
+                f"not judged: stepping the world raised {type(exc).__name__}: {exc}",
+                hint="`roqsim sim --steps 10` steps it with the full log",
+            )
+        )
+        return {"judged": False, "seconds": round(time.perf_counter() - t0, 3)}
+    hint = 'architecture §2, "One instant per step"'
+    for message in found.messages():
+        warnings.append(_warning("instants", message, hint=hint))
+    if found.unreplayable:
+        warnings.append(
+            _warning(
+                "instants",
+                "not judged, as two replays from a reset differ: " + ", ".join(found.unreplayable),
+                hint="an output that carries state across resets, or reads a wall clock",
+            )
+        )
+    return {
+        "judged": True,
+        "steps": found.steps,
+        "seconds": round(time.perf_counter() - t0, 3),
+        "end_reads": sorted(found.end_reads),
+        "writes": sorted(found.writes),
+        "unreplayable": found.unreplayable,
+        "diverged_at": found.diverged_at,
+    }
 
 
 def _resolve(target: str, report: dict) -> Path | None:
@@ -632,6 +690,12 @@ def main(argv=None) -> int:
     # `roqsim sim`'s own --set/--override, so the world checked is the one that run would build.
     add_override_options(parser)
     parser.add_argument("--json", action="store_true", help="report as JSON rather than as text")
+    parser.add_argument(
+        "--no-instants",
+        dest="instants",
+        action="store_false",
+        help="skip replaying the world to find outputs that read the step's end",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -644,7 +708,7 @@ def main(argv=None) -> int:
     except PluginError as err:
         # An override file that cannot be read is the caller's input, not a verdict on the world.
         return exit_status.fail("roqsim check", err)
-    report = check_world(args.world, overrides)
+    report = check_world(args.world, overrides, instants=args.instants)
     print(json.dumps(report, indent=2) if args.json else _render_text(report))
     if report["ok"]:
         return exit_status.OK
