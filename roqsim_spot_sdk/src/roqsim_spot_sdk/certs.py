@@ -202,11 +202,15 @@ def covers(cert_pem: bytes, name: str = PROBE_AUTHORITY) -> bool:
     return False
 
 
-def given(config: dict, base_dir: Path) -> CertificateFiles:
-    """The files a world names, resolved against its directory."""
+def given(config: dict, base_dir: Path, dir_for=None) -> CertificateFiles:
+    """The files a world names, each resolved against *base_dir*, or against ``dir_for(key)`` for
+    its key (``cert``, ``key``, ``ca``) where that is given -- the directory an override that set
+    the key was written for."""
 
-    def resolve(value) -> Path:
-        path = Path(os.path.expanduser(str(value)))
-        return path if path.is_absolute() else base_dir / path
+    def resolve(key) -> Path:
+        path = Path(os.path.expanduser(str(config[key])))
+        if path.is_absolute():
+            return path
+        return (Path(dir_for(key)) if dir_for is not None else base_dir) / path
 
-    return CertificateFiles(resolve(config["cert"]), resolve(config["key"]), resolve(config["ca"]))
+    return CertificateFiles(resolve("cert"), resolve("key"), resolve("ca"))
