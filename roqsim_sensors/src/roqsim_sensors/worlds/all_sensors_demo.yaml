@@ -135,8 +135,8 @@ components:
     name: oakd
 
   # --- Seyond Robin W1G forward solid-state lidar in a corner, looking toward the centre ----------
-  # Its manifest auto-attaches seyond_robin_w1g -> `cloud` (PointCloud2, frame seyond_lidar, topic
-  # seyond/points). Unlike the 360° Mid-360 it looks forward along +x, so yaw aims its boresight at the
+  # Its manifest auto-attaches seyond_robin_w1g -> `cloud` (PointCloud2, frame seyond, topic
+  # iv_points). Unlike the 360° Mid-360 it looks forward along +x, so yaw aims its boresight at the
   # room centre. show_fov synthesises its forward 120°×74.9° angular sector, looking down.
   - spawn_sensor:
       model: robin_w1g
