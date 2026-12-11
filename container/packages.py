@@ -28,6 +28,10 @@ PATTERNS = ("roqsim*/pyproject.toml", "scenario_execution_*/pyproject.toml")
 TORCH = "requires torch; the lean image adds it only with INCLUDE_TORCH_PKGS=1"
 GUI = "its tools are tkinter windows a person answers in; the images are headless"
 CUDA = "draws on a CUDA GPU through a CUDA build of torch and gsplat; these images carry CPU torch"
+BOSDYN = (
+    "depends on Boston Dynamics' proprietary Spot SDK (bosdyn-api); an image carrying it would "
+    "redistribute the SDK, whose licence then has to travel with it (roqsim_spot_sdk/THIRD_PARTY.md)"
+)
 
 EXCLUDE: dict[str, dict[str, str]] = {
     "lean": {
@@ -35,10 +39,12 @@ EXCLUDE: dict[str, dict[str, str]] = {
         "roqsim_quadruped": TORCH,
         "roqsim_render_splat": CUDA,
         "roqsim_scene_builder": GUI,
+        "roqsim_spot_sdk": BOSDYN,
     },
     "ros": {
         "roqsim_render_splat": CUDA,
         "roqsim_scene_builder": GUI,
+        "roqsim_spot_sdk": BOSDYN,
     },
 }
 
