@@ -1063,7 +1063,8 @@ class SpawnSensorPlugin(Plugin):
         return parent
 
     def _frame_links(self, ctx: SimContext) -> list[dict]:
-        """The device chain as static transforms: ``parent_frame -> first frame``, then the rest.
+        """The device chain as static transforms: ``parent_frame -> first frame``, then the rest, and
+        last the carrier's link to a fixed body the mount hangs from (:meth:`_carrier_link`).
 
         The root link is published only for a welded mount -- a driven or free one moves, and a
         latched transform would freeze it at its spawn pose -- while the device's own links are
@@ -1087,7 +1088,41 @@ class SpawnSensorPlugin(Plugin):
         for f in self.frames[1:]:
             parent = f.parent if f.parent in names else first
             links.append((parent, self.prefix + parent, f.name, self.prefix + f.name))
+        if not (self.driven or self.free):
+            links += self._carrier_link(ctx, self.parent_frame or self.attach_to)
         return static_transforms(ctx.model, links, f"spawn_sensor {self.sensor_name}")
+
+    def _carrier_link(self, ctx: SimContext, anchor: str | None) -> list[tuple[str, str, str, str]]:
+        """``carrier frame -> anchor`` when the mount hangs from a fixed body of its carrier.
+
+        A carrier publishes its root and its declared frames, and its moving links where it
+        publishes those (``link_tf``); a fixed body between them -- a chassis plate a scanner is
+        bolted to -- is published by nobody, so the device's chain would hang from a frame no TF
+        tree has. That body is then placed here, from the nearest body above it that is an
+        entity's root or carries a joint, the same link every device on it sends. A declared frame,
+        a root, or a body a joint moves is published by its owner and adds nothing.
+        """
+        model = ctx.model
+        if (
+            not anchor
+            or mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, self.attach_prefix + anchor) >= 0
+        ):
+            return []
+        body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, self.attach_prefix + anchor)
+        roots = {
+            mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, e.body)
+            for e in ctx.entities.all()
+            if e.body
+        }
+        if body <= 0 or body in roots or model.body_jntnum[body]:
+            return []
+        up = int(model.body_parentid[body])
+        while up > 0 and up not in roots and not model.body_jntnum[up]:
+            up = int(model.body_parentid[up])
+        if up <= 0:
+            return []
+        full = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, up)
+        return [(full.removeprefix(self.attach_prefix), full, anchor, self.attach_prefix + anchor)]
 
     def _apply_motion(self, child: mujoco.MjSpec, asset) -> None:
         """Give the mount's root body whatever ``motion:`` asked for. ``static`` adds nothing.
