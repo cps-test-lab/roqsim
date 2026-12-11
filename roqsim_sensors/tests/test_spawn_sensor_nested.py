@@ -199,8 +199,11 @@ def test_the_device_chain_is_published_from_its_parent_frame(tmp_path):
     engine = _engine(_world(_carrier(tmp_path, _front(_device(tmp_path)))))
     ep = _endpoint(engine, "frames", "robot.scan_front")
     assert ep.namespace == "tb"
-    root, optical = [vars(t) for t in ep.read().transforms]
+    root, optical, carrier = [vars(t) for t in ep.read().transforms]
     assert (root["parent"], root["child"]) == ("cover_link", "scanner_link")
+    # cover_link is a fixed body of the carrier that nothing else places: the mount places it.
+    assert (carrier["parent"], carrier["child"]) == ("base_link", "cover_link")
+    assert np.allclose(carrier["translation"], [0.1, 0, 0.1])
     assert np.allclose(root["translation"], [0, 0, 0.05])
     assert (optical["parent"], optical["child"]) == ("scanner_link", "scanner_link_optical")
     assert np.allclose(optical["translation"], [0, 0, 0.01])
@@ -407,6 +410,7 @@ def test_device_name_defaults_to_the_vendor_macro_name_and_fills_the_chain(tmp_p
     assert _chain(engine, "robot.head") == [
         ("cover_link", "cam_link"),
         ("cam_link", "cam_optical_frame"),
+        ("base_link", "cover_link"),
     ]
     scan = _endpoint(engine, "scan", "robot.head")
     assert scan.backend["ros2"]["frame_id"] == "cam_optical_frame"
@@ -421,6 +425,7 @@ def test_two_mounts_of_one_device_each_name_their_own_instance(tmp_path):
     assert _chain(engine, "robot.head") == [
         ("cover_link", "head_camera_link"),
         ("head_camera_link", "head_camera_optical_frame"),
+        ("base_link", "cover_link"),
     ]
     assert _chain(engine, "robot.chest") == [
         ("base_link", "chest_camera_link"),
