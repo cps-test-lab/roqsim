@@ -141,6 +141,7 @@ class Commands:
         self.active: int | None = None
         robot.pre_step_hooks.append(self._steer)
         robot.reset_hooks.append(self._reset)
+        robot.power.ended_hooks.append(self._ended)
 
     # physics thread ----------------------------------------------------------------------------
     def issue(self, record: Record) -> int:
@@ -176,6 +177,17 @@ class Commands:
             c, s = math.cos(yaw), math.sin(yaw)
             vx, vy = c * vx + s * vy, -s * vx + c * vy
         self.robot.spot.drive(vx, vy, wz, until=record.until)
+
+    def _ended(self, by_power_on: bool) -> None:
+        """The motors were cut, or a power-on ended a sit before the cut: the command running is over,
+        but for a stop or a safe power off a cut carries out."""
+        with self._lock:
+            if self.active is None:
+                return
+            record = self.records[self.active]
+            if by_power_on or record.kind not in POWERED_OFF_KINDS:
+                record.overridden = True
+                self.active = None
 
     def _steer(self, ctx) -> None:
         active = self.active
@@ -302,9 +314,12 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
         end_ns = vel.end_time.ToNanoseconds()
         if end_ns <= self.robot.clock.now_ns():
             raise Rejected(Response.STATUS_EXPIRED, "the end time has already passed")
-        velocity = _clamp(
-            (vel.velocity.linear.x, vel.velocity.linear.y, vel.velocity.angular), params
-        )
+        asked = (vel.velocity.linear.x, vel.velocity.linear.y, vel.velocity.angular)
+        velocity = _clamp(asked, params)
+        if not all(math.isfinite(v) for v in (*asked, *velocity)):
+            raise Rejected(
+                Response.STATUS_INVALID_REQUEST, "a velocity and its limits must be finite"
+            )
         return Record(
             "velocity",
             end_ns=end_ns,

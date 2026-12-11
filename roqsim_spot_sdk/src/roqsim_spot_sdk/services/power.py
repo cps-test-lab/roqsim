@@ -53,6 +53,9 @@ class PowerControl:
         )
         self._acted = state.Stops()  # the e-stop's stops already acted on
         self.posture = None  # the last posture read, published for other threads
+        #: Called on the physics thread with ``by_power_on`` when the motors are cut here (False) or
+        #: a power-on ends a sit before the cut (True): robot-command ends the command running.
+        self.ended_hooks: list = []
         robot.pre_step_hooks.append(self.enforce)
         robot.post_step_hooks.append(self._after_step)
         robot.reset_hooks.append(self._after_reset)
@@ -123,10 +126,17 @@ class PowerControl:
             or self.robot.estop.stops(monotonic()).total > asked.total
         ):
             raise Estopped("the e-stop stopped the robot after the power-on was asked for")
-        if on:
+        if on and self.settling:
             self.settling = False  # a power-on the e-stop allows ends a sit before the cut
+            self._ended(by_power_on=True)
         self.posture = self.robot.spot.motor_power(on)
+        if not on:
+            self._ended()
         return self.posture
+
+    def _ended(self, by_power_on: bool = False) -> None:
+        for hook in self.ended_hooks:
+            hook(by_power_on)
 
     #: How long a sit before a cut may take (s of sim time); past it the motors are cut where the
     #: robot is -- a robot that cannot sit (overturned, held) is not left powered.
@@ -158,6 +168,7 @@ class PowerControl:
         if posture.motors and cut:
             self.settling = False
             posture = self.robot.spot.motor_power(False)
+            self._ended()
         elif posture.motors and settle:
             self.safe_power_off()
         self.posture = posture
@@ -195,6 +206,7 @@ class PowerControl:
             elif posture.sitting or ctx.sim_time - self._settle_since >= self.SETTLE_SECONDS:
                 posture = spot.motor_power(False)
                 self.settling = False
+                self._ended()
             elif posture.mode not in ("stopping", "sitting", "sat"):
                 posture = spot.sit()  # a walking robot comes to rest first (spot_locomotion)
         self.posture = posture

@@ -276,6 +276,60 @@ def test_a_command_a_power_cut_ended_stays_overridden_after_a_power_on():
         running.close()
 
 
+def test_a_cut_and_a_power_on_while_paused_still_end_the_command():
+    from bosdyn.api.basic_command_pb2 import RobotCommandFeedbackStatus
+    from bosdyn.client.robot_command import RobotCommandBuilder
+
+    running = RunningWorld(world())
+    s = Session(running)
+    try:
+        s.stand()
+        cid = s.command.robot_command(
+            RobotCommandBuilder.synchro_velocity_command(0.5, 0.0, 0.0, frame_name="odom"),
+            end_time_secs=_end_in(s, 30.0),
+        )
+        _wait_sim(s, 0.5)
+        running.pause()
+        s.robot.power_off(cut_immediately=True, timeout_sec=10)
+        s.robot.power_on(timeout_sec=10)
+        running.resume()
+        _wait_sim(s, 0.5)
+        mobility = s.command.robot_command_feedback(cid).feedback.synchronized_feedback
+        status = mobility.mobility_command_feedback.status
+        assert status == RobotCommandFeedbackStatus.STATUS_COMMAND_OVERRIDDEN
+    finally:
+        s.close()
+        running.close()
+
+
+def test_a_safe_power_off_a_power_on_ended_is_overridden():
+    from bosdyn.api.basic_command_pb2 import RobotCommandFeedbackStatus
+    from bosdyn.client.robot_command import RobotCommandBuilder
+
+    running = RunningWorld(world())
+    s = Session(running)
+    try:
+        s.stand()
+        cid = s.command.robot_command(RobotCommandBuilder.safe_power_off_command())
+        s.robot.power_on(timeout_sec=10)  # while it sits before the cut
+        _wait_sim(s, 0.5)
+        full = s.command.robot_command_feedback(cid).feedback.full_body_feedback
+        assert full.status == RobotCommandFeedbackStatus.STATUS_COMMAND_OVERRIDDEN
+    finally:
+        s.close()
+        running.close()
+
+
+def test_a_velocity_that_is_not_finite_is_refused(session):
+    from bosdyn.client.robot_command import InvalidRequestError, RobotCommandBuilder
+
+    with pytest.raises(InvalidRequestError):
+        session.command.robot_command(
+            RobotCommandBuilder.synchro_velocity_command(float("nan"), 0.0, 0.0),
+            end_time_secs=_end_in(session, 2.0),
+        )
+
+
 def test_a_settle_then_cut_refuses_commands_and_sits_before_the_cut():
     from bosdyn.client.robot_command import NotPoweredOnError, RobotCommandBuilder
 
