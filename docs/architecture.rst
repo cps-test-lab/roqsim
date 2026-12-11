@@ -1397,6 +1397,15 @@ run is paused it says ``verified: false`` rather than stepping. ``--no-communica
 reaches this process, not a middleware the experiment publishes on. The scenario-execution adapter
 never adds it -- a stepped run is in-process. User-facing: :doc:`control`.
 
+**A foreign robot API is a transport too.** ``spot_sdk_server`` (``roqsim_spot_sdk``, :doc:`spot_sdk`)
+serves Boston Dynamics' Spot SDK -- gRPC over TLS -- for one Spot, and keeps the rules above: it is
+``transport_only``, starts in ``configure`` and stops in ``shutdown``, answers on its own worker
+threads, and reaches the simulation only through ``ctx.submit`` (a read of the model, a call of
+``spot_locomotion``'s ``spot:<entity>`` handle) and its own physics-thread hooks. It reads no endpoint
+by class: the robot through its handle, the cameras through the endpoints of the stations nested
+under the robot, claimed while a request waits for a frame. Unlike the bridges it is declared by the
+world, because the API it serves belongs to one robot model rather than to the deployment.
+
 **Injection, not authoring.** A world does not declare its transport. ``with_transport`` appends the
 bridge at load time (``roqsim sim --ros``; ``ROQSIM_ROS`` for the scenario-execution adapter), which is
 the exact inverse of ``drop_transport_plugins`` and is what keeps a checked-in world **ROS-free** and

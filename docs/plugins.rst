@@ -2265,8 +2265,8 @@ own transport thread (``px4_sitl``'s socket reader posts what it received; that 
      - --
    * - ``roqsim_humanoid``, ``roqsim_quadruped``, ``roqsim_aerial``, ``roqsim_walker``,
        ``roqsim_nav``, ``roqsim_assets``
-     - ``g1_locomotion``, ``oli_locomotion``, ``spot_locomotion`` (``cmd_vel``; ``odom``,
-       ``joint_states``), ``agibot_g2_controller`` (``joint_states``; ``joint_command``),
+     - ``g1_locomotion``, ``oli_locomotion``, ``spot_locomotion`` (``cmd_vel``, ``stand``, ``sit``,
+       ``motor_power``; ``odom``, ``joint_states``, ``posture``), ``agibot_g2_controller`` (``joint_states``; ``joint_command``),
        ``quadrotor_controller`` (``cmd_pos``; ``odom``), ``multirotor_motors`` (``motor_cmd``),
        ``walker`` (``play``, ``stop_clip``, ``look_at``;
        ``body_poses``, ``clips``), ``navigator`` (its route commands), ``conveyor`` (``speed``,

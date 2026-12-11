@@ -26,6 +26,8 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
 - `roqsim_humanoid/` — humanoids + RL locomotion. `roqsim_mobile`, `roqsim_manipulation`, `roqsim_sensors`.
 - `roqsim_quadruped/` — quadrupeds + RL locomotion. `roqsim_mobile`, `roqsim_sensors`.
 - `roqsim_aerial/` — aerial vehicles, flight control, wind, PX4 SITL (`[px4]`). `roqsim`, `roqsim_sensors`.
+- `roqsim_spot_sdk/` — Boston Dynamics' Spot SDK services (gRPC) for a simulated Spot; depends on the proprietary
+  `bosdyn-api` (`THIRD_PARTY.md`), so no other package depends on it and the images leave it out. `roqsim`, `roqsim_quadruped`, `roqsim_sensors`.
 - `roqsim_nav/` — shared 2D navigation and the `navigator`; no geometry, so any family may use it. `roqsim`.
   Embodiments and local planners plug in via `roqsim_nav.outputs` / `roqsim_nav.avoidance`; nothing branches on their names.
 - `roqsim_motion/` — the humanoid motion core (whole-body IK, hands) and the moves a humanoid's handle starts; no geometry. `roqsim`.
