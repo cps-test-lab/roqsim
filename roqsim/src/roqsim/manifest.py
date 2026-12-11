@@ -242,7 +242,8 @@ def load_manifest(
         if path in seen:
             chain = " -> ".join(str(p) for p in (*seen, path))
             raise PluginError(f"manifest 'extends' cycle detected: {chain}")
-        base_model = resolve_model(str(ext), base_dir=base_dir or path.parent).path
+        # named beside this manifest, whatever world the model is spawned from
+        base_model = resolve_model(str(ext), base_dir=path.parent).path
         inherited = load_manifest(base_model, base_dir=base_dir, seen=seen | {path})
     own = document_entries(data)
     # here, not where one reader expands them: every reader of a manifest comes through this
