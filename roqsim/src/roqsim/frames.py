@@ -40,7 +40,7 @@ from .context import Endpoint
 from .endpoint import value_type
 from .plugin import PluginError
 from .pose import PoseError, parse_pose, refuse_pos_rpy
-from .types import Transform, Transforms
+from .types import Odometry, Transform, Transforms
 
 _FRAME_KEYS = frozenset({"name", "parent", "pose"})
 
@@ -474,3 +474,165 @@ def frame_pose(ctx, path: str | Frame, relative_to: str | Frame | None = None) -
     rel_quat = np.empty(4)
     mujoco.mju_mulQuat(rel_quat, inv, quat)
     return Transform(ref.name, frame.name, ref_mat.T @ (pos - ref_pos), rel_quat)
+
+
+# -- an odometry's child inside a frame chain ---------------------------------------------------------
+def _inverse(t: Transform) -> Transform:
+    """*t* seen from its child: ``child -> parent``."""
+    w, x, y, z = (float(v) for v in t.rotation)
+    conj = np.array([w, -x, -y, -z])
+    return Transform(t.child, t.parent, -_rotate(conj, t.translation), conj)
+
+
+def _is_static(ep: Endpoint) -> bool:
+    return any(isinstance(h, dict) and h.get("static") for h in ep.backend.values())
+
+
+def _mount_children(endpoints, namespace: str) -> set[str]:
+    """Frames a ``static_tf`` hint places in *namespace*: a sensor's mount, sent by the bridge."""
+    out: set[str] = set()
+    for ep in endpoints:
+        hints = ep.backend.get("ros2")
+        if ep.namespace != namespace or not isinstance(hints, dict) or not hints.get("static_tf"):
+            continue
+        links = hints["static_tf"]
+        for link in (
+            links if isinstance(links, list) else [{**links, "child": hints.get("frame_id")}]
+        ):
+            if link.get("child"):
+                out.add(link["child"])
+    return out
+
+
+def _compose_transforms(chain: list[Transform]) -> tuple[np.ndarray, np.ndarray]:
+    """The pose of a chain's last child in its first parent: ``(translation, (w, x, y, z))``."""
+    pos, quat = np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0])
+    for t in chain:
+        pos = pos + _rotate(quat, t.translation)
+        quat = _compose(quat, t.rotation)
+    return pos, quat
+
+
+def _odometry_of_child(odom, pos: np.ndarray, quat: np.ndarray):
+    """*odom* (an :class:`~roqsim.types.Odometry` of the root) as the odometry of a frame rigidly at
+    ``(pos, quat)`` in the root: its pose composed, its body-frame twist carried over the lever arm.
+    """
+    conj = np.array([quat[0], -quat[1], -quat[2], -quat[3]])
+    omega = np.asarray(odom.angular, dtype=float)
+    linear = np.asarray(odom.linear, dtype=float) + np.cross(omega, pos)
+    return Odometry(
+        np.asarray(odom.position, dtype=float) + _rotate(odom.orientation, pos),
+        _compose(odom.orientation, quat),
+        _rotate(conj, linear),
+        _rotate(conj, omega),
+    )
+
+
+def reroot_at_odometry_children(endpoints) -> list[str]:
+    """Root each robot's static frame chain at its odometry's child frame; returns what changed.
+
+    An odometry publishes ``frame_id -> child_frame_id`` and the robot's static transforms hang the
+    rest of its frames from its root body (``base_link -> body -> head``). When the world names a
+    frame inside that chain as the odometry's child (``frame_ids: {odom: {child_frame_id: body}}``),
+    the frame would have two parents, which TF refuses. So every static transform on the path from
+    that frame up to the chain's root is published the other way round: ``body -> base_link``, the
+    same rigid link. The odometry then states that frame's pose and twist, not the root's, so every
+    frame of the robot stands where it did. Only endpoints in the odometry's own namespace are
+    considered, the scope a bridge prefixes their frames with. A child that is the root already, or
+    that no transform of the robot places (a frame another publisher owns), changes nothing. The
+    child is ``base_link`` where the odometry names none, as the bridge's transform does. An
+    odometry that implies no transform (no ``emit_tf``) but names a child in the chain still has its
+    pose and twist stated for that frame; nothing is turned, since it adds no parent.
+
+    A child, or a frame on its path, that a sensor's ``static_tf`` mount hint places is refused:
+    the bridge sends that link itself, so it cannot be turned, and the frame would keep two parents.
+    So is an odometry that is not an :class:`~roqsim.types.Odometry` when the child is not where the
+    root is, since its pose cannot be carried over to the child.
+    """
+    endpoints = list(endpoints)
+    statics = [
+        ep for ep in endpoints if ep.direction == "out" and ep.read is not None and _is_static(ep)
+    ]
+    notes: list[str] = []
+    for odom in endpoints:
+        hints = odom.backend.get("ros2")
+        if not isinstance(hints, dict):
+            continue
+        # The transform an odometry implies goes to its child, `base_link` unless it names one; an
+        # odometry without it still names a child in its message, whose pose it must then state.
+        emits = bool(hints.get("emit_tf"))
+        typed = odom.payload_type is not None and odom.payload_type.cls is Odometry
+        if not (emits or (typed and hints.get("child_frame_id"))):
+            continue
+        child = hints.get("child_frame_id") or "base_link"
+        where = (
+            f"{odom.owner or odom.namespace or 'the world'}: {odom.name}'s child frame {child!r}"
+        )
+        scope = [ep for ep in statics if ep.namespace == odom.namespace]
+        values = {id(ep): list(ep.read().transforms) for ep in scope}
+        placed = {
+            t.child: (id(ep), i) for ep in scope for i, t in enumerate(values[id(ep)]) if t.parent
+        }
+        path, frame = [], child
+        while frame in placed and frame not in {c for c, _ in path}:
+            path.append((frame, placed[frame]))
+            key, i = placed[frame]
+            frame = values[key][i].parent
+        mounts = _mount_children(endpoints, odom.namespace)
+        if emits and child in mounts:
+            raise PluginError(
+                f"{where} is a sensor mount the bridge places; name a frame of the robot's chain"
+            )
+        if not path:
+            continue
+        reparented = [values[key][i].parent for _, (key, i) in path]
+        clash = sorted(set(reparented) & mounts) if emits else []
+        if clash:
+            raise PluginError(
+                f"{where}: rooting the robot's frames there gives {', '.join(clash)} a new parent, "
+                "but a sensor mount hint places it too"
+            )
+        edges = {(values[key][i].parent, values[key][i].child) for _, (key, i) in path}
+        down = [values[key][i] for _, (key, i) in reversed(path)]
+        pos, quat = _compose_transforms(down)
+        if emits:
+            for ep in scope:
+                if any((t.parent, t.child) in edges for t in values[id(ep)]):
+                    ep.read = _turned(ep.read, edges)
+        if not (np.allclose(pos, 0.0, atol=1e-9) and abs(abs(float(quat[0])) - 1.0) < 1e-12):
+            if not typed:
+                raise PluginError(
+                    f"{where} is not where the robot's root is, and {odom.name} is no Odometry, "
+                    "so its pose cannot be carried over to that frame"
+                )
+            odom.read = _carried(odom.read, pos, quat)
+        if emits:
+            chain = " -> ".join([child] + reparented)
+            notes.append(f"{where}: the robot's static frames are rooted there: {chain}")
+        else:
+            notes.append(f"{where}: its pose and twist are stated for that frame")
+    return notes
+
+
+def _turned(read, edges):
+    """*read*, with each transform whose ``(parent, child)`` is in *edges* published inverted."""
+
+    def turned():
+        value = read()
+        return Transforms(
+            [_inverse(t) if (t.parent, t.child) in edges else t for t in value.transforms]
+        )
+
+    turned.__wrapped__ = read  # whose read it is, for a recording that attributes it
+    return turned
+
+
+def _carried(read, pos, quat):
+    """*read*, an odometry of the root, as the odometry of the frame at ``(pos, quat)`` in it."""
+
+    def carried():
+        value = read()
+        return None if value is None else _odometry_of_child(value, pos, quat)
+
+    carried.__wrapped__ = read
+    return carried

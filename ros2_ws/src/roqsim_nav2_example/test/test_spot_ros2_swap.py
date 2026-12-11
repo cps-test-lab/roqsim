@@ -5,9 +5,8 @@ unchanged: no remapping, no ``use_sim_time``, nothing that knows it talks to a s
 expectations are ``spot_ros2_interface.json``, pinned to the spot_ros2 commit it names.
 
 ``spot_nav2.yaml`` is the Spot a world gets by default: the cameras and their tf are spot_ros2's
-there. ``spot_ros2_interface.yaml`` adds the driver's state topics; the one field that still
-differs is the odometry's child frame (``base_link`` for ``body``, an identity apart), listed in
-:data:`KNOWN_DIFFERENCES` so a change to it is seen.
+there. ``spot_ros2_interface.yaml`` adds the driver's state topics and odometry frames; a field
+that still differed would be listed in :data:`KNOWN_DIFFERENCES` so a change to it is seen.
 
 Skips without ROS, and without the Spot walking policy (``python -m
 roqsim_quadruped.policy.fetch_policy``), which both worlds run.
@@ -37,7 +36,7 @@ CONSUMER = HERE / "spot_ros2_consumer.py"
 INTERFACE = json.loads((HERE / "spot_ros2_interface.json").read_text())
 POLICY = os.environ.get("SPOT_POLICY_PATH") or str(policy.DEFAULT_POLICY)
 #: What the consumer finds different from the real robot, and why it stays: see the world's header.
-KNOWN_DIFFERENCES = {"odometry.child_frame_id": "base_link"}
+KNOWN_DIFFERENCES: dict[str, str] = {}
 
 pytestmark = pytest.mark.skipif(
     not Path(POLICY).exists(),
@@ -113,7 +112,7 @@ class TestTheDefaultSpot:
         assert report.get("ok"), report
 
 
-def test_the_state_interface_world_matches_spot_ros2_but_for_the_odometry_child():
+def test_the_state_interface_world_matches_spot_ros2():
     proc = _bridge("spot_ros2_interface.yaml")
     try:
         time.sleep(5.0)
