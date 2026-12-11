@@ -73,8 +73,9 @@ Configuration
 
 The first run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released.
 Every later run starts sitting with the motors off; the e-stop, the lease and the clients' tokens
-keep their state across a reset, as a robot's would. There is no standing start, since the motors never run while the e-stop is not released (below); a
-world that wants Spot walking from the reset, with no SDK client, leaves the server out.
+keep their state across a reset, as a robot's would. There is no standing start, since the motors
+never run while the e-stop is not released (below); a world that wants Spot walking from the reset,
+with no SDK client, leaves the server out.
 
 **The certificate.** The SDK opens a channel per service authority (``auth.spot.robot``,
 ``api.spot.robot``, ...), so the server's certificate must cover ``*.spot.robot`` and the client must
@@ -93,7 +94,7 @@ What each service answers
 -------------------------
 
 ``auth`` gives a token for any login (or the configured one) and refuses a wrong one
-(``InvalidLoginError``); every call without a valid token, but the robot id's, is
+(``InvalidLoginError``); every call without a valid token, but a login and the robot id, is
 ``UNAUTHENTICATED``. A token is valid for 12 hours; the SDK fetches a fresh one every hour.
 ``directory`` lists what the server answers, each under its authority (``auth.spot.robot``,
 ``command.spot.robot``, ...); every other service is
@@ -123,13 +124,16 @@ past its timeout, the robot is stopped (``ESTOP_LEVEL_CUT``), so ``robot.is_esto
 a client releases it.
 
 **The motors are never on while the e-stop is not released.** Whatever puts it at ``CUT`` or
-``SETTLE_THEN_CUT`` -- a stop, a lapse, an endpoint registered anew, a configuration replaced, a
-power-on through another interface such as ``spot_locomotion``'s ``motor_power`` -- the motors are
-cut, or the robot sits and then they are, at the next step or the next drain of a paused run.
+``SETTLE_THEN_CUT`` -- a stop, a lapse, an endpoint registered anew, a configuration replaced -- and
+however the motors came on, a power-on through another interface such as ``spot_locomotion``'s
+``motor_power`` included, they are cut, or the robot sits and then they are, at the next step or
+the next drain of a paused run. A power cut also ends the robot command running
+(``STATUS_COMMAND_OVERRIDDEN``), but a stop or a safe power off, and so does a power-on that ends a
+sit before the cut.
 
 **A stop latches.** Every check-in at ``CUT`` or ``SETTLE_THEN_CUT``, every endpoint that misses
-its timeout, and every endpoint registered or deregistered and configuration replaced, is a stop, and the server acts on it at the next step, or at the next drain of a paused
-run, whatever the level is by then: ``CUT`` cuts the motors -- the legs go limp and the robot folds
+its timeout, and every endpoint registered or deregistered and configuration replaced, is a stop,
+and the server acts on it at the next step, or at the next drain of a paused run, whatever the level is by then: ``CUT`` cuts the motors -- the legs go limp and the robot folds
 onto the floor -- and ``SETTLE_THEN_CUT`` sits it first. A stop released before the robot moved, or a
 lapse followed by a valid check-in, still stops it, and the motors stay off until a new power-on; a
 power-on asked for before the stop is refused. A sit before a cut -- ``SETTLE_THEN_CUT``, a safe
@@ -219,8 +223,8 @@ it between steps or, while paused, in the driver's idle loop. A simulator that n
 in that time answers ``CODE_INTERNAL_SERVER_ERROR``, and the request is cancelled: it is not carried
 out once the simulation comes back. A power command is answered at once, as the robot answers it,
 and its feedback says it is in progress, for as long as the simulation stalls; one it reaches only
-after the same 5 s is dropped then, and its feedback answers ``STATUS_INTERNAL_ERROR``. A velocity's end time is turned
-into simulation time when the command is carried out, so a reset in between cannot shift it.
+after the same 5 s is dropped then, and its feedback answers ``STATUS_INTERNAL_ERROR``. A
+velocity's end time is turned into simulation time when the command is carried out, so a reset in between cannot shift it.
 
 Not checked against a real Spot
 -------------------------------

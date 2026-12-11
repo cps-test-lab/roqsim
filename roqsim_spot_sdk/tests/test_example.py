@@ -65,7 +65,6 @@ def test_the_example_walks_looks_sits_and_powers_off(simulation, capsys):
     ca = os.path.join(xdg, "roqsim", "spot_sdk", "ca.pem")
     assert walk_and_look.main(["--port", str(port), "--cert", ca]) == 0
     out = capsys.readouterr().out
-    print(out)  # the report quotes it
     walked = re.search(r"walked ([\d.]+) m for ([\d.]+) m commanded", out)
     assert walked, out
     assert float(walked.group(1)) == pytest.approx(float(walked.group(2)), rel=0.2)

@@ -28,8 +28,9 @@ Config::
 
 The first run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released.
 Every later run starts sitting with the motors off; the e-stop, the lease and the clients' tokens
-are the server's and keep their state across a reset, as they would on a robot. The motors are never on while the e-stop is not released (``docs/spot_sdk.rst``), so a robot served here
-has no standing start; a world that wants Spot walking from the reset leaves the server out.
+are the server's and keep their state across a reset, as they would on a robot. The motors are
+never on while the e-stop is not released (``docs/spot_sdk.rst``), so a robot served here has no
+standing start; a world that wants Spot walking from the reset leaves the server out.
 
 The server starts in ``configure`` and stops in ``shutdown``: it lives exactly as long as the
 simulation, and a port already in use fails the world's start naming it. It is ``transport_only``,
