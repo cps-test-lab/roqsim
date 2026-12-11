@@ -168,11 +168,16 @@ class Leases:
         return self._current()
 
     def give_back(self, lease: LeaseValue) -> str:
-        """Return a lease: only the current one, which leaves the body unowned."""
+        """Return a lease: only the current one of this epoch, which leaves the body unowned."""
         with self._lock:
             if lease.resource != BODY:
                 return INVALID_RESOURCE
-            if self._owner is None or self._compare(lease) != OK:
+            if (
+                self._owner is None
+                or not lease.sequence
+                or lease.epoch != self.epoch
+                or self._compare(lease) != OK
+            ):
                 return NOT_ACTIVE_LEASE
             self._owner = None
             return OK

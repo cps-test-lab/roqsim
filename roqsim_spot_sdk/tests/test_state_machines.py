@@ -205,6 +205,15 @@ def test_a_root_lease_the_server_never_issued_is_refused():
     assert leases.use(LeaseValue("body", "e", (1,)), now=0.0)[0] == state.OK  # unchanged by it
 
 
+def test_a_returned_lease_must_be_of_this_epoch_and_have_a_sequence():
+    leases = Leases(epoch="e")
+    leases.acquire("body", "c1", "u1", now=0.0)
+    assert leases.give_back(LeaseValue("body", "other", (1,))) == state.NOT_ACTIVE_LEASE
+    assert leases.give_back(LeaseValue("body", "e", ())) == state.NOT_ACTIVE_LEASE
+    assert leases.use(LeaseValue("body", "e", (1,)), now=0.0)[0] == state.OK  # still held
+    assert leases.give_back(LeaseValue("body", "e", (1,))) == state.OK
+
+
 def test_tokens_expire_and_are_forgotten():
     now = [0.0]
     auth = Auth(clock=lambda: now[0])
