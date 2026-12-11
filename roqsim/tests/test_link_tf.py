@@ -37,6 +37,13 @@ SCENE = """
       </body>
       <body name="r_plate" pos="0 0 0.12">
         <geom type="box" size="0.1 0.1 0.01" mass="0.1"/>
+        <body name="r_mast" pos="0.05 0 0.03" euler="0 0 90">
+          <geom type="box" size="0.01 0.01 0.01" mass="0.05"/>
+          <body name="r_flag" pos="0 0 0.2">
+            <joint name="r_flag_joint" type="hinge" axis="0 0 1"/>
+            <geom type="box" size="0.05 0.005 0.03" mass="0.05"/>
+          </body>
+        </body>
       </body>
       <body name="a_base" pos="0.1 0 0.15">
         <geom type="box" size="0.05 0.05 0.05" mass="0.5"/>
@@ -81,6 +88,7 @@ def test_every_jointed_link_of_the_robot_and_nothing_else():
         ("base_link", "wheel"),
         ("base_link", "suspension"),
         ("suspension", "gimbal"),
+        ("base_link", "flag"),
     }
 
 
@@ -125,3 +133,14 @@ def test_the_endpoint_goes_on_tf():
     ctx, _ = _plugin()
     ep = next(e for e in ctx.interface.all() if e.name == "links")
     assert ep.backend["ros2"] == {"tf": True}
+
+
+def test_a_link_below_fixed_bodies_hangs_from_the_nearest_published_one():
+    # flag's parents, mast and plate, carry no joint and are not published: flag is placed in
+    # base_link, through both, so the chain still reaches the root.
+    ctx, _ = _plugin()
+    flag = _links(ctx)[("base_link", "flag")]
+    # plate at z 0.12, mast 0.05 ahead and 0.03 up, turned 90 deg about z, flag 0.2 above the mast.
+    np.testing.assert_allclose(flag.translation, [0.05, 0.0, 0.35], atol=1e-9)
+    w, _x, _y, z = flag.rotation
+    assert 2 * math.atan2(z, w) == pytest.approx(math.pi / 2)

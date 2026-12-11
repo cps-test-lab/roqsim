@@ -2122,7 +2122,8 @@ computed.
 
 **Transport hints are deviations.** ``ros2=`` gives only what the type's mapping does not: a frame
 id (``frame_id``, ``child_frame_id``), ``stamped`` (``TwistStamped`` for a ``Twist``, ``Pose``
-rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, a ``topic`` other than the
+rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, ``tf`` (a robot's own
+moving frames, on the bridge's TF topic with both ends namespaced), a ``topic`` other than the
 endpoint's name, a ``qos``, a ``field`` of a structure to publish alone, or ``type`` naming a message the type
 maps to by field name (see below). A dict, a callable of the plugin returning one -- for a value
 ``configure`` resolves -- or ``None`` to keep the endpoint off ROS. The control socket

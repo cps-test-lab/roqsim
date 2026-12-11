@@ -37,8 +37,9 @@ A moving link is a body of the entity that carries a joint of its own (hinge, sl
 root's free joint is the robot's pose, which odometry states); each is published as a
 transform from its parent body, so the chain hangs from the entity's root body (``base_link``) or
 whatever ``links`` names it. A body below another entity's root -- an arm spawned onto a base -- is
-that entity's and is left out. Fixed links are left out too: they do not move, and the robot's
-static frames already carry them.
+that entity's and is left out. Fixed bodies are not published: a moving link below one hangs from
+the nearest published body above it, the transform composed through the fixed ones, so every link
+reaches the root.
 
 Endpoint ``links`` (out) reads a :class:`roqsim.types.Transforms`; over ROS it travels on the
 bridge's TF topic with the ``tf`` hint: parent and child under the entity's namespace, stamped with
@@ -116,14 +117,26 @@ class LinkTfPlugin(Plugin):
         def name(bid: int) -> str:
             return (model.body(bid).name or f"body{bid}").removeprefix(prefix)
 
-        published = {name(b) for b in moving} | {name(int(model.body_parentid[b])) for b in moving}
+        # A link hangs from the nearest body above it that is itself published -- a moving link or
+        # the root -- so a fixed body between them (a chassis plate, a rocker mount) is composed
+        # through rather than left as a parent frame that nothing publishes.
+        moving_set = set(moving)
+
+        def anchor(bid: int) -> int:
+            p = int(model.body_parentid[bid])
+            while p != root and p not in moving_set:
+                p = int(model.body_parentid[p])
+            return p
+
+        anchors = {b: anchor(b) for b in moving}
+        published = {name(b) for b in moving} | {name(a) for a in anchors.values()}
         unknown = sorted(set(self.renames) - published)
         if unknown:
             raise RuntimeError(
                 f"link_tf: links renames {', '.join(map(repr, unknown))}, which is not a moving "
                 f"link of {self.robot!r} or its parent; those are {', '.join(sorted(published))}"
             )
-        self._pairs = [(int(model.body_parentid[b]), b) for b in moving]
+        self._pairs = [(anchors[b], b) for b in moving]
         self._names = [
             (self.renames.get(name(p), name(p)), self.renames.get(name(c), name(c)))
             for p, c in self._pairs
