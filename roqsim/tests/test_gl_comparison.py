@@ -25,5 +25,12 @@ def test_it_cannot_be_told_where_a_side_says_nothing():
     assert gl_comparison([CPU], [])["same_device"] is None
 
 
+def test_an_unread_device_is_not_a_match():
+    # Two contexts whose device string could not be read are not known to be one device.
+    unread = {"backend": "egl", "device": "", "software": None}
+    assert gl_comparison([unread], [unread])["same_device"] is None
+    assert gl_comparison([CPU, unread], [CPU])["same_device"] is None
+
+
 def test_both_sides_are_handed_on():
     assert gl_comparison([CPU], [GPU]) == {"run": [CPU], "rebuild": [GPU], "same_device": False}

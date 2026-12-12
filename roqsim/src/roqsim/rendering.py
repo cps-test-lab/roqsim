@@ -630,7 +630,10 @@ def _log_gl_once() -> None:
     row = {
         "backend": bound_gl_backend() or "",
         "device": device,
-        "software": software_rendered(device) if device else None,
+        # OSMesa has no GPU path at all; its device string varies by build.
+        "software": True
+        if bound_gl_backend() == "osmesa"
+        else (software_rendered(device) if device else None),
     }
     if row not in _gl_bound:
         _gl_bound.append(row)

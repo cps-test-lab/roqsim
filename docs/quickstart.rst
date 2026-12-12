@@ -744,9 +744,9 @@ file:
 And two metadata records, each a JSON document under the key ``json``: ``roqsim.recording``, the
 provenance (world, overrides, the resolved component tree, actuator gains, endpoint rates, package
 versions, the state layout, the seed and the run (together the key of every draw the run made),
-``presence``: from which sample on which entities were absent, and ``gl``: the GL contexts the
-run's renderers bound, each its backend, device and whether that device is a CPU rasteriser,
-known only at close), written at the start, again whenever the absent set changes, and again at
+``presence``: from which sample on which entities were absent, and ``gl``: every GL context the
+process bound up to close, each its backend, device and whether that device is a CPU rasteriser;
+absent where the run was killed before close), written at the start, again whenever the absent set changes, and again at
 close; and
 ``roqsim.entities``, the roster of what the pose entries *are* -- each entity's name, ``kind``,
 ``body`` and whether it is currently ``present``, from the registry. A body name does not say whether
@@ -1179,8 +1179,9 @@ publishes on, whether or not anyone consumed a frame there.
 
 On another kind of device -- a GPU where the run drew on a CPU rasteriser -- the pixels differ, so a
 rebuild's record says which it was: ``gl`` holds the run's GL contexts (the recording's ``gl``), the
-rebuild's, and ``same_device`` (``true``, ``false``, or ``null`` where one side drew nothing or the
-recording predates the record).
+rebuild's, and ``same_device`` (``true``, ``false``, or ``null`` where it cannot be told: one side drew nothing, a
+device could not be read, or the recording has no ``gl`` -- it predates the record, or its run
+was killed before close).
 
 Without the tick samples, or with ``--at`` or ``--rate``, a moment is served by the nearest
 ``state`` sample, never an interpolated one, and a ``--rate`` is the recording's rate divided by a

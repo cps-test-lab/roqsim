@@ -436,11 +436,13 @@ def gl_comparison(run: list[dict] | None, rebuild: list[dict]) -> dict:
 
     ``same_device`` is ``True`` when every context the rebuild bound is one the run bound, ``False``
     when both bound some and the rebuild bound another, and ``None`` when it cannot be told: the
-    recording does not say, the run drew nothing (a camera nobody subscribed to), or the rebuild
-    drew nothing.
+    recording does not say (it predates the record, or its run was killed before close), the run
+    drew nothing (a camera nobody subscribed to), the rebuild drew nothing, or a context's device
+    could not be read.
     """
     same = None
-    if run and rebuild:
+    known = all(row.get("device") for row in [*(run or []), *(rebuild or [])])
+    if run and rebuild and known:
         bound = {(row.get("backend"), row.get("device")) for row in run}
         same = all((row.get("backend"), row.get("device")) in bound for row in rebuild)
     return {"run": run, "rebuild": rebuild, "same_device": same}
