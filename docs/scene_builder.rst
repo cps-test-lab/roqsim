@@ -261,8 +261,11 @@ version 2 added), else at ``version`` 1; an older sketch still reads::
     refused, since a door stands on the floor, unless it is ``skip``\ ped.
   - a **window** (``"kind": "window"``) gets the parametric ``window`` plugin, sized from the opening
     itself: its width, sill and head, and the wall's thickness, 1 mm short at each side (at a
-    corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``frame``, ``glass``, ``color``,
-    ``glass_color``, ``name`` and ``prefix``.
+    corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``depth``
+    (from its ``glass`` up to that default, shallower for a frame set in the wall's reveal),
+    ``frame``, ``glass`` (no thicker than that depth),
+    ``color``, ``glass_color``, the frame's and the glass's highlight (``specular``, ``shininess``,
+    ``glass_specular``, ``glass_shininess``), ``name`` and ``prefix``.
 
   ``skip: true`` in the ``--doors-map`` emits no plugin at all, for an opening something else fills or
   a deliberately bare gap. A map entry for an id the floorplan does not have, or with a key its kind

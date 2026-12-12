@@ -351,8 +351,10 @@ look, resolved beside the code that reads it so it ships with an installed copy)
 building its own `scene.yaml` beside its `floorplan.json` when its surfaces differ from the reference
 — carpet instead of plaster underfoot, a raw concrete soffit — instead of repainting the look every
 other generated room inherits. It is authored, so a rebake reads it and never overwrites it. A
-`materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (the last is
-what keeps a soffit, which faces away from every lamp below it, from rendering near-black). The
+`materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (what
+keeps a soffit, which faces away from every lamp below it, from rendering near-black) / `specular`
+and `shininess` (0 to 1, MuJoCo's 0.5 when left out: lower them for a matt wall that otherwise
+glares round its openings). The
 `light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
 round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with

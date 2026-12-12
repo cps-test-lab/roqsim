@@ -7,7 +7,7 @@ plugin. It bakes, once and offline:
 - one mesh geom per object (rendered from its true triangles, collided by its convex hull),
 - per-object colours or textured materials (textures resolved via :mod:`roqsim.textures`, UVs scaled
   to honour ``physical_size`` -- MuJoCo ignores ``texrepeat`` on a UV'd mesh; a ``materials`` entry
-  may also set ``reflectance`` and ``emission``),
+  may also set ``reflectance``, ``emission``, ``specular`` and ``shininess``),
 - a ground plane + hemispherical light (the plane is not drawn round a scene whose own floor
   follows its outline, ``"floor": "outline"`` in ``scene.json``; it still collides),
 - optional extra props dropped in with ``--prop PATH,X,Y[,YAW]`` (footprint centre at X,Y, YAW in
@@ -81,7 +81,20 @@ CONFIG_KEYS = frozenset(
 )
 FLOOR_KEYS = frozenset({"texture", "rgb1", "rgb2", "reflectance", "physical_size", "rgba"})
 LIGHT_KEYS = frozenset({"height", "diffuse", "cutoff", "fill", "castshadow"})
-MATERIAL_KEYS = frozenset({"match", "texture", "rgba", "reflectance", "emission", "physical_size"})
+MATERIAL_KEYS = frozenset(
+    {
+        "match",
+        "texture",
+        "rgba",
+        "reflectance",
+        "emission",
+        "specular",
+        "shininess",
+        "physical_size",
+    }
+)
+#: The material keys MuJoCo takes as a fraction from 0 to 1, set as written.
+_UNIT_MATERIAL_KEYS = ("specular", "shininess")
 
 
 def _load_config(scene_json: str, explicit: str | None) -> dict:
@@ -109,6 +122,14 @@ def check_config(config: dict, where: str) -> None:
         raise ValueError(f"{where}: light: castshadow must be true or false, not {castshadow!r}")
     for i, entry in enumerate(config.get("materials") or []):
         refuse_unknown_keys(entry, MATERIAL_KEYS, f"{where}: materials[{i}]")
+        for key in _UNIT_MATERIAL_KEYS:
+            if key not in entry:
+                continue
+            value = entry[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+                raise ValueError(
+                    f"{where}: materials[{i}]: {key} must be a number from 0 to 1, not {value!r}"
+                )
 
 
 def _physical_size(entry: dict) -> float:
@@ -134,6 +155,7 @@ def _make_material(
             mat.reflectance = float(entry["reflectance"])
         if "emission" in entry:
             mat.emission = float(entry["emission"])
+        _set_highlight(mat, entry)
         return mat_name, 1.0
 
     png = str(resolve_texture(texture))
@@ -160,7 +182,16 @@ def _make_material(
     # render near-black; a little emission is what makes it read as the lit concrete it is.
     if "emission" in entry:
         mat.emission = float(entry["emission"])
+    _set_highlight(mat, entry)
     return mat_name, (1.0 / size if size > 0 else 1.0)
+
+
+def _set_highlight(mat, entry: dict) -> None:
+    """The highlight a material shows: MuJoCo's defaults (0.5) unless the entry says otherwise. A
+    matt wall under a camera-borne headlight reads as glare round anything at its angle without it."""
+    for key in _UNIT_MATERIAL_KEYS:
+        if key in entry:
+            setattr(mat, key, float(entry[key]))
 
 
 def _scene_material(

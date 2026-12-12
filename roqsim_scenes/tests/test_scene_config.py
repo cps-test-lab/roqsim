@@ -83,3 +83,44 @@ def test_the_overhead_light_casts_shadows_unless_the_scene_says_not(tmp_path, li
 def test_a_castshadow_that_is_not_a_boolean_is_refused():
     with pytest.raises(ValueError, match=r"castshadow must be true or false, not 'false'"):
         scene_to_mjcf.check_config({"light": {"castshadow": "false"}}, "scene.yaml")
+
+
+@pytest.mark.parametrize("texture", [None, "roqsim_assets:PlasteredWall04"])
+def test_a_material_sets_its_specular_and_shininess(tmp_path, texture):
+    import contextlib
+    import io
+
+    import mujoco
+
+    from roqsim_scenes.cli import floorplan_to_world as fw
+
+    look = {"match": "Wall*", "rgba": [0.78, 0.77, 0.71, 1.0], "specular": 0.18, "shininess": 0.1}
+    if texture:
+        pytest.importorskip("roqsim_assets")
+        look["texture"] = texture
+    config = tmp_path / "look.yaml"
+    config.write_text(yaml.safe_dump({"ground_plane": True, "materials": [look]}))
+    plan = {"lines": [{"id": 1, "x0_m": 0, "y0_m": 0, "x1_m": 4, "y1_m": 0}]}
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        fw.generate(
+            plan,
+            tmp_path / "s",
+            "s",
+            tmp_path / "w" / "s.yaml",
+            {},
+            2.5,
+            0.1,
+            2.0,
+            bake_config=config,
+        )
+    model = mujoco.MjModel.from_xml_path(str(tmp_path / "w" / "s" / "s.xml"))
+    wall = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "scene_Wall_01")
+    mat = model.geom_matid[wall]
+    assert model.mat_specular[mat] == pytest.approx(0.18)
+    assert model.mat_shininess[mat] == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("value", [2, None, "0.2"])
+def test_a_specular_out_of_range_is_refused(value):
+    with pytest.raises(ValueError, match=r"materials\[0\]: specular must be a number from 0 to 1"):
+        scene_to_mjcf.check_config({"materials": [{"match": "*", "specular": value}]}, "scene.yaml")
