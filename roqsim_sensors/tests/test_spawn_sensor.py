@@ -946,3 +946,97 @@ def test_a_ridden_mount_cannot_also_be_told_who_owns_its_pose():
 def test_attach_prefix_without_attach_to_is_refused():
     with pytest.raises(Exception, match="attach_prefix"):
         Engine(_world(attach_prefix="ur10e_"))
+
+
+# -- a lens per camera, and from a camera_info file ---------------------------------------------
+
+_DEPTH = {"fx": 213.2061, "fy": 213.2061, "cx": 211.914291, "cy": 119.263489, "width": 424, "height": 240}
+_FISHEYE_CALIBRATION = """\
+image_width: 640
+image_height: 480
+camera_name: frontleft_fisheye
+camera_matrix: {rows: 3, cols: 3, data: [331.6, 0.0, 317.9, 0.0, 331.6, 238.8, 0.0, 0.0, 1.0]}
+distortion_model: plumb_bob
+distortion_coefficients: {rows: 1, cols: 5, data: [0.0, 0.0, 0.0, 0.0, 0.0]}
+"""
+_FISHEYE_ECHO = """\
+height: 480
+width: 640
+distortion_model: plumb_bob
+d: [0.0, 0.0, 0.0, 0.0, 0.0]
+k: [331.6, 0.0, 317.9, 0.0, 331.6, 238.8, 0.0, 0.0, 1.0]
+"""
+
+
+def _station(tmp_path, intrinsics):
+    import mujoco
+
+    from roqsim_sensors.plugins.camera_common import intrinsics_from_model
+
+    cfg = load_config_from_dict(
+        {
+            "sim": {},
+            "components": [
+                {
+                    "spawn_sensor": {
+                        "model": "spot_body_camera",
+                        "device_name": "frontleft",
+                        "prefix": "fl_",
+                        "intrinsics": intrinsics,
+                    },
+                    "name": "frontleft",
+                }
+            ],
+        },
+        base_dir=tmp_path,
+    )
+    engine = Engine(cfg)
+    engine.setup()
+    m = engine.ctx.model
+    out = {}
+    for cam, (w, h) in (("spot_depth", (424, 240)), ("spot_fisheye", (640, 480))):
+        cid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, f"fl_{cam}")
+        out[cam] = intrinsics_from_model(m, cid, width=w, height=h)
+    engine.shutdown()
+    return out
+
+
+@pytest.mark.parametrize("form", [_FISHEYE_CALIBRATION, _FISHEYE_ECHO])
+def test_each_camera_of_a_device_takes_its_own_lens_and_a_file_is_one(tmp_path, form):
+    """A Spot station's two imagers, one lens each: the depth one stated, the fisheye one read from
+    the camera_info YAML its calibration or its driver wrote, in either form ROS writes one."""
+    (tmp_path / "fisheye.yaml").write_text(form)
+    lenses = _station(
+        tmp_path, {"spot_depth": _DEPTH, "spot_fisheye": {"camera_info": "fisheye.yaml"}}
+    )
+    depth, fisheye = lenses["spot_depth"], lenses["spot_fisheye"]
+    assert (depth.fx, depth.cx, depth.cy) == pytest.approx((213.2061, 211.914291, 119.263489), abs=1e-3)
+    assert (fisheye.fx, fisheye.fy, fisheye.cx, fisheye.cy) == pytest.approx(
+        (331.6, 331.6, 317.9, 238.8), abs=1e-3
+    )
+
+
+def test_a_camera_info_with_distortion_is_refused(tmp_path):
+    (tmp_path / "fisheye.yaml").write_text(_FISHEYE_ECHO.replace("d: [0.0,", "d: [-0.1,"))
+    with pytest.raises(Exception, match="states distortion"):
+        _station(tmp_path, {"spot_fisheye": {"camera_info": "fisheye.yaml"}})
+
+
+def test_a_lens_for_a_camera_the_device_lacks_is_refused(tmp_path):
+    with pytest.raises(Exception, match="does not have"):
+        _station(tmp_path, {"spot_thermal": _DEPTH})
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        ({"spot_depth": {**_DEPTH, "camera_info": "x.yaml"}}, "give one"),
+        ({"spot_depth": {"camera_info": 3}}, "camera_info YAML"),
+        ({"spot_depth": {"fx": 1.0}}, "needs all of"),
+    ],
+)
+def test_a_lens_per_camera_is_checked_like_one(block, expected):
+    from roqsim_sensors.plugins.spawn_sensor import SpawnSensorPlugin
+
+    errors = SpawnSensorPlugin(None).validate_config({"model": "spot_body_camera", "intrinsics": block})
+    assert any(expected in e for e in errors), errors
