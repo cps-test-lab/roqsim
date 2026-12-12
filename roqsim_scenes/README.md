@@ -348,10 +348,11 @@ The rule, which a plan can be checked against by hand:
   drawing a fin as several short lines does not shorten it.
 
 The 2.6 m is the corner's own reach: two walls meeting at an angle form a solid wedge past the
-room's tip, and the sharpest corner the outline floors, 10° between walls up to 0.23 m thick,
-reaches about 2.6 m (for a half-width `h` as traced, `max(t, 7.5 cm)/2 + 5 cm`, at most
+room's tip, and the sharpest corner the limit is set for, 10° between walls up to 0.23 m thick,
+reaches at most about 2.6 m (for a half-width `h` as traced, `max(t, 7.5 cm)/2 + 5 cm`, at most
 `(h + 0.025)/sin(θ/2) + 2h + 0.1` m). A wall run on 1.2 m past a corner reaches about 1.5 m and is
-floored under it; a sharper corner of thicker walls is refused like a fin.
+floored under it. A corner sharper or of thicker walls than that bound allows may be refused like
+a fin: at 10°, walls from about 0.31 m thick are; at 15°, from about 0.51 m.
 
 What it cannot floor it refuses rather than guesses, in one line naming every line or column
 concerned:

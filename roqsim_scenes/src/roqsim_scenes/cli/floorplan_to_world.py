@@ -621,8 +621,8 @@ _ROOM_M2 = 1.0
 
 #: m: the farthest a wall or a column may reach from the rooms the walls enclose, measured inside
 #: the floor (:func:`wall_reach`); one reaching further stands apart and is refused by name. Its
-#: reason: a corner is wall mass like a fin, and the sharpest corner an outline floors, 10 degrees
-#: between walls up to 0.23 m thick, reaches about 2.6 m from its room on the trace (its wedge,
+#: reason: a corner is wall mass like a fin, and the sharpest corner the limit is set for, 10 degrees
+#: between walls up to 0.23 m thick, reaches at most about 2.6 m from its room on the trace (its wedge,
 #: ``(h + 0.025) / sin(theta / 2) + 2 h + 0.1`` for a traced half-width ``h``). A wall run on 1.2 m
 #: past a corner reaches about 1.5 m.
 _FIN_LIMIT_M = 2.6
@@ -918,25 +918,15 @@ def outline_rects(
 
 
 def _box_lines(lines, whole) -> list[int]:
-    """The index in ``lines`` of the line each box of ``whole`` was cut from. The boxes come in
-    the lines' order, one to a line but for a line too short to build any, so each is matched to
-    the next line it lies along: on its centreline, and over its middle (a line in line with the
-    one before it, too short to build, is not taken for the next one's)."""
-    owners, k = [], 0
-    for p0, p1, *_ in whole:
-        while k < len(lines):
-            ln = lines[k]
-            a, b = (ln["x0_m"], ln["y0_m"]), (ln["x1_m"], ln["y1_m"])
-            ux, uy = b[0] - a[0], b[1] - a[1]
-            n = math.hypot(ux, uy) or 1.0
-            off = max(abs((p[0] - a[0]) * uy - (p[1] - a[1]) * ux) / n for p in (p0, p1))
-            along = sorted(((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / n for p in (p0, p1))
-            k += 1
-            if off <= 1e-6 and along[0] <= n / 2 <= along[1]:
-                owners.append(k - 1)
-                break
-        else:
-            raise ValueError("a wall box matches no line")  # wall_boxes broke its order
+    """The index in ``lines`` of the line each box of ``whole`` was cut from. With no opening cut,
+    :func:`wall_boxes` builds one box per line, in the lines' order, but for a line too short to
+    build any (:func:`cut_openings` keeps nothing of it): the same test picks the lines that built
+    one, so a short line lying along another is never taken for it."""
+    owners = [
+        k for k, (a, b) in enumerate(line_segments(lines)) if cut_openings(math.dist(a, b), [])
+    ]
+    if len(owners) != len(whole):
+        raise ValueError("the wall boxes match no lines")  # wall_boxes broke its order
     return owners
 
 

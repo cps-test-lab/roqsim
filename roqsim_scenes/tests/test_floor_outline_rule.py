@@ -188,6 +188,13 @@ def test_a_fin_is_named_past_a_line_in_line_too_short_to_build():
     assert refusal(plan).startswith("line 6 reaches")
 
 
+def test_a_fin_is_named_past_a_line_too_short_to_build_drawn_before_it_along_it():
+    # line 5 is 2 cm, builds no box, and lies on the fin's centreline at its far end
+    plan = [*BOX, line(5, (9.48, 3), (9.5, 3)), line(6, (6, 3), (9.5, 3))]
+    assert len(wall_boxes(plan, [], 2.5, 2.0, thickness=0.1)) == 5
+    assert refusal(plan).startswith("line 6 reaches")
+
+
 @pytest.mark.parametrize(
     "column",
     [
