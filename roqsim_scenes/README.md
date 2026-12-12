@@ -353,7 +353,7 @@ room's tip, and the sharpest corner the limit is set for, 10° between walls up 
 reaches at most about 2.6 m (for a half-width `h` as traced, `max(t, 7.5 cm)/2 + 5 cm`, at most
 `(h + 0.025)/sin(θ/2) + 2h + 0.1` m). A wall run on 1.2 m past a corner reaches about 1.5 m and is
 floored under it. A corner sharper or of thicker walls than that bound allows may be refused like
-a fin: at 10°, walls from about 0.31 m thick are; at 15°, from about 0.51 m.
+a fin: at 10°, walls from about 0.3 m thick are; at 15°, from about 0.5 m.
 
 What it cannot floor it refuses rather than guesses, in one line naming every line or column
 concerned:
