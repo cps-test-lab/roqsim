@@ -544,6 +544,7 @@ def bound_gl_record() -> list[dict]:
     """
     return [dict(row) for row in _gl_bound]
 
+
 #: Substrings identifying a SOFTWARE renderer in a GL device string. Mesa's CPU rasterisers
 #: (``llvmpipe``, ``softpipe``, ``lavapipe``) and the ancient ``swrast`` are the ones reachable
 #: here. Matched case-insensitively as substrings because the full string carries a version and
