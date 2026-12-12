@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import re
 
 import _floor_outline_corpus as corpus
@@ -218,3 +219,14 @@ def test_a_column_in_a_closet_too_small_to_be_a_room_is_floored():
     column = {"id": 1, "x_m": 0.45, "y_m": 0.45, "width_m": 0.2, "depth_m": 0.2}
     rects = floor_of([*BOX, *closet], [column])
     assert covers(rects, 0.45, 0.45) and covers(rects, 0.3, 0.3)
+
+
+@pytest.mark.parametrize("off", [0.04, 0.045, 0.05])
+def test_a_column_touching_a_turned_corner_only_at_a_point_is_refused(off):
+    # off the north-east corner of the box turned 17 degrees, its trace meets the walls' corner to
+    # corner: a patch of its own, which the reach must not walk to across that point
+    c, s = math.cos(math.radians(17)), math.sin(math.radians(17))
+    d = 6.1 + off + 0.05
+    column = {"id": 1, "x_m": c * d - s * d, "y_m": s * d + c * d, "width_m": 0.1, "depth_m": 0.1}
+    column["yaw_deg"] = 17
+    assert refusal(corpus.rotated(BOX, 17), [column]).startswith("column 1 touches no room")

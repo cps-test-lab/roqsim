@@ -694,7 +694,8 @@ def outline_trace(whole, columns, bbox, cell: float = _OUTLINE_CELL_M):
 
 def rooms(walls, outside, cell: float = _OUTLINE_CELL_M):
     """The cells of the rooms the walls enclose: each part enclosed (neither wall nor outside) of
-    at least ``_ROOM_M2``. A smaller part -- a cell trapped beside a fin, a closet of 0.8 m -- is
+    at least ``_ROOM_M2`` on the trace, where each wall is grown by a cell a side (a square room
+    is one from about 1.1 m clear across). A smaller part -- a cell trapped beside a fin, a closet of 0.8 m -- is
     floored with the rest, but is no room: no reach is measured from it (:func:`wall_reach`)."""
     from scipy import ndimage
 
@@ -705,7 +706,8 @@ def rooms(walls, outside, cell: float = _OUTLINE_CELL_M):
 
 
 #: The steps of the reach's walk: a cell's 16 neighbours, half of them (the other half walks back).
-#: A knight's move passes two cells, and is taken only where both are inside the floor.
+#: A knight's move passes two cells, and is taken only where both are inside the floor; a diagonal
+#: step, only where one of the two cells beside it is.
 _REACH_STEPS = ((0, 1), (1, 0), (1, 1), (1, -1), (1, 2), (2, 1), (2, -1), (1, -2))
 
 
@@ -731,6 +733,8 @@ def wall_reach(walls, outside, room, cell: float = _OUTLINE_CELL_M):
     ii, jj = np.unravel_index(ids, nodes.shape)
     padded = np.zeros((nodes.shape[0] + 4, nodes.shape[1] + 4), bool)
     padded[2:-2, 2:-2] = nodes
+    floor = np.zeros_like(padded)
+    floor[2:-2, 2:-2] = ~outside
     a_s, b_s, w_s = [], [], []
     for di, dj in _REACH_STEPS:
         ok = padded[ii + 2 + di, jj + 2 + dj]
@@ -738,6 +742,10 @@ def wall_reach(walls, outside, room, cell: float = _OUTLINE_CELL_M):
             ok &= padded[ii + 2, jj + 2 + dj // 2] & padded[ii + 2 + di, jj + 2 + dj // 2]
         elif abs(di) == 2:
             ok &= padded[ii + 2 + di // 2, jj + 2] & padded[ii + 2 + di // 2, jj + 2 + dj]
+        elif di and dj:
+            # a diagonal step only where the floor joins the two cells along a side, as the floor
+            # is traced: never across the point where two patches of it touch corner to corner
+            ok &= floor[ii + 2 + di, jj + 2] | floor[ii + 2, jj + 2 + dj]
         a, b = index[ii[ok], jj[ok]], index[ii[ok] + di, jj[ok] + dj]
         a_s += [a, b]
         b_s += [b, a]
@@ -953,12 +961,14 @@ def _refusals(reaches, line_ids, column_ids) -> list[str]:
             verb = "touches" if len(alone) == 1 else "touch"
             out.append(
                 f"{_named(kind, alone)} {verb} no room the walls enclose (an enclosed area of at "
-                f"least 1 m²), where an outline floor cannot reach {_it(alone)}; close "
+                f"least 1 m² as traced, about 1.1 m square clear), where an outline floor cannot "
+                f"reach {_it(alone)}; close "
                 f"{_it(alone)} into a room or take {_it(alone)} out"
             )
         if far:
             verb = "reaches" if len(far) == 1 else "reach"
-            how_far = " and ".join(f"{r:.2f} m" for _, r in far)
+            # rounded up, so a reach just past the limit never reads as the limit
+            how_far = " and ".join(f"{math.ceil(r * 100) / 100:.2f} m" for _, r in far)
             out.append(
                 f"{_named(kind, [i for i, _ in far])} {verb} {how_far} from every room the walls "
                 f"enclose, past the {_FIN_LIMIT_M:g} m a wall may stand from one; shorten "

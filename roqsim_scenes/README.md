@@ -339,8 +339,9 @@ The rule, which a plan can be checked against by hand:
 
 - **The floor** is everything the walls enclose (whole walls, doorways closed) and the walls
   themselves: it ends at their outer faces.
-- **A room** is a part the walls enclose of at least 1 m². A smaller enclosure — a closet of 0.8 m,
-  a cell trapped beside a fin — is floored with the rest, but is no room.
+- **A room** is a part the walls enclose of at least 1 m² as traced, each wall grown by 5 cm a
+  side: a square room is one from about 1.1 m clear across. A smaller enclosure — a closet of
+  0.8 m, a cell trapped beside a fin — is floored with the rest, but is no room.
 - **Every wall and column lies within 2.6 m of a room, measured inside the floor**: the shortest
   path from a room to its farthest corner that never leaves the floor. The reach is measured from
   rooms only, so a small enclosure carries a wall no further. Nothing is let off — a corner, a

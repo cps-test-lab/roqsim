@@ -231,8 +231,8 @@ version 2 added), else at ``version`` 1; an older sketch still reads::
 * **floor** — optional (version 3), ``rect`` or ``outline``: what the generator's floor and ceiling
   cover. Absent, the walls' bounding rectangle (``rect``). ``outline`` floors what the walls
   enclose, out to their outer faces, and refuses by name a wall or column that touches no room (an
-  enclosed area of at least 1 m²) or reaches more than 2.6 m from one, measured inside the floor: a fin, a
-  hairpin, a wall joining two buildings far apart. A wall run on past a corner within that is
+  enclosed area of at least 1 m² as traced, about 1.1 m square clear) or reaches more than 2.6 m
+  from one, measured inside the floor: a fin, a hairpin, a wall joining two buildings far apart. A wall run on past a corner within that is
   floored under it; a corner is measured like a fin, so one of 10° builds between walls up to
   0.23 m thick. The rule, its refusals and its reason are in ``roqsim_scenes``' README, "The floor's
   extent". The window carries it through unedited.
