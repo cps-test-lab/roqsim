@@ -285,6 +285,35 @@ def _resolve_provider_ref(
     return str(found)
 
 
+def resolve_dir_ref(ref: str) -> Path:
+    """The directory a ``<package>:<dir>`` ref names, within that provider's worlds directory
+    (``<package>:`` alone is the worlds directory itself). ``FileNotFoundError`` if it names none."""
+
+    def inside(worlds_dir: Path, rel: str) -> Path | None:
+        path = (worlds_dir / rel) if rel else worlds_dir
+        return path if path.is_dir() else None
+
+    found = _resolve_provider_ref(ref, inside, "directory")
+    if found is None:
+        raise FileNotFoundError(
+            f"directory {ref!r}: no installed package {ref.partition(':')[0]!r} provides worlds"
+        )
+    return Path(found)
+
+
+def dir_ref(package: str, directory: Path) -> str | None:
+    """*directory* as a ``<package>:<dir>`` ref, if it lies in that provider's worlds directory."""
+    try:
+        worlds_dir = Path(resolve_dir_ref(f"{package}:")).resolve()
+    except FileNotFoundError:
+        return None
+    try:
+        rel = Path(directory).resolve().relative_to(worlds_dir)
+    except ValueError:
+        return None
+    return f"{package}:{'' if str(rel) == '.' else rel.as_posix()}"
+
+
 def _resolve_world_ref(name: str) -> str | None:
     """Resolve a ``<package>:<world>`` ref to an absolute MJCF path, else ``None``.
 

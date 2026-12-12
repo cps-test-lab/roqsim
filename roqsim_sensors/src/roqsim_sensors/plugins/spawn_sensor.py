@@ -145,7 +145,17 @@ three D435s of one rig measure ``fx`` 1330 / 1344 / 1413 with principal points s
 centre, so a shared ``realsense_d435.xml`` has no single lens to carry, and a variant per unit would clone a mesh
 in order to hold three numbers. Stating them here leaves one model and gives each mount its own optics.
 
-The resolution is part of the measurement, so ``width``/``height`` are required rather than inferred --
+A device whose cameras do not share a lens takes one per camera, by name, and a lens may come from
+the ``camera_info`` YAML a calibration or the robot's driver wrote, in either form ROS writes one
+(``camera_calibration``'s file, or a ``CameraInfo`` as ``ros2 topic echo`` prints it), its path
+relative to the world file::
+
+    intrinsics:
+      spot_depth: {fx: 213.2, fy: 213.2, cx: 211.9, cy: 119.3, width: 424, height: 240}
+      spot_fisheye: {camera_info: calibration/frontleft_fisheye.yaml}
+
+A file stating distortion is refused, for the reason below. The resolution is part of the
+measurement, so ``width``/``height`` are required rather than inferred --
 the model camera's own ``resolution`` and the size the capture plugin renders at are both within reach
 and neither is necessarily the frame the calibration was made in. The plugin may then render at any
 size: the intrinsics scale with it. Distortion is a separate matter -- it cannot come out of a projection matrix --
@@ -209,11 +219,14 @@ live in group :data:`FOV_GEOM_GROUP` (2): the MuJoCo 3.x offscreen renderer drop
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import mujoco
 import numpy as np
+import yaml
 
 from roqsim import endpoint, raycast
+from roqsim.config import entry_dir
 from roqsim.context import Entity, SimContext
 from roqsim.frames import (
     add_frame_sites,
@@ -490,6 +503,8 @@ _LENS_KEYS = ("fx", "fy", "cx", "cy", "width", "height")
 
 #: Plus which camera they describe, for a model that carries more than one.
 _INTRINSICS_KEYS = _LENS_KEYS + ("camera",)
+#: A lens read from a camera_info YAML file instead of stated (:func:`read_camera_info`).
+_CAMERA_INFO = "camera_info"
 
 #: Metres per pixel for a synthesised ``sensorsize``, used only when the model states none of its own.
 #: The value is arbitrary and cannot affect anything: every consumer -- MuJoCo's projection and
@@ -510,6 +525,20 @@ def _view_cameras(cameras: list) -> list:
     return [c for c in cameras if not c.name.endswith(DEPTH_CAMERA_SUFFIX)]
 
 
+def _lenses(intr) -> list[dict]:
+    """An ``intrinsics:`` block as one lens per camera, each naming its camera where it names one.
+
+    The block is either one lens -- fx/fy/cx/cy/width/height, or a ``camera_info`` file, with an
+    optional ``camera`` -- or, when every value is a mapping, a mapping of camera name to such a
+    lens, for a device whose cameras do not share one (a Spot station's fisheye and depth imagers).
+    """
+    if not isinstance(intr, dict) or not intr:
+        return []
+    if not all(isinstance(lens, dict) for lens in intr.values()):
+        return [dict(intr)]
+    return [{**lens, "camera": name} for name, lens in intr.items()]
+
+
 def _intrinsics_errors(intr) -> list[str]:
     """Everything wrong with an ``intrinsics:`` block, as validation strings.
 
@@ -520,17 +549,39 @@ def _intrinsics_errors(intr) -> list[str]:
     if intr is None:
         return []
     if not isinstance(intr, dict):
-        return ["'intrinsics' must be a mapping of fx/fy/cx/cy (plus width/height/camera)"]
+        return [
+            "'intrinsics' must be a lens (fx/fy/cx/cy/width/height or camera_info, plus camera) "
+            "or a mapping of camera name to one"
+        ]
     errors = []
-    unknown = sorted(set(intr) - set(_INTRINSICS_KEYS))
+    for lens in _lenses(intr):
+        errors += _lens_errors(lens)
+    return errors
+
+
+def _lens_errors(intr: dict) -> list[str]:
+    """Everything wrong with one lens of an ``intrinsics:`` block."""
+    at = f"'intrinsics.{intr['camera']}'" if "camera" in intr and len(intr) > 1 else "'intrinsics'"
+    errors = []
+    unknown = sorted(set(intr) - set(_INTRINSICS_KEYS) - {_CAMERA_INFO})
     if unknown:
         errors.append(
-            f"'intrinsics' has unknown key(s) {unknown}; it takes {list(_INTRINSICS_KEYS)}"
+            f"{at} has unknown key(s) {unknown}; it takes {list(_INTRINSICS_KEYS)} or "
+            f"{_CAMERA_INFO!r}"
         )
+    if _CAMERA_INFO in intr:
+        stated = sorted(set(intr) & set(_LENS_KEYS))
+        if stated:
+            errors.append(
+                f"{at} gives both a camera_info file and {stated}; give one, so the lens has one source"
+            )
+        if not isinstance(intr[_CAMERA_INFO], str) or not intr[_CAMERA_INFO]:
+            errors.append(f"{at}: 'camera_info' must be the path of a camera_info YAML file")
+        return errors
     missing = [k for k in _LENS_KEYS if intr.get(k) is None]
     if missing:
         errors.append(
-            f"'intrinsics' needs all of {list(_LENS_KEYS)} -- missing {missing}. A partial lens mixes "
+            f"{at} needs all of {list(_LENS_KEYS)} -- missing {missing}. A partial lens mixes "
             "a measured number with an assumed one and says nothing about which is which, and the "
             "resolution is part of the measurement rather than a default."
         )
@@ -540,13 +591,58 @@ def _intrinsics_errors(intr) -> list[str]:
         try:
             value = float(intr[key])
         except (TypeError, ValueError):
-            errors.append(f"'intrinsics.{key}' must be a number, got {intr[key]!r}")
+            errors.append(f"{at}: '{key}' must be a number, got {intr[key]!r}")
             continue
         if key in ("fx", "fy") and value <= 0:
-            errors.append(f"'intrinsics.{key}' must be > 0")
+            errors.append(f"{at}: '{key}' must be > 0")
         if key in ("width", "height") and value <= 1:
-            errors.append(f"'intrinsics.{key}' must be > 1 (it is a pixel count)")
+            errors.append(f"{at}: '{key}' must be > 1 (it is a pixel count)")
     return errors
+
+
+def read_camera_info(path: Path) -> dict:
+    """fx/fy/cx/cy/width/height of a camera_info YAML file, in either form ROS writes one.
+
+    ``camera_calibration``'s file (``image_width``, ``camera_matrix: {data: [...]}``,
+    ``distortion_coefficients``) or a ``sensor_msgs/CameraInfo`` as ``ros2 topic echo`` prints it
+    (``width``, ``k``, ``d``). A lens with distortion is refused: the render is a pinhole, and the
+    capture plugin's ``distortion:`` is where a distortion model goes.
+    """
+    try:
+        doc = yaml.safe_load(Path(path).read_text())
+    except OSError as exc:
+        raise ModelError(f"camera_info file {str(path)!r} cannot be read: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ModelError(f"camera_info file {str(path)!r} holds no mapping")
+    k = (doc.get("camera_matrix") or {}).get("data") if "camera_matrix" in doc else doc.get("k")
+    width, height = (
+        doc.get("image_width", doc.get("width")),
+        doc.get("image_height", doc.get("height")),
+    )
+    if not isinstance(k, list) or len(k) != 9 or not width or not height:
+        raise ModelError(
+            f"camera_info file {str(path)!r} has no 3x3 camera matrix and image size: it takes "
+            "camera_calibration's image_width/image_height/camera_matrix or a CameraInfo's "
+            "width/height/k"
+        )
+    d = (
+        (doc.get("distortion_coefficients") or {}).get("data")
+        if "distortion_coefficients" in doc
+        else doc.get("d")
+    )
+    if d and any(abs(float(v)) > 0.0 for v in d):
+        raise ModelError(
+            f"camera_info file {str(path)!r} states distortion {list(d)}; the render is a pinhole, so "
+            "give the capture plugin's 'distortion:' the model and leave the file's D at zero"
+        )
+    return {
+        "fx": float(k[0]),
+        "fy": float(k[4]),
+        "cx": float(k[2]),
+        "cy": float(k[5]),
+        "width": int(width),
+        "height": int(height),
+    }
 
 
 #: The mount keys a device manifest's placeholders of the same name are filled from, in the order
@@ -659,7 +755,11 @@ class SpawnSensorPlugin(Plugin):
         "fov_rays": Field(
             list, default=[32, 24], length=2, doc="occlusion-clip ray grid [nu, nv], each 2..256"
         ),
-        "intrinsics": Field(dict, doc="this unit's measured lens: fx, fy, cx, cy, width, height"),
+        "intrinsics": Field(
+            dict,
+            doc="this unit's measured lens: fx, fy, cx, cy, width, height, or a camera_info file; "
+            "or a mapping of camera name to one",
+        ),
         "present": Field(bool, default=True, doc="false: compiled in, absent until spawned"),
         "default_plugins": Field(bool, default=True, doc="inject the model manifest's components"),
     }
@@ -689,13 +789,17 @@ class SpawnSensorPlugin(Plugin):
             cfg.setdefault("prefix", f"{cfg['attach_prefix']}{spec.label}_")
             if cfg.get("parent_frame") and carrier.config.get("model"):
                 resolve_parent_frame(
-                    resolve_model(carrier.config["model"], base_dir=base_dir).path,
+                    resolve_model(
+                        carrier.config["model"], base_dir=entry_dir(carrier, base_dir, "model")
+                    ).path,
                     str(cfg["parent_frame"]),
                     carrier.config.get("frames"),
                     f"spawn_sensor '{spec.address}'",
                 )
         if cfg.get("model"):
-            model_file = resolve_model(cfg["model"], base_dir=base_dir).path
+            model_file = resolve_model(
+                cfg["model"], base_dir=entry_dir(spec, base_dir, "model")
+            ).path
             for key, value in _identity(cfg, model_file).items():
                 cfg.setdefault(key, value)
             cls._refuse_unfilled_identity(spec, model_file, base_dir)
@@ -765,9 +869,13 @@ class SpawnSensorPlugin(Plugin):
             ):
                 continue
             try:
-                if not issubclass(resolve_plugin(other.ref, base_dir=base_dir), cls):
+                # the other mount resolves where IT was declared, not where this one was
+                other_dir = entry_dir(other, base_dir)
+                if not issubclass(resolve_plugin(other.ref, base_dir=other_dir), cls):
                     continue
-                other_file = resolve_model(other.config["model"], base_dir=base_dir).path
+                other_file = resolve_model(
+                    other.config["model"], base_dir=entry_dir(other, base_dir, "model")
+                ).path
                 other_cfg = {**other.config, **_identity(other.config, other_file)}
                 theirs = _published_frames(other_cfg, other_file, f"spawn_sensor {other.address}")
             except (PluginError, ModelError):
@@ -809,7 +917,7 @@ class SpawnSensorPlugin(Plugin):
         # This UNIT's measured lens, written onto the model's camera at build time so MuJoCo renders
         # through it (see :meth:`_apply_intrinsics`). Empty keeps the model's own
         # fovy, an ideal pinhole, a centred principal point.
-        self._intrinsics = dict(settings.intrinsics or {})
+        self._lenses = _lenses(settings.intrinsics)
         self.show_fov = settings.show_fov
         self.fov_alpha = settings.fov_alpha
         # Valid detection band (m) of the synthesised camera FOV frustum: ``fov_near`` is the near
@@ -832,7 +940,7 @@ class SpawnSensorPlugin(Plugin):
         settings = self.settings_for(config)
         if isinstance(settings.model, str) and settings.model:
             try:
-                resolve_model(settings.model, base_dir=self.base_dir)
+                resolve_model(settings.model, base_dir=self.dir_for("model"))
             except ModelError as exc:
                 errors.append(str(exc))
         errors += config_pose_errors(config, f"spawn_sensor '{self.address}'")
@@ -910,14 +1018,14 @@ class SpawnSensorPlugin(Plugin):
         return near, far
 
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
-        asset = resolve_model(self.settings.model, base_dir=self.base_dir)
+        asset = resolve_model(self.settings.model, base_dir=self.dir_for("model"))
         child = mujoco.MjSpec.from_file(str(asset.path))
         # Resolve mesh/texture refs to absolute paths across the model's asset dirs (own package plus
         # any borrowed via the manifest's `assets:`), so compilation does not depend on CWD.
         apply_assets(child, asset)
         # BEFORE _show_fov, which reads the camera back: a frustum drawn from the model's nominal
         # fovy while the render uses a measured one would be a picture of the wrong lens.
-        if self._intrinsics:
+        if self._lenses:
             self._apply_intrinsics(child)
         if self.show_fov:
             near, far = self._resolve_fov_range(asset)
@@ -964,7 +1072,8 @@ class SpawnSensorPlugin(Plugin):
         return parent
 
     def _frame_links(self, ctx: SimContext) -> list[dict]:
-        """The device chain as static transforms: ``parent_frame -> first frame``, then the rest.
+        """The device chain as static transforms: ``parent_frame -> first frame``, then the rest, and
+        last the carrier's link to a fixed body the mount hangs from (:meth:`_carrier_link`).
 
         The root link is published only for a welded mount -- a driven or free one moves, and a
         latched transform would freeze it at its spawn pose -- while the device's own links are
@@ -988,7 +1097,41 @@ class SpawnSensorPlugin(Plugin):
         for f in self.frames[1:]:
             parent = f.parent if f.parent in names else first
             links.append((parent, self.prefix + parent, f.name, self.prefix + f.name))
+        if not (self.driven or self.free):
+            links += self._carrier_link(ctx, self.parent_frame or self.attach_to)
         return static_transforms(ctx.model, links, f"spawn_sensor {self.sensor_name}")
+
+    def _carrier_link(self, ctx: SimContext, anchor: str | None) -> list[tuple[str, str, str, str]]:
+        """``carrier frame -> anchor`` when the mount hangs from a fixed body of its carrier.
+
+        A carrier publishes its root and its declared frames, and its moving links where it
+        publishes those (``link_tf``); a fixed body between them -- a chassis plate a scanner is
+        bolted to -- is published by nobody, so the device's chain would hang from a frame no TF
+        tree has. That body is then placed here, from the nearest body above it that is an
+        entity's root or carries a joint, the same link every device on it sends. A declared frame,
+        a root, or a body a joint moves is published by its owner and adds nothing.
+        """
+        model = ctx.model
+        if (
+            not anchor
+            or mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, self.attach_prefix + anchor) >= 0
+        ):
+            return []
+        body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, self.attach_prefix + anchor)
+        roots = {
+            mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, e.body)
+            for e in ctx.entities.all()
+            if e.body
+        }
+        if body <= 0 or body in roots or model.body_jntnum[body]:
+            return []
+        up = int(model.body_parentid[body])
+        while up > 0 and up not in roots and not model.body_jntnum[up]:
+            up = int(model.body_parentid[up])
+        if up <= 0:
+            return []
+        full = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, up)
+        return [(full.removeprefix(self.attach_prefix), full, anchor, self.attach_prefix + anchor)]
 
     def _apply_motion(self, child: mujoco.MjSpec, asset) -> None:
         """Give the mount's root body whatever ``motion:`` asked for. ``static`` adds nothing.
@@ -1034,10 +1177,28 @@ class SpawnSensorPlugin(Plugin):
         (:func:`~roqsim_sensors.plugins.camera_common.intrinsics_from_model`, path 1), and pixels and
         ``camera_info`` cannot drift apart.
         """
-        cam = self._lens_camera(child)
-        width, height = self._lens_resolution()
-        fx, fy = float(self._intrinsics["fx"]), float(self._intrinsics["fy"])
-        cx, cy = float(self._intrinsics["cx"]), float(self._intrinsics["cy"])
+        done: dict[str, str] = {}
+        for lens in self._lenses:
+            if _CAMERA_INFO in lens:
+                path = Path(lens[_CAMERA_INFO])
+                path = path if path.is_absolute() else Path(self.base_dir) / path
+                lens = {
+                    **read_camera_info(path),
+                    **({"camera": lens["camera"]} if "camera" in lens else {}),
+                }
+            cam = self._lens_camera(child, lens)
+            if cam.name in done:
+                raise RuntimeError(
+                    f"spawn_sensor: 'intrinsics' gives camera {cam.name!r} two lenses; give it one"
+                )
+            done[cam.name] = cam.name
+            self._apply_lens(cam, lens)
+
+    def _apply_lens(self, cam, lens: dict) -> None:
+        """One lens onto one camera; see :meth:`_apply_intrinsics`."""
+        width, height = self._lens_resolution(lens)
+        fx, fy = float(lens["fx"]), float(lens["fy"])
+        cx, cy = float(lens["cx"]), float(lens["cy"])
         cam.resolution = [width, height]
         # The sensor's physical size is a free scale -- everything downstream uses the focal and
         # principal lengths only as a ratio to it -- so it has to be non-zero (0 is MuJoCo's "unset",
@@ -1055,14 +1216,14 @@ class SpawnSensorPlugin(Plugin):
         # test_the_rendered_pixels_are_where_camera_info_projects_them.
         cam.principal_pixel = [width / 2.0 - 0.5 - cx, height / 2.0 - 0.5 - cy]
 
-    def _lens_camera(self, child: mujoco.MjSpec):
+    def _lens_camera(self, child: mujoco.MjSpec, lens: dict):
         """The camera ``intrinsics:`` describes: the named one, or the only one there is.
 
         A device's depth camera (:data:`~roqsim_sensors.plugins.camera_common.DEPTH_CAMERA_SUFFIX`)
         does not count: a unit's lens is the one it images colour through unless named.
         """
         cameras = list(child.cameras)
-        wanted = self._intrinsics.get("camera")
+        wanted = lens.get("camera")
         if wanted:
             for cam in cameras:
                 if cam.name == wanted:
@@ -1085,7 +1246,7 @@ class SpawnSensorPlugin(Plugin):
             f"calibration measured with 'intrinsics.camera'."
         )
 
-    def _lens_resolution(self) -> tuple[int, int]:
+    def _lens_resolution(self, lens: dict) -> tuple[int, int]:
         """The resolution the stated lens was measured at -- required, never inferred.
 
         Two other resolutions are always within reach: the model camera's own ``resolution``, and the
@@ -1093,7 +1254,7 @@ class SpawnSensorPlugin(Plugin):
         every number in the block by the ratio between two frames, silently. So the block carries its
         own, and :func:`_intrinsics_errors` refuses one without it.
         """
-        return int(self._intrinsics["width"]), int(self._intrinsics["height"])
+        return int(lens["width"]), int(lens["height"])
 
     def _show_fov(self, child: mujoco.MjSpec, asset, near: float, far: float, world_spec) -> None:
         """Make the sensor's field of view visible before attach.

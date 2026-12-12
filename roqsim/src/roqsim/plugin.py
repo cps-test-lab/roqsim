@@ -132,8 +132,9 @@ class Plugin:
         label: str | None = None,
     ):
         self.config: dict = dict(config or {})
-        #: Directory of the world document this entry was declared in, so a config value naming a
-        #: FILE beside that document resolves the same wherever the world is loaded from. Without
+        #: Directory of the world document this entry was declared in -- for an entry inherited
+        #: through ``extends``, the parent's (:func:`roqsim.config.entry_dir`) -- so a config value
+        #: naming a FILE beside that document resolves the same wherever the world is loaded from. Without
         #: it such a path is only resolvable from the CWD that happened to load the world, and the
         #: working directory is neither the document's directory nor the same one twice.
         #:
@@ -143,6 +144,10 @@ class Plugin:
         #: that had not been updated would fail at construction rather than fall back. The CWD
         #: default here is what a plugin built outside a document (a test, a driver) gets.
         self.base_dir: Path = Path.cwd()
+        #: Where a config key an override set resolves, by its dotted path: the directory of the
+        #: world being run, for an entry whose own directory is another document's. Read it through
+        #: :meth:`dir_for`.
+        self.key_dirs: dict[str, Path] = {}
         #: Instance name (defaults to the class name; overridable via ``name:`` in YAML).
         self.name: str = name or type(self).__name__
         #: How this entry is addressed among its siblings: its ``name:``, else its plugin ref. For a
@@ -172,6 +177,17 @@ class Plugin:
         return f"{address_path(self.address)}/{what}"
 
     # -- plugin-spec expansion (optional) -----------------------------------------------------
+    def dir_for(self, key: str) -> Path:
+        """The directory a relative path under config *key* (dotted, ``scene.output_dir``) resolves
+        against: the world's being run where an override set that key or one enclosing it on an entry
+        inherited from elsewhere, else :attr:`base_dir`, the directory of the entry's document."""
+        parts = key.split(".")
+        for n in range(len(parts), 0, -1):
+            found = self.key_dirs.get(".".join(parts[:n]))
+            if found is not None:
+                return found
+        return self.base_dir
+
     @classmethod
     def expand(cls, spec: PluginSpec, world: list[PluginSpec], base_dir: Path) -> list[PluginSpec]:
         """Return extra plugin specs to splice into the pipeline immediately after this one.

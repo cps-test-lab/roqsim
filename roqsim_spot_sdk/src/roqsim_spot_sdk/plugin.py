@@ -114,6 +114,20 @@ class SpotSdkServerPlugin(Plugin):
         return errors
 
     # -- lifecycle --------------------------------------------------------------------------------
+    def certificate_files(self):
+        """The certificate, key and CA this server uses: the files its ``certificate:`` names, each
+        resolved where its key resolves (:meth:`roqsim.plugin.Plugin.dir_for`), else ones made for
+        it once."""
+        from . import certs
+
+        if self.config.get("certificate"):
+            return certs.given(
+                self.config["certificate"],
+                Path(self.base_dir),
+                dir_for=lambda key: self.dir_for(f"certificate.{key}"),
+            )
+        return certs.ensure_generated()
+
     def configure(self, ctx: SimContext) -> None:
         handle = (
             ctx.blackboard.get(f"spot:{self.entity}")
@@ -133,11 +147,7 @@ class SpotSdkServerPlugin(Plugin):
         from .services import all_services
         from .state import Auth
 
-        files = (
-            certs.given(self.config["certificate"], Path(self.base_dir))
-            if self.config.get("certificate")
-            else certs.ensure_generated()
-        )
+        files = self.certificate_files()
         for path in (files.cert, files.key, files.ca):
             if not path.is_file():
                 raise RuntimeError(

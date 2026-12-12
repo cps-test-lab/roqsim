@@ -244,7 +244,11 @@ def test_the_scan_sees_no_part_of_the_robot(scan):
 def test_the_tf_chain_and_topic_are_clearpaths(scan):
     address = f"rb.{LABEL}"
     tf = static_tf(scan, address, NAMESPACE)
-    assert [(t["parent"], t["child"]) for t in tf] == [("chassis_link", SCAN_FRAME)], tf
+    # chassis_link is a fixed body of the platform that nothing else places: the mount places it.
+    assert [(t["parent"], t["child"]) for t in tf] == [
+        ("chassis_link", SCAN_FRAME),
+        ("base_link", "chassis_link"),
+    ], tf
     want_pos, _ = chain((MOUNT_XYZ, MOUNT_RPY), (LASER_XYZ, LASER_RPY))
     assert np.allclose(tf[0]["translation"], want_pos, atol=1e-6)
     assert np.allclose(tf[0]["rotation"], (1.0, 0.0, 0.0, 0.0), atol=1e-9)
