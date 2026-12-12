@@ -31,10 +31,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import zstandard
 from mcap.opcode import Opcode
 from mcap.writer import CompressionType, IndexType, Writer
 
+from . import payload
 from .exit_status import BAD_INPUT, RECORDING
 
 #: The eight bytes an mcap file starts and ends with.
@@ -43,16 +45,21 @@ MAGIC = b"\x89MCAP0\r\n"
 #: The profile the header names. A reader refuses any other: the channels below are this profile's.
 PROFILE = "roqsim"
 
-#: The recording's own format version, carried in the ``roqsim.recording`` metadata. It is the only
-#: one with a reader: any other version is refused by name.
-FORMAT_VERSION = 5
+#: The recording's own format version, carried in the ``roqsim.recording`` metadata. Format 6
+#: writes ``poses`` and ``joints`` as CBOR (:data:`TRACK_ENCODING`); format 5 wrote them as JSON
+#: and is still read (:data:`READS`).
+FORMAT_VERSION = 6
+
+#: Every format version with a reader. Any other is refused by name.
+READS = (5, 6)
 
 #: The suffix a recording carries. What ``is_recording`` tests and what a bare ``--record out``
 #: is completed with.
 RECORDING_SUFFIX = ".mcap"
 
-#: Channel topics. ``state`` is the MuJoCo state vector, the primary artifact; the JSON channels are
-#: decoded observables a reader without the model can use, and the events plugins reported.
+#: Channel topics. ``state`` is the MuJoCo state vector, the primary artifact; ``poses``, ``joints``
+#: and ``clock`` are decoded observables a reader without the model can use, and ``events`` what
+#: plugins reported.
 CHANNEL_STATE = "state"
 CHANNEL_POSES = "poses"
 CHANNEL_JOINTS = "joints"
@@ -94,13 +101,28 @@ CHUNK_BYTES = 256 * 1024
 #: ... and at least this often in wall seconds, so a kill loses at most this much of a run.
 CHUNK_SECONDS = 1.0
 
-#: The width of one body's row in the ``poses`` channel: position, quaternion ``(x, y, z, w)``, and
-#: the world-frame twist (linear, angular).
-POSE_WIDTH = 13
+#: The fields of one body in the ``poses`` channel, in order: world position, quaternion
+#: ``(x, y, z, w)``, and the world-frame twist at the body origin (linear, angular).
+POSE_FIELDS = ("x", "y", "z", "qx", "qy", "qz", "qw", "vx", "vy", "vz", "wx", "wy", "wz")
+
+#: The width of one body's row in the ``poses`` channel.
+POSE_WIDTH = len(POSE_FIELDS)
+
+#: The message encoding of the ``poses`` and ``joints`` channels: CBOR (RFC 8949), mcap's
+#: well-known name for it.
+TRACK_ENCODING = payload.MESSAGE_ENCODING
+
+#: The decimals a pose, twist or joint value is held to: micrometres and microradians, below
+#: anything a trial is judged on. A stored integer ``k`` is the value ``k / 10**TRACK_DECIMALS``.
+TRACK_DECIMALS = 6
+
+#: A value whose micro-units reach this does not fit the int64 a track holds it in.
+_INT64_LIMIT = float(2**63 - 1024)
 
 _NUMBER = {"type": "number"}
+_INT64_ARRAY = {"type": "array", "x-cbor": "RFC 8746 typed array", "x-dtype": "int64"}
 
-#: JSON schema of a ``poses`` message: every recorded body at one sample.
+#: Schema of a ``poses`` message: every recorded body at one sample.
 POSES_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "roqsim.poses",
@@ -108,22 +130,20 @@ POSES_SCHEMA = {
     "properties": {
         "t": {**_NUMBER, "description": "simulated seconds"},
         "w": {**_NUMBER, "description": "wall clock, seconds since the Unix epoch"},
-        "bodies": {
-            "type": "object",
-            "description": "body name -> [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz], "
-            "world frame; the twist from the solver, not from differencing",
-            "additionalProperties": {
-                "type": "array",
-                "items": _NUMBER,
-                "minItems": POSE_WIDTH,
-                "maxItems": POSE_WIDTH,
-            },
+        "pose": {
+            **_INT64_ARRAY,
+            "x-shape": ["fields", "bodies"],
+            "description": "row-major, one row per field of the channel's 'fields' and one "
+            "column per body of its 'bodies'; an integer k is the value k / 10**decimals "
+            "('decimals' in the channel metadata); world frame, the twist from the solver, not "
+            "from differencing",
         },
     },
-    "required": ["t", "w", "bodies"],
+    "required": ["t", "w", "pose"],
+    "x-encoding": "CBOR; arrays are RFC 8746 typed arrays",
 }
 
-#: JSON schema of a ``joints`` message: every recorded hinge and slide joint at one sample.
+#: Schema of a ``joints`` message: every recorded hinge and slide joint at one sample.
 JOINTS_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "roqsim.joints",
@@ -132,12 +152,14 @@ JOINTS_SCHEMA = {
         "t": {**_NUMBER, "description": "simulated seconds"},
         "w": {**_NUMBER, "description": "wall clock, seconds since the Unix epoch"},
         "q": {
-            "type": "object",
-            "description": "joint name -> position, radians for a hinge and metres for a slide",
-            "additionalProperties": _NUMBER,
+            **_INT64_ARRAY,
+            "x-shape": ["joints"],
+            "description": "one position per joint of the channel's 'joints', radians for a hinge "
+            "and metres for a slide; an integer k is the value k / 10**decimals",
         },
     },
     "required": ["t", "w", "q"],
+    "x-encoding": "CBOR; arrays are RFC 8746 typed arrays",
 }
 
 #: JSON schema of a ``clock`` message: the pair a reader outside the process relates its own stamps to.
@@ -167,12 +189,12 @@ EVENTS_SCHEMA = {
     "additionalProperties": True,
 }
 
-#: Topic -> (schema name, schema document) for the JSON channels with one message per sample, in
-#: registration order.
-JSON_CHANNELS = (
-    (CHANNEL_POSES, "roqsim.poses", POSES_SCHEMA),
-    (CHANNEL_JOINTS, "roqsim.joints", JOINTS_SCHEMA),
-    (CHANNEL_CLOCK, "roqsim.clock", CLOCK_SCHEMA),
+#: Topic -> (schema name, schema document, message encoding) for the channels with one message per
+#: sample beside ``state``, in registration order.
+SAMPLE_CHANNELS = (
+    (CHANNEL_POSES, "roqsim.poses", POSES_SCHEMA, TRACK_ENCODING),
+    (CHANNEL_JOINTS, "roqsim.joints", JOINTS_SCHEMA, TRACK_ENCODING),
+    (CHANNEL_CLOCK, "roqsim.clock", CLOCK_SCHEMA, "json"),
 )
 
 _RECORD_HEADER = struct.Struct("<BQ")
@@ -287,16 +309,73 @@ class ChunkedWriter(Writer):
         self.add_metadata(name, {META_KEY: json.dumps(document)})
 
 
-def register_channels(writer: Writer) -> dict[str, int]:
-    """Register the channels on ``writer``, in a fixed order, and return topic -> channel id."""
+def track_metadata(bodies: list[str], joints: list[str]) -> dict[str, dict[str, str]]:
+    """The channel metadata of ``poses`` and ``joints``: the names their arrays' columns are."""
+    return {
+        CHANNEL_POSES: {
+            "bodies": json.dumps(list(bodies)),
+            "fields": json.dumps(list(POSE_FIELDS)),
+            "decimals": str(TRACK_DECIMALS),
+        },
+        CHANNEL_JOINTS: {"joints": json.dumps(list(joints)), "decimals": str(TRACK_DECIMALS)},
+    }
+
+
+def register_channels(writer: Writer, bodies: list[str], joints: list[str]) -> dict[str, int]:
+    """Register the channels on ``writer``, in a fixed order, and return topic -> channel id.
+
+    ``bodies`` and ``joints`` are the recorded tracks, in the order the ``poses`` and ``joints``
+    arrays hold them; they go into those channels' metadata (:func:`track_metadata`).
+    """
     channels = {CHANNEL_STATE: writer.register_channel(CHANNEL_STATE, STATE_ENCODING, 0)}
-    for topic, schema_name, schema in (
-        *JSON_CHANNELS,
-        (CHANNEL_EVENTS, "roqsim.event", EVENTS_SCHEMA),
+    metadata = track_metadata(bodies, joints)
+    for topic, schema_name, schema, encoding in (
+        *SAMPLE_CHANNELS,
+        (CHANNEL_EVENTS, "roqsim.event", EVENTS_SCHEMA, "json"),
     ):
         schema_id = writer.register_schema(schema_name, "jsonschema", json_bytes(schema))
-        channels[topic] = writer.register_channel(topic, "json", schema_id)
+        channels[topic] = writer.register_channel(
+            topic, encoding, schema_id, metadata.get(topic, {})
+        )
     return channels
+
+
+def micro_units(values: np.ndarray, label) -> np.ndarray:
+    """``values`` as int64 in units of ``10**-TRACK_DECIMALS``, the digits of ``round(x, 6)``.
+
+    ``rint(x * 10**6)`` is that integer except where ``x * 10**6`` lies within rounding error of a
+    half, where the product can land on the other side; those values alone are recomputed with
+    ``round``, so every integer equals Python's own rounding. ``label(index)`` names the value at
+    ``index`` for the error a value raises that no integer can hold: one not finite, or beyond the
+    int64.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    scaled = values * 10.0**TRACK_DECIMALS
+    bad = ~np.isfinite(scaled) | (np.abs(scaled) >= _INT64_LIMIT)
+    if bad.any():
+        index = tuple(int(i) for i in np.argwhere(bad)[0])
+        index = index[0] if len(index) == 1 else index
+        raise RecordingError(
+            f"{label(index)} is {float(values[index])!r}, which a track cannot hold: its values "
+            f"are finite and within +/-{_INT64_LIMIT / 10.0**TRACK_DECIMALS:.3g} (int64 in "
+            f"units of 1e-{TRACK_DECIMALS})"
+        )
+    out = np.rint(scaled)
+    near_half = np.abs(np.abs(scaled - np.trunc(scaled)) - 0.5) < 1e-6
+    if near_half.any():
+        for index in zip(*np.nonzero(near_half)):
+            out[index] = round(round(float(values[index]), TRACK_DECIMALS) * 10**TRACK_DECIMALS)
+    return out.astype(np.int64)
+
+
+def encode_poses(t: float, w: float, micro: np.ndarray) -> bytes:
+    """A ``poses`` message: ``micro`` is the ``(len(POSE_FIELDS), n_bodies)`` int64 array."""
+    return payload.encode({"t": float(t), "w": float(w), "pose": micro})
+
+
+def encode_joints(t: float, w: float, micro: np.ndarray) -> bytes:
+    """A ``joints`` message: ``micro`` is the int64 array of one value per joint."""
+    return payload.encode({"t": float(t), "w": float(w), "q": micro})
 
 
 # ==================================================================================================
@@ -407,6 +486,96 @@ def parse_metadata(body: memoryview) -> tuple[str, dict[str, str]]:
     name, pos = _string(body, 0)
     values, _ = _string_map(body, pos)
     return name, values
+
+
+def _names(channel: Channel, key: str) -> list[str]:
+    if key not in channel.metadata:
+        raise RecordingError(f"the {channel.topic!r} channel's metadata has no {key!r}")
+    try:
+        names = json.loads(channel.metadata[key])
+    except ValueError as err:
+        raise RecordingError(
+            f"the {channel.topic!r} channel's {key!r} is not JSON ({err})"
+        ) from err
+    if not isinstance(names, list):
+        raise RecordingError(f"the {channel.topic!r} channel's {key!r} is not a list")
+    return [str(n) for n in names]
+
+
+def _scale(channel: Channel) -> int:
+    try:
+        decimals = int(channel.metadata["decimals"])
+    except KeyError:
+        raise RecordingError(
+            f"the {channel.topic!r} channel's metadata has no 'decimals'"
+        ) from None
+    except ValueError as err:
+        raise RecordingError(
+            f"the {channel.topic!r} channel's 'decimals' is not an integer"
+        ) from err
+    return 10**decimals
+
+
+def _int_array(channel: Channel, document, key: str, shape: tuple[int, ...]) -> np.ndarray:
+    if key not in document:
+        raise RecordingError(f"a {channel.topic!r} message has no {key!r}")
+    array = document[key]
+    if not isinstance(array, np.ndarray) or array.dtype.kind not in "iu":
+        raise RecordingError(f"a {channel.topic!r} message's {key!r} is not an integer array")
+    if array.shape != shape:
+        raise RecordingError(
+            f"a {channel.topic!r} message's {key!r} has shape {array.shape}, not {shape}"
+        )
+    return array
+
+
+def track_document(channel: Channel, data: bytes) -> dict:
+    """A ``poses`` or ``joints`` message, read by its channel's message encoding, as one document.
+
+    ``poses``: ``{"t", "w", "bodies": {name: [13 values in POSE_FIELDS order]}}``; ``joints``:
+    ``{"t", "w", "q": {name: value}}``. A ``json`` channel (format 5) is its own document. A
+    ``cbor`` channel (format 6) holds integers whose names are in the channel's metadata; each is
+    read as ``k / 10**decimals``, which gives back exactly the double of the rounded value (a
+    division is correctly rounded; a multiplication by ``1e-6`` is not the same number). Anything
+    else -- another encoding, a missing key, an array of the wrong shape -- raises
+    :class:`RecordingError` naming it.
+    """
+    encoding = channel.message_encoding
+    if encoding == "json":
+        try:
+            return json.loads(data)
+        except ValueError as err:
+            raise RecordingError(f"a {channel.topic!r} message is not JSON ({err})") from err
+    if encoding != TRACK_ENCODING:
+        raise RecordingError(
+            f"the {channel.topic!r} channel has message encoding {encoding!r}, which is neither "
+            f"json nor {TRACK_ENCODING}"
+        )
+    try:
+        document = payload.decode(data)
+    except (payload.PayloadError, ValueError, IndexError) as err:
+        raise RecordingError(f"a {channel.topic!r} message is not CBOR ({err})") from err
+    scale = _scale(channel)
+    if not isinstance(document, dict) or not {"t", "w"} <= document.keys():
+        raise RecordingError(f"a {channel.topic!r} message has no 't' and 'w'")
+    if channel.topic == CHANNEL_POSES:
+        bodies = _names(channel, "bodies")
+        fields = _names(channel, "fields")
+        if tuple(fields) != POSE_FIELDS:
+            raise RecordingError(
+                f"the 'poses' channel's fields are {fields}, not {list(POSE_FIELDS)}"
+            )
+        rows = (_int_array(channel, document, "pose", (POSE_WIDTH, len(bodies))) / scale).T
+        return {
+            "t": document["t"],
+            "w": document["w"],
+            "bodies": dict(zip(bodies, rows.tolist())),
+        }
+    if channel.topic == CHANNEL_JOINTS:
+        joints = _names(channel, "joints")
+        q = _int_array(channel, document, "q", (len(joints),)) / scale
+        return {"t": document["t"], "w": document["w"], "q": dict(zip(joints, q.tolist()))}
+    raise RecordingError(f"{channel.topic!r} is not a track channel (poses or joints)")
 
 
 def parse_chunk_info(body: memoryview) -> ChunkInfo:

@@ -1027,3 +1027,24 @@ def test_the_recorder_needs_no_registry(tmp_path, monkeypatch):
     assert {p.frame for p in poses} == {"base"}
     roster, error = health.read_roster(tmp_path / "run.mcap")
     assert roster == {} and "roqsim.entities" in error
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_tail_reads_the_poses_of_either_format(tmp_path, version):
+    """Format 5 wrote ``poses`` as JSON, format 6 as CBOR: the tail reads each by its channel."""
+    writer = RowWriter(tmp_path / "run.mcap", version=version)
+    for sim in (1.0, 2.0):
+        writer.clock(100.0 + sim, sim)
+        writer.poses(sim, {"base": (sim * 0.5, -1.25, 0.0), "arm": (0.0, 0.0, 0.123456)})
+    writer.chunk()
+    writer.abandon()
+    tail = health.Tail(tmp_path / "run.mcap")
+    _clock, poses = tail.rows()
+    assert tail.malformed == 0
+    assert [(p.sim_ts, p.frame, p.pos) for p in poses] == [
+        (1.0, "base", (0.5, -1.25, 0.0)),
+        (1.0, "arm", (0.0, 0.0, 0.123456)),
+        (2.0, "base", (1.0, -1.25, 0.0)),
+        (2.0, "arm", (0.0, 0.0, 0.123456)),
+    ]
+    assert poses[0].quat == (0.0, 0.0, 0.0, 1.0)

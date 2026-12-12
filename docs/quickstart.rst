@@ -394,7 +394,7 @@ entity a trial brought in or took away appears and disappears in the render as i
 What crossed the simulator's boundary
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A recording (format 5) also holds what the simulator gave and took, in roqsim's own types and never
+A recording (format 6) also holds what the simulator gave and took, in roqsim's own types and never
 as a transport's message, so a ROS bag of the run can be written from it afterwards:
 
 * ``outputs/<path>``: each **stored** output, every value at the simulated time the step produced
@@ -425,7 +425,8 @@ sensor) and rebuilt above (a 3D lidar's cloud). ``roqsim check --json`` reports 
    rec.output("robot/odom")            # [(sim seconds, Odometry), ...]
    rec.input("robot/cmd_vel")          # [{"t", "value": Twist, "source"}, ...]
 
-roqsim reads format 5 only: a recording of an earlier format is refused by its version, by name.
+roqsim reads formats 5 and 6: format 5 differs only in its ``poses`` and ``joints`` channels
+(below), and a recording of any other format is refused by its version, by name.
 
 Without ``--at`` you get the **last** sample, and the command says so on stderr along with the sample's
 time — that is a choice you did not make, so it is not made silently. A video render reports progress the
@@ -697,14 +698,23 @@ otherwise be ignored, and the run would look configured.
 What the recording holds
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Beside the ``state`` channel the file carries JSON channels a reader **without the model** can
+Beside the ``state`` channel the file carries channels a reader **without the model** can
 use -- ``roqsim health`` is one, a campaign's ingest is another -- ``poses``, ``joints`` and ``clock``
 with one message per sample and ``events`` with one per event, each stamped ``log_time`` = simulated
 time and ``publish_time`` = wall clock (epoch), and its schema in the
-file:
+file. ``poses`` and ``joints`` are CBOR (RFC 8949) holding integers: the names are written once,
+in the channel's metadata, and an integer ``k`` is the value ``k / 10**decimals`` (``decimals`` is
+6: micrometres and microradians). Divide rather than multiply by ``1e-6``: the division gives back
+exactly the double of the value rounded to six decimals, the multiplication does not.
+``Recording.poses(i)`` and ``Recording.joints(i)`` read either format into the documents below;
+``clock`` and ``events`` are JSON:
 
 ``poses``
-   ``{"t", "w", "bodies": {name: [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz]}}`` -- every
+   ``{"t", "w", "pose"}``, ``pose`` a 13 x n int64 array (RFC 8746 tag 40 around a little-endian
+   int64 typed array, tag 79), one row per field of the channel metadata's ``fields``
+   (``x y z qx qy qz qw vx vy vz wx wy wz``) and one column per body of its ``bodies``. Read as
+   ``{"t", "w", "bodies": {name: [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz]}}``, which is
+   what format 5 wrote as JSON and what a value reads back as, a ``-0.0`` as ``0.0``. Every
    recorded **named body** -- robot bases, links, wheels, attached tools and workpieces, props and
    walkers -- with the world pose as a **quaternion** and the world **twist** read from the solver
    via ``mj_objectVelocity``. Every named body, and not only the ones parented to the world, because
@@ -713,7 +723,9 @@ file:
    run log counts the unnamed ones and names their parents); the ``state`` channel is the complete
    state, from which those are derivable.
 ``joints``
-   ``{"t", "w", "q": {joint: value}}`` -- every recorded hinge and slide joint, in radians or metres.
+   ``{"t", "w", "q"}``, ``q`` an int64 typed array of one value per joint of the channel
+   metadata's ``joints``; read as ``{"t", "w", "q": {joint: value}}`` -- every recorded hinge and
+   slide joint, in radians or metres.
 ``clock``
    ``{"wall_ts", "sim_ts"}`` -- the pair a reader outside the process relates its own stamps to.
 ``events``

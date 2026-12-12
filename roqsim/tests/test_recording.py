@@ -637,14 +637,15 @@ def test_a_newer_format_version_is_refused(tmp_path, moving):
 
 
 def test_an_older_format_version_is_refused_by_name(tmp_path, moving):
-    """A recording of the previous format has no reader: it holds no stored outputs, and a reader
-    guessing its way through one would serve what it lacks from somewhere else, so it is refused."""
+    """A recording of a format before the oldest read has no reader: format 4 holds no stored
+    outputs, and a reader guessing its way through one would serve what it lacks from somewhere
+    else, so it is refused."""
     model, data = moving
     size = mujoco.mj_stateSize(model, STATE_SPEC)
     samples = np.zeros(3, record_dtype(size, False))
     samples["t"] = [0.0, 0.04, 0.08]
     meta = {
-        "format_version": FORMAT_VERSION - 1,
+        "format_version": 4,
         "episode": 2,
         "state_size": size,
         "capture_fps": [25, 1],
@@ -652,7 +653,7 @@ def test_an_older_format_version_is_refused_by_name(tmp_path, moving):
         "state_spec": STATE_SPEC,
     }
     write_state_recording(tmp_path / "older.mcap", meta, samples)
-    with pytest.raises(RecordingError, match=f"format v{FORMAT_VERSION - 1}.*Re-record the run"):
+    with pytest.raises(RecordingError, match=r"format v4.*reads v5 and v6 .*Re-record the run"):
         open_recording(tmp_path / "older.mcap")
 
 

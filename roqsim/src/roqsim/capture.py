@@ -41,7 +41,6 @@ import numpy as np
 
 from . import flex_skin, keys
 from .endpoint_record import STORE_BUDGET_BYTES_PER_S, EndpointTaps
-from .kinematics import body_twist
 from .mcap_format import (
     CHANNEL_CLOCK,
     CHANNEL_EVENTS,
@@ -51,16 +50,20 @@ from .mcap_format import (
     CHANNEL_STATE_TICKS,
     CHUNK_SECONDS,
     FORMAT_VERSION,
-    JSON_CHANNELS,
     META_ENDPOINTS,
     META_ENTITIES,
     META_RECORDING,
     META_TRANSPORTS,
+    POSE_FIELDS,
     PROFILE,
+    SAMPLE_CHANNELS,
     STATE64_ENCODING,
     ChunkedWriter,
     RecordingError,
+    encode_joints,
+    encode_poses,
     json_bytes,
+    micro_units,
     ns,
     recording_path,
     register_channels,
@@ -251,9 +254,7 @@ WALL_CLOCK_ORIGIN = "recorder start (elapsed seconds from time.perf_counter, mon
 #: Camera-track width: type, fixedcamid, trackbodyid, lookat(3), distance, azimuth, elevation.
 CAMERA_WIDTH = 9
 
-#: Decimals a pose, twist or joint value is written with in the JSON channels. Micrometres and
-#: microradians: below anything a trial is judged on, and a third of the text a full float costs.
-_JSON_DECIMALS = 6
+_XBODY = int(mujoco.mjtObj.mjOBJ_XBODY)
 
 #: MuJoCo joint types that reduce to one scalar: what the ``joints`` channel carries.
 _SCALAR_JOINTS = (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
@@ -571,14 +572,14 @@ def decimated(rec, factor: int, out: str | Path) -> Path:
         writer.add_json_metadata(META_RECORDING, meta)
         if rec.entities is not None:
             writer.add_json_metadata(META_ENTITIES, {"entities": rec.entities})
-        channels = register_channels(writer)
+        channels = _register_like(writer, rec)
         state_times = rec.message_times(CHANNEL_STATE)
         for index in kept:
             log_time, publish_time = state_times[index]
             writer.add_message(
                 channels[CHANNEL_STATE], log_time, rec.samples[index].tobytes(), publish_time
             )
-            for topic, _name, _schema in JSON_CHANNELS:
+            for topic, _name, _schema, _encoding in SAMPLE_CHANNELS:
                 message = rec.message(topic, index)
                 if message is not None:
                     writer.add_message(
@@ -595,6 +596,23 @@ def decimated(rec, factor: int, out: str | Path) -> Path:
     return out
 
 
+def _register_like(writer, rec) -> dict[str, int]:
+    """The channels of a copy of ``rec``: each sample channel with ``rec``'s own encoding, schema
+    and metadata, so a copy of a format 5 recording stays one; the rest as the recorder registers
+    them."""
+    tracks = rec.meta.get("tracks") or {}
+    channels = register_channels(writer, tracks.get("bodies") or [], tracks.get("joints") or [])
+    for topic, _name, _schema, _encoding in SAMPLE_CHANNELS:
+        source, schema = rec.channel(topic), rec.schema(topic)
+        if source is None or schema is None:
+            continue
+        schema_id = writer.register_schema(schema.name, schema.encoding, schema.data)
+        channels[topic] = writer.register_channel(
+            topic, source.message_encoding, schema_id, dict(source.metadata)
+        )
+    return channels
+
+
 def _library() -> str:
     return f"roqsim {package_versions().get('roqsim', 'unknown')}"
 
@@ -608,7 +626,7 @@ class StateRecorder:
     and no second route through the world YAML.
 
     Cost on the run is one ``mj_getState`` (~0.001 ms, about a fiftieth of a physics step), one
-    ``mj_objectVelocity`` per recorded body, and the JSON of the three decoded channels. Everything
+    ``mj_objectVelocity`` per recorded body, and the encoding of the decoded channels. Everything
     expensive -- rebuilding the world, rendering, encoding -- happens afterwards, from the file (see
     :mod:`roqsim.recording`).
 
@@ -668,6 +686,13 @@ class StateRecorder:
         self._bodies, self._joints, self._skipped = select_tracks(
             ctx.model, self._registry, tracks, exclude
         )
+        # The same, as the arrays one sample's rows are gathered with.
+        self._body_ids = np.array([bid for bid, _ in self._bodies], dtype=np.intp)
+        self._body_names = [name for _, name in self._bodies]
+        self._pose_buf = np.empty((len(POSE_FIELDS), len(self._bodies)))
+        self._vel = np.zeros(6)
+        self._joint_adr = np.array([adr for _, _, adr in self._joints], dtype=np.intp)
+        self._joint_names = [name for _, name, _ in self._joints]
         _, self._flexes = _flex_bodies(ctx.model)
         #: Last roster written, so the record is rewritten when it changes and not once per sample.
         self._entities_sig: tuple | None = None
@@ -814,7 +839,9 @@ class StateRecorder:
         try:
             writer.start(PROFILE, library=_library())
             writer.add_json_metadata(META_RECORDING, self._provenance)
-            self._channels = register_channels(writer)
+            self._channels = register_channels(
+                writer, [name for _, name in self._bodies], [name for _, name, _ in self._joints]
+            )
             if self._record_ticks:
                 self._channels[CHANNEL_STATE_TICKS] = writer.register_channel(
                     CHANNEL_STATE_TICKS,
@@ -977,23 +1004,13 @@ class StateRecorder:
         writer.add_message(
             self._channels[CHANNEL_POSES],
             log_time,
-            json_bytes({"t": sim, "w": epoch, "bodies": self._pose_rows(ctx)}),
+            encode_poses(sim, epoch, self._pose_rows(ctx)),
             publish_time,
         )
-        qpos = ctx.data.qpos
         writer.add_message(
             self._channels[CHANNEL_JOINTS],
             log_time,
-            json_bytes(
-                {
-                    "t": sim,
-                    "w": epoch,
-                    "q": {
-                        name: round(float(qpos[adr]), _JSON_DECIMALS)
-                        for _, name, adr in self._joints
-                    },
-                }
-            ),
+            encode_joints(sim, epoch, self._joint_values(ctx.data.qpos)),
             publish_time,
         )
         writer.add_message(
@@ -1024,8 +1041,14 @@ class StateRecorder:
             )
         self._events_written = len(log)
 
-    def _pose_rows(self, ctx) -> dict[str, list[float]]:
-        """This sample's world pose and twist, one row per recorded body.
+    def _joint_values(self, qpos) -> np.ndarray:
+        """The recorded joints' positions in ``qpos``, in micro-units (:func:`micro_units`)."""
+        names = self._joint_names
+        return micro_units(qpos[self._joint_adr], lambda i: f"joint {names[i]!r}")
+
+    def _pose_rows(self, ctx) -> np.ndarray:
+        """This sample's world pose and twist in micro-units: one row per field of
+        :data:`POSE_FIELDS`, one column per recorded body.
 
         The velocities come from the solver rather than from differencing the positions, which is the
         point of the channel: a difference is only ever as good as the interval it is divided by, and
@@ -1040,30 +1063,21 @@ class StateRecorder:
         endpoints among them -- so this channel and a published pose describe the same instant and any
         difference between them is transport rather than convention. It cancels in every derivative.
         """
-        data = ctx.data
-        rows: dict[str, list[float]] = {}
-        r = _JSON_DECIMALS
-        for bid, name in self._bodies:
-            pos, quat = data.xpos[bid], data.xquat[bid]
-            twist = body_twist(ctx.model, data, bid)
-            rows[name] = [
-                round(float(pos[0]), r),
-                round(float(pos[1]), r),
-                round(float(pos[2]), r),
-                # MuJoCo orders a quaternion (w, x, y, z); the channel orders it (x, y, z, w), as
-                # ROS does. Reordered here rather than at the reader, once.
-                round(float(quat[1]), r),
-                round(float(quat[2]), r),
-                round(float(quat[3]), r),
-                round(float(quat[0]), r),
-                round(twist.linear[0], r),
-                round(twist.linear[1], r),
-                round(twist.linear[2], r),
-                round(twist.angular[0], r),
-                round(twist.angular[1], r),
-                round(twist.angular[2], r),
-            ]
-        return rows
+        data, model = ctx.data, ctx.model
+        ids, rows, vel = self._body_ids, self._pose_buf, self._vel
+        rows[0:3] = data.xpos[ids].T
+        # MuJoCo orders a quaternion (w, x, y, z); the channel orders it (x, y, z, w), as ROS does.
+        quat = data.xquat[ids]
+        rows[3:6] = quat[:, 1:4].T
+        rows[6] = quat[:, 0]
+        # The twist as body_twist reads it: mj_objectVelocity at the body origin, world frame,
+        # angular first.
+        for col, bid in enumerate(self._body_ids.tolist()):
+            mujoco.mj_objectVelocity(model, data, _XBODY, bid, vel, 0)
+            rows[7:10, col] = vel[3:6]
+            rows[10:13, col] = vel[0:3]
+        names = self._body_names
+        return micro_units(rows, lambda i: f"body {names[i[1]]!r} field {POSE_FIELDS[i[0]]!r}")
 
     def _write_entities(self) -> None:
         """Keep the ``roqsim.entities`` metadata matching the registry, writing it only on a change.

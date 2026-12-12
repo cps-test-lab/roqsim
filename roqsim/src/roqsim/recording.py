@@ -17,9 +17,10 @@ landed on.
 
 The file is one mcap (see :mod:`roqsim.mcap_format`): a ``state`` channel holding the MuJoCo state
 vector per sample (``t`` sim seconds, ``w`` elapsed wall seconds, the state, and the camera when it
-was tracked), three JSON channels -- ``poses``, ``joints``, ``clock`` -- a reader without the model
-can use, an ``events`` channel of what plugins reported as it happened (:mod:`roqsim.events`), and the
-provenance and entity roster as metadata. :func:`open_recording` reads it with its
+was tracked), three decoded channels -- ``poses`` and ``joints`` (CBOR from format 6, JSON in
+format 5) and ``clock`` (JSON) -- a reader without the model can use, an ``events`` channel of
+what plugins reported as it happened (:mod:`roqsim.events`), and the provenance and entity roster as
+metadata. :func:`open_recording` reads it with its
 own framing loop rather than the library's reader, so a file left by a killed run -- every chunk
 closed before the kill, no summary -- opens like a finished one and yields every sample it holds.
 """
@@ -51,16 +52,19 @@ from .mcap_format import (
     CHANNEL_POSES,
     CHANNEL_STATE,
     CHANNEL_STATE_TICKS,
-    FORMAT_VERSION,
     MAGIC,
     META_ENDPOINTS,
     META_ENTITIES,
     META_RECORDING,
     META_TRANSPORTS,
     PROFILE,
+    READS,
+    Channel,
     Message,
+    Schema,
     read_contents,
     recording_path,
+    track_document,
 )
 from .presence import set_present
 
@@ -86,11 +90,11 @@ class Sample:
 class Recording:
     """An opened recording, with its world rebuilt and checked against what produced it."""
 
-    #: The one provenance shape this reader understands. A record written by a newer roqsim is
-    #: REFUSED rather than read with the keys that happen to overlap: it was written to a contract
-    #: this code has not seen, and guessing produces a plausible-looking replay of something else.
-    #: An older one is refused too: this version is the only one with a reader.
-    READER_VERSION = FORMAT_VERSION
+    #: The provenance shapes this reader understands (:data:`roqsim.mcap_format.READS`). A record
+    #: written by a newer roqsim is REFUSED rather than read with the keys that happen to overlap:
+    #: it was written to a contract this code has not seen, and guessing produces a
+    #: plausible-looking replay of something else. An older one is refused too.
+    READS = READS
 
     def __init__(
         self,
@@ -102,6 +106,7 @@ class Recording:
         channels: dict[str, list[Message]] | None = None,
         finished: bool = True,
         topics: dict | None = None,
+        schemas: dict | None = None,
         metadata: dict | None = None,
         ticks: np.ndarray | None = None,
         resets: int = 0,
@@ -111,8 +116,8 @@ class Recording:
         #: How often the run was reset while the file was written. Opened ``until_reset``, the
         #: recording holds the run before the first of them.
         self.resets = resets
-        # Only READER_VERSION is read: a newer record and an older one are both refused, and a
-        # provenance without a version is not a recording.
+        # Only the versions in READS are read: a newer record and an older one are both refused,
+        # and a provenance without a version is not a recording.
         if "format_version" not in meta:
             raise RecordingError(
                 f"{path} names no recording format version, so it cannot be read as one."
@@ -120,21 +125,23 @@ class Recording:
         self._version = check_version(
             meta,
             "format_version",
-            reads=self.READER_VERSION,
+            reads=max(self.READS),
             document="recording format",
             where=str(path),
             error=RecordingError,
         )
-        if self._version < self.READER_VERSION:
+        if self._version not in self.READS:
+            readable = " and ".join(f"v{v}" for v in self.READS)
             raise RecordingError(
                 f"{path} was written with recording format v{self._version}, which has no reader "
-                f"in this roqsim: it reads v{self.READER_VERSION} mcap files only. Re-record the run."
+                f"in this roqsim: it reads {readable} mcap files only. Re-record the run."
             )
         self._samples = samples
         self._entities = entities
         self._channels = channels or {}
         #: Each channel by topic (encoding, schema, metadata), and the file's JSON metadata records.
         self._topics = topics or {}
+        self._schemas = schemas or {}
         self._metadata = metadata or {}
         self._ticks = (
             ticks
@@ -187,7 +194,7 @@ class Recording:
         run = self.meta.get("run")
         if not isinstance(run, str) or not run:
             raise RecordingError(
-                f"{self.path} names no run, which a v{self.READER_VERSION} recording does: it "
+                f"{self.path} names no run, which a v{min(self.READS)}+ recording does: it "
                 f"cannot say which draws its run made. Re-record the run."
             )
         return run
@@ -313,8 +320,17 @@ class Recording:
         """
         return None if self._entities is None else [dict(e) for e in self._entities]
 
+    def channel(self, topic: str) -> Channel | None:
+        """The channel record of ``topic`` (its message encoding and metadata), or ``None``."""
+        return self._topics.get(topic)
+
+    def schema(self, topic: str) -> Schema | None:
+        """The schema record of ``topic``'s channel, or ``None`` where it has none."""
+        channel = self._topics.get(topic)
+        return None if channel is None else self._schemas.get(channel.schema_id)
+
     def message(self, topic: str, index: int) -> Message | None:
-        """The raw message of a JSON channel at ``index``, or ``None`` where the file holds none.
+        """The raw message of a sample channel at ``index``, or ``None`` where the file holds none.
 
         A killed run can hold one more ``state`` message than ``poses`` message: a chunk may close
         between the two, and the kill fall between the chunks. The last sample then has its state and
@@ -327,7 +343,7 @@ class Recording:
         """``(log_time, publish_time)`` in nanoseconds for every message of ``topic``."""
         return [(m.log_time, m.publish_time) for m in self._channels.get(topic) or []]
 
-    def _json(self, topic: str, index: int) -> dict:
+    def _track(self, topic: str, index: int) -> dict:
         message = self.message(topic, index)
         if message is None:
             raise RecordingError(
@@ -335,23 +351,23 @@ class Recording:
                 f"({len(self._channels.get(topic) or [])} of them for {len(self)} samples)."
             )
         try:
-            return json.loads(message.data)
-        except ValueError as err:
-            raise RecordingError(
-                f"{self.path}: {topic!r} message {index} is not JSON ({err})"
-            ) from err
+            return track_document(self._topics[topic], message.data)
+        except RecordingError as err:
+            raise RecordingError(f"{self.path}: {topic!r} message {index}: {err}") from err
 
     def poses(self, index: int) -> dict:
         """The ``poses`` message at ``index``: ``{"t", "w", "bodies": {name: [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz]}}``.
 
         World frame, quaternion ``(x, y, z, w)``, the twist from the solver. Decoded from the file
-        rather than derived from a restored state, so it needs no world rebuild.
+        rather than derived from a restored state, so it needs no world rebuild. The same document
+        whichever format wrote it (:func:`roqsim.mcap_format.track_document`); a format 6 value
+        is today's six-decimal value exactly, a ``-0.0`` read as ``0.0``.
         """
-        return self._json(CHANNEL_POSES, index)
+        return self._track(CHANNEL_POSES, index)
 
     def joints(self, index: int) -> dict:
         """The ``joints`` message at ``index``: ``{"t", "w", "q": {joint: value}}`` for every scalar joint."""
-        return self._json(CHANNEL_JOINTS, index)
+        return self._track(CHANNEL_JOINTS, index)
 
     @property
     def clock(self) -> list[dict]:
@@ -894,6 +910,7 @@ def open_recording(path: str | Path, *, until_reset: bool = False) -> Recording:
         channels=channels,
         finished=contents.finished,
         topics=dict(contents.topics),
+        schemas=dict(contents.schemas),
         metadata=metadata,
         ticks=ticks,
         resets=contents.resets,

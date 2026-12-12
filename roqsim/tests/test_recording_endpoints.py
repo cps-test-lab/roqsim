@@ -14,6 +14,7 @@ from roqsim.config import load_config_from_dict
 from roqsim.endpoint_record import STORE_BUDGET_BYTES_PER_S
 from roqsim.engine import Engine
 from roqsim.entity_control import set_presence
+from roqsim.mcap_format import FORMAT_VERSION
 from roqsim.plugin import Plugin
 from roqsim.plugins.dummy import DummyPlugin
 from roqsim.recording import open_recording
@@ -221,7 +222,7 @@ def test_every_endpoint_says_how_it_is_kept_and_why(tmp_path):
     assert rows["producer/on_request"]["record"] == "not_recorded"
     assert "no transport" in rows["producer/on_request"]["reason"]
     assert rows["producer/cmd_vel"]["record"] == "input"
-    assert rec.meta["format_version"] == 5
+    assert rec.meta["format_version"] == FORMAT_VERSION
     assert rec.meta["store_budget_bytes_per_s"] == STORE_BUDGET_BYTES_PER_S
 
 
