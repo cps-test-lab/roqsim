@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import pytest
+from engine_step import engine_step
 from synthetic_recording import RowWriter
 
 from roqsim import exit_status, health
@@ -100,6 +101,7 @@ def test_the_recording_is_readable_while_the_recorder_is_still_open(tmp_path, mo
         run = "#0"
 
     ctx = Ctx()
+    ctx.before_physics = []
     ctx.model = model
     ctx.data = mujoco.MjData(model)
     ctx.sim_time = 0.0
@@ -108,7 +110,7 @@ def test_the_recording_is_readable_while_the_recorder_is_still_open(tmp_path, mo
     rate = snap_fps(1 / model.opt.timestep, model.opt.timestep)  # every step
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", rate)
     for _ in range(5):
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         ctx.sim_time = float(ctx.data.time)
         recorder.sample(ctx)
 
@@ -971,6 +973,7 @@ def test_the_recorder_writes_the_roster_and_follows_a_change(tmp_path, monkeypat
         run = "#0"
 
     ctx = Ctx()
+    ctx.before_physics = []
     ctx.model = model
     ctx.data = mujoco.MjData(model)
     ctx.sim_time = 0.0
@@ -982,7 +985,7 @@ def test_the_recorder_writes_the_roster_and_follows_a_change(tmp_path, monkeypat
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", rate)
 
     def step():
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         ctx.sim_time = float(ctx.data.time)
         recorder.sample(ctx)
 
@@ -1014,13 +1017,14 @@ def test_the_recorder_needs_no_registry(tmp_path, monkeypatch):
         run = "#0"
 
     ctx = Ctx()
+    ctx.before_physics = []
     ctx.model = model
     ctx.data = mujoco.MjData(model)
     ctx.sim_time = 0.0
     ctx.seed = 0
 
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", rate=snap_fps(10.0, model.opt.timestep))
-    mujoco.mj_step(model, ctx.data)
+    engine_step(ctx)
     ctx.sim_time = float(ctx.data.time)
     recorder.sample(ctx)
     _, poses = health.Tail(tmp_path / "run.mcap").rows()

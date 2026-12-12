@@ -725,7 +725,9 @@ exactly the double of the value rounded to six decimals, the multiplication does
 ``joints``
    ``{"t", "w", "q"}``, ``q`` an int64 typed array of one value per joint of the channel
    metadata's ``joints``; read as ``{"t", "w", "q": {joint: value}}`` -- every recorded hinge and
-   slide joint, in radians or metres.
+   slide joint, in radians or metres, at the instant the ``poses`` row describes (the state the
+   sample's step started from; :doc:`ground_truth`). A format 5 file's joints are the state after
+   the step.
 ``clock``
    ``{"wall_ts", "sim_ts"}`` -- the pair a reader outside the process relates its own stamps to.
 ``events``

@@ -22,6 +22,7 @@ import zipfile
 import mujoco
 import numpy as np
 import pytest
+from engine_step import engine_step
 from synthetic_recording import write_state_recording
 
 from roqsim import capture, exit_status
@@ -157,6 +158,7 @@ class _Ctx:
     def __init__(self, model, data):
         self.model, self.data = model, data
         self.run = "#0"
+        self.before_physics: list = []
 
     @property
     def sim_time(self) -> float:
@@ -169,7 +171,7 @@ def _record(tmp_path, model, data, *, fps=25, steps=600, camera=False, world="w.
         ctx, tmp_path / "run.mcap", snap_fps(fps, model.opt.timestep), world=world, camera=camera
     )
     for _ in range(steps):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx, cam=_a_camera() if camera else None)
     return rec, rec.close()
 
@@ -325,7 +327,7 @@ def test_a_pause_shows_up_in_the_wall_clock_but_not_in_sim_time(tmp_path, moving
     ctx = _Ctx(model, data)
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world="w")
     for step in range(200):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         if step == 100:
             time.sleep(0.05)  # the stall
         rec.sample(ctx)
@@ -343,12 +345,12 @@ def test_a_reset_restarts_the_schedule_but_not_the_wall_clock(tmp_path, moving):
     ctx = _Ctx(model, data)
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world="w")
     for _ in range(200):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     before = rec._last_w
     rec.on_reset()
     for _ in range(200):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     assert rec._last_w > before, "the wall clock kept running across the reset"
 
@@ -415,7 +417,7 @@ def test_the_file_is_readable_while_the_run_is_still_going(tmp_path, moving, mon
     ctx = _Ctx(model, data)
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world="w")
     for _ in range(600):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     live = open_recording(tmp_path / "run.mcap")
     assert len(live) == rec.frames, "every closed chunk is readable before close()"
@@ -431,13 +433,13 @@ def test_a_chunk_closes_within_a_second_of_wall_time(tmp_path, moving):
     ctx = _Ctx(model, data)
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world="w")
     for _ in range(100):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     with pytest.raises(RecordingError, match="no samples"):
         open_recording(tmp_path / "run.mcap")  # under a second in: everything is in the open chunk
     time.sleep(1.05)
     for _ in range(20):  # the next sample is due; taking it closes the chunk
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     assert len(open_recording(tmp_path / "run.mcap")) == rec.frames
     rec.close()
@@ -450,7 +452,7 @@ def test_a_killed_writer_leaves_every_closed_chunk_readable(tmp_path, moving, mo
     ctx = _Ctx(model, data)
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world="w")
     for _ in range(600):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     frames = rec.frames
     del rec
@@ -495,7 +497,7 @@ def test_replay_before_close_sees_the_samples_taken_so_far(tmp_path, moving):
     ctx = _Ctx(model, data)
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world="w")
     for _ in range(600):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     assert len(list(rec.replay(ctx))) == rec.frames
     rec.close()
@@ -664,7 +666,7 @@ def test_a_recording_names_the_run_it_recorded(tmp_path, moving):
     ctx.run = "cfg-a/2"
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world="w")
     for _ in range(50):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     rec.close()
     with open_recording(tmp_path / "run.mcap") as opened:
@@ -720,7 +722,7 @@ def test_a_fullphysics_recording_is_refused_not_rendered(tmp_path, moving):
     rec = StateRecorder(ctx, tmp_path / "old.mcap", snap_fps(25, 0.002), world="w")
     rec._provenance["state_spec"] = int(mujoco.mjtState.mjSTATE_FULLPHYSICS)
     for _ in range(200):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         rec.sample(ctx)
     rec.close()
     opened = open_recording(tmp_path / "old.mcap")
@@ -881,7 +883,7 @@ def test_the_poses_channel_carries_every_named_body_not_only_roots(tmp_path, cap
     )
     with caplog.at_level(logging.INFO):
         for _ in range(20):
-            mujoco.mj_step(model, ctx.data)
+            engine_step(ctx)
             rec.sample(ctx)
     rec.close()
     opened = open_recording(tmp_path / "run.mcap")
@@ -902,7 +904,7 @@ def test_the_joints_channel_carries_every_scalar_joint(tmp_path):
     model, ctx = _arm()
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
     for _ in range(40):
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         rec.sample(ctx)
     rec.close()
     opened = open_recording(tmp_path / "run.mcap")
@@ -918,11 +920,11 @@ def test_the_roster_is_written_and_the_last_one_wins(tmp_path):
     model, ctx = _arm()
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
     for _ in range(20):
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         rec.sample(ctx)
     ctx.entities.add(Entity(name="late", kind="object", body="crate"))
     for _ in range(20):
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         rec.sample(ctx)
     rec.close()
     names = [e["name"] for e in open_recording(tmp_path / "run.mcap").entities]
@@ -1005,7 +1007,7 @@ def test_a_narrowed_recording_keeps_the_state_whole(tmp_path):
         ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep), tracks="crate"
     )
     for _ in range(40):
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         rec.sample(ctx)
     rec.close()
     opened = open_recording(tmp_path / "run.mcap")
@@ -1127,7 +1129,7 @@ def test_the_poses_channel_leaves_a_flexs_own_bodies_out(tmp_path, caplog):
     rec = StateRecorder(ctx, tmp_path / "run.mcap", rate)
     with caplog.at_level(logging.INFO):
         for _ in range(5):
-            mujoco.mj_step(model, data)
+            engine_step(ctx)
             rec.sample(ctx)
     rec.close()
 
@@ -1154,7 +1156,7 @@ def test_every_sample_lands_on_the_capture_grid_over_a_long_run(tmp_path, moving
     rec = StateRecorder(ctx, tmp_path / "run.mcap", rate, world="w")
     off_grid = []
     for step in range(1, 15_001):  # 30 s of sim time at dt=0.002
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         if rec.sample(ctx) and (step - 1) % rate.every != 0:
             off_grid.append((step, float(data.time)))
     rec.close()
@@ -1247,7 +1249,7 @@ def test_a_killed_run_keeps_the_presence_changes_its_chunks_can_replay(tmp_path,
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
     for step in range(60):
         ctx.entities.get("crate").present = step < 30
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         rec.sample(ctx)
     frames = rec.frames
     del rec

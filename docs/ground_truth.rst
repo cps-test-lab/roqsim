@@ -14,6 +14,12 @@ world pose as a quaternion and the world twist, on exact simulated time. A
 stepped run publishes nothing, so for it this is the only pose series there is. Because it comes from
 the solver rather than from a transport, it has no arrival-time jitter.
 
+A row describes the state its sample's step **started from**: ``mj_step`` integrates the joints and
+leaves the body poses from before that integration, so a sample stamped ``t`` holds the poses of
+``t - dt``. Its ``joints`` row is the same instant, copied as that step started, so forward
+kinematics of the joints gives the pose row's positions exactly. In a format 5 recording the joints
+are the state after the step, one step ahead of the poses beside them.
+
 The core pose data
 ------------------
 

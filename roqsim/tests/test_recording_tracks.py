@@ -16,6 +16,7 @@ import struct
 import mujoco
 import numpy as np
 import pytest
+from engine_step import engine_step
 from synthetic_recording import JSON_TRACKS, joints_message, poses_message, write_state_recording
 
 from roqsim.capture import STATE_SPEC, StateRecorder, decimated, record_dtype, snap_fps
@@ -73,9 +74,7 @@ class _Ctx:
 
     def step(self) -> None:
         """One step as the engine takes it: the hooks before physics, then ``mj_step``."""
-        for observe in self.before_physics:
-            observe(self)
-        mujoco.mj_step(self.model, self.data)
+        engine_step(self)
 
 
 def _world():
@@ -313,3 +312,112 @@ def test_decimating_keeps_the_track_channels_encoding_and_metadata(tmp_path, ver
     for i in range(len(thin)):
         assert thin.poses(i) == rec.poses(2 * i)
         assert thin.joints(i) == rec.joints(2 * i)
+
+
+# -- the instant -----------------------------------------------------------------------------------
+
+
+def _fk_positions(model, qpos, bodies) -> dict:
+    """Forward kinematics of ``qpos``: each body's world position."""
+    data = mujoco.MjData(model)
+    data.qpos[:] = qpos
+    mujoco.mj_kinematics(model, data)
+    ids = {b: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, b) for b in bodies}
+    return {b: data.xpos[i].copy() for b, i in ids.items()}
+
+
+def test_the_joints_describe_the_instant_the_poses_do(tmp_path):
+    """Forward kinematics of a sample's joints gives its poses' positions -- to the micrometre the
+    track holds -- and the state after the step, what a reader of the live ``qpos`` would take,
+    does not."""
+    model, ctx = _world()
+    rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
+    after: list[np.ndarray] = []
+    starts: list[np.ndarray] = []
+    for _ in range(300):
+        start = ctx.data.qpos.copy()
+        ctx.step()
+        if rec.sample(ctx):
+            starts.append(start)
+            after.append(ctx.data.qpos.copy())
+    rec.close()
+    opened = open_recording(tmp_path / "run.mcap")
+    bodies = ("link", "tool")
+    names = opened.meta["tracks"]["joints"]
+    adr = [model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in names]
+    moved = 0.0
+    for i, (start, post) in enumerate(zip(starts, after)):
+        q = opened.joints(i)["q"]
+        assert [q[j] for j in names] == [round(float(start[a]), 6) for a in adr], "the step's start"
+        poses = opened.poses(i)["bodies"]
+        want = _fk_positions(model, start, bodies)
+        for b in bodies:
+            assert [round(float(v), 6) for v in want[b]] == poses[b][:3], (i, b)
+        moved = max(moved, max(abs(float(post[a] - start[a])) for a in adr))
+    assert moved > 1e-3, "the joints move within a step, so post-step values would differ"
+
+
+def test_the_joints_are_copied_only_for_a_step_that_ends_on_a_sample(tmp_path):
+    model, ctx = _world()
+    rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
+    copies = []
+    take = rec._take_joints
+
+    def counting(c):
+        before = rec._q_stamp
+        take(c)
+        if rec._q_stamp is not None and rec._q_stamp != before:
+            copies.append(rec._q_stamp)
+
+    ctx.before_physics[ctx.before_physics.index(take)] = counting
+    sampled = []
+    for _ in range(100):
+        ctx.step()
+        if rec.sample(ctx):
+            sampled.append(ctx.sim_time)
+    rec.close()
+    assert len(copies) == len(sampled) == 10, "one copy per sample, none on the steps between"
+    dt = model.opt.timestep
+    assert all(abs(c + dt - s) < dt / 2 for c, s in zip(copies, sampled))
+
+
+def test_a_reset_mid_recording_gives_every_sample_its_own_copy(tmp_path):
+    model, ctx = _world()
+    rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
+    for _ in range(55):
+        ctx.step()
+        rec.sample(ctx)
+    mujoco.mj_resetData(model, ctx.data)
+    ctx.data.ctrl[:] = [-2.0, -0.05]
+    rec.on_reset()
+    for _ in range(60):
+        ctx.step()
+        rec.sample(ctx)
+    rec.close()
+    opened = open_recording(tmp_path / "run.mcap")
+    times = [opened.joints(i)["t"] for i in range(len(opened))]
+    assert times == [opened.poses(i)["t"] for i in range(len(opened))]
+    restart = next(i for i in range(1, len(times)) if times[i] < times[i - 1])
+    assert (restart, len(times)) == (6, 12), "the schedule restarts at the reset; no sample lost"
+    assert times[restart] == pytest.approx(model.opt.timestep)
+    assert opened.joints(restart)["q"] == {"hinge": 0.0, "slide": 0.0}, "the reset state"
+
+
+def test_a_sample_whose_step_skipped_the_hooks_is_refused(tmp_path):
+    """A driver stepping physics past ``before_physics`` leaves no copy of the step's start; the
+    post-step joints describe the next instant, so the sample is refused rather than written."""
+    model, ctx = _world()
+    rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(500, model.opt.timestep))
+    mujoco.mj_step(model, ctx.data)
+    with pytest.raises(RecordingError, match="no copy of the joints its step started from"):
+        rec.sample(ctx)
+
+
+def test_closing_removes_the_joint_hook(tmp_path):
+    model, ctx = _world()
+    rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
+    assert rec._take_joints in ctx.before_physics
+    ctx.step()
+    rec.sample(ctx)
+    rec.close()
+    assert rec._take_joints not in ctx.before_physics

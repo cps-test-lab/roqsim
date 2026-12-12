@@ -693,6 +693,10 @@ class StateRecorder:
         self._vel = np.zeros(6)
         self._joint_adr = np.array([adr for _, _, adr in self._joints], dtype=np.intp)
         self._joint_names = [name for _, name, _ in self._joints]
+        # The recorded joints as the step a sample ends was about to start, and that step's start
+        # time (see :meth:`_take_joints`): the instant the sample's poses describe.
+        self._q_start = np.empty(len(self._joints))
+        self._q_stamp: float | None = None
         _, self._flexes = _flex_bodies(ctx.model)
         #: Last roster written, so the record is rewritten when it changes and not once per sample.
         self._entities_sig: tuple | None = None
@@ -725,6 +729,7 @@ class StateRecorder:
         self._stepped: list[float] | None = None
         if self._record_ticks:
             ctx.before_physics.append(self._take_tick_state)
+        ctx.before_physics.append(self._take_joints)
         self._count = 0
         # Span endpoints, kept because the closing log line reports them and nothing else remembers.
         self._first_t = self._last_t = 0.0
@@ -734,6 +739,7 @@ class StateRecorder:
         #: ``data.time`` sums dt per step and the due time sums the period per sample, so the step
         #: that lands on the due time can read a few ulp below it; the step before is a whole dt away.
         self._half_step = 0.5 * float(ctx.model.opt.timestep)
+        self._timestep = float(ctx.model.opt.timestep)
         self._closed = False
         self._last_chunk = 0.0
         # Origin for the wall column, taken before any sample so the series starts at ~0. A *take*
@@ -882,6 +888,38 @@ class StateRecorder:
             )
         self._write_entities()
 
+    def _take_joints(self, ctx) -> None:
+        """Copy the recorded joints as the coming step starts (engine hook, before ``mj_step``),
+        when that step ends on a due sample.
+
+        ``mj_step`` integrates ``qpos`` and leaves ``xpos`` from before the integration, so a
+        sample's poses describe the state its step started from. The joints copied here are that
+        same state, so forward kinematics of a ``joints`` row gives the ``poses`` row it sits
+        beside. A step that ends on no sample pays the one comparison.
+        """
+        now = ctx.sim_time
+        if now + self._timestep + self._half_step < self._next_due:
+            return
+        self._q_start[:] = ctx.data.qpos[self._joint_adr]
+        self._q_stamp = float(now)
+
+    def _joints_at_start(self, sim: float) -> np.ndarray:
+        """The joints copied as the step ending at ``sim`` started; refused when there is none.
+
+        A sample whose step did not run :meth:`_take_joints` -- a driver stepping physics past the
+        engine's ``before_physics`` hooks -- has no such copy. Its post-step values describe the
+        next instant, so they are not written in its place.
+        """
+        stamp, self._q_stamp = self._q_stamp, None
+        if stamp is None or abs(stamp + self._timestep - sim) > self._half_step:
+            raise RecordingError(
+                f"{self.path}: the sample at t={sim:.6f} has no copy of the joints its step "
+                f"started from (the last copy is from t={stamp!r}). The joints are taken in the "
+                "engine's before_physics hooks; a driver that steps physics without running them "
+                "cannot be recorded."
+            )
+        return self._q_start
+
     def _take_tick_state(self, ctx) -> None:
         """Copy the state the coming step starts from (engine hook, before ``mj_step``)."""
         mujoco.mj_getState(ctx.model, ctx.data, self._tick_buf, STATE_SPEC)
@@ -1010,7 +1048,7 @@ class StateRecorder:
         writer.add_message(
             self._channels[CHANNEL_JOINTS],
             log_time,
-            encode_joints(sim, epoch, self._joint_values(ctx.data.qpos)),
+            encode_joints(sim, epoch, self._joint_values(self._joints_at_start(sim))),
             publish_time,
         )
         writer.add_message(
@@ -1041,10 +1079,10 @@ class StateRecorder:
             )
         self._events_written = len(log)
 
-    def _joint_values(self, qpos) -> np.ndarray:
-        """The recorded joints' positions in ``qpos``, in micro-units (:func:`micro_units`)."""
+    def _joint_values(self, q: np.ndarray) -> np.ndarray:
+        """The recorded joints' positions ``q``, in micro-units (:func:`micro_units`)."""
         names = self._joint_names
-        return micro_units(qpos[self._joint_adr], lambda i: f"joint {names[i]!r}")
+        return micro_units(q, lambda i: f"joint {names[i]!r}")
 
     def _pose_rows(self, ctx) -> np.ndarray:
         """This sample's world pose and twist in micro-units: one row per field of
@@ -1058,7 +1096,9 @@ class StateRecorder:
 
         One convention, stated because it is easy to get wrong and impossible to see: ``mj_step``
         integrates ``qpos`` and then leaves ``xpos`` holding the pose from *before* that integration,
-        so the row is a coherent snapshot of ``sim - dt`` carrying the label ``sim``. That is
+        so the row is a coherent snapshot of ``sim - dt`` carrying the label ``sim``. The ``joints``
+        row beside it is the same instant: the joints are copied as that step starts
+        (:meth:`_take_joints`), so forward kinematics of them gives these positions exactly. That is
         deliberately the same one-step lag every endpoint read in ``post_step`` has -- the core pose
         endpoints among them -- so this channel and a published pose describe the same instant and any
         difference between them is transport rather than convention. It cancels in every derivative.
@@ -1177,6 +1217,8 @@ class StateRecorder:
         self._closed = True
         if self._record_ticks and self._take_tick_state in self._ctx.before_physics:
             self._ctx.before_physics.remove(self._take_tick_state)
+        if self._take_joints in self._ctx.before_physics:
+            self._ctx.before_physics.remove(self._take_joints)
         if self._writer is None:
             # Nothing sampled: say so rather than leaving an empty file that passes an existence check.
             self.log.warning(
