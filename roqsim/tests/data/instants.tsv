@@ -498,6 +498,7 @@ roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/left/spot_body_ca
 roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/left/spot_body_camera/registered_depth	follows
 roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/left/spot_body_camera/registered_depth_camera_info	unaffected
 roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/lidar/scan	follows
+roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/link_tf/links	follows
 roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/right/frames	unaffected
 roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/right/spot_body_camera/camera_info	unaffected
 roqsim_spot_sdk/src/roqsim_spot_sdk/worlds/spot_sdk.yaml	robot/right/spot_body_camera/depth	follows
