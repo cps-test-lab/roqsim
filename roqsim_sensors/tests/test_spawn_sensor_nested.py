@@ -597,3 +597,42 @@ def test_pos_and_rpy_are_refused_with_the_pose_they_mean(tmp_path, extra, spelli
         Engine(
             _world(_carrier(tmp_path, _on(_device(tmp_path), "front", extra=extra), CARRIER_PLACES))
         )
+
+
+def test_mounts_on_an_inherited_carrier_resolve_each_where_it_was_declared(tmp_path):
+    """The carrier and one mount come from a parent world elsewhere, the other mount from the run:
+    the carrier's model and each mount's model resolve against their own document, so the second
+    mount finds the carrier's frames and the clash of the two chains is still seen."""
+    from roqsim.config import load_config
+
+    base, run = tmp_path / "lib", tmp_path / "run"
+    base.mkdir()
+    run.mkdir()
+    (base / "carrier.xml").write_text(CARRIER_XML)
+    (base / "carrier.manifest.yaml").write_text(
+        textwrap.dedent(CARRIER_FRAMES) + "components: []\n"
+    )
+    for d in (base, run):
+        (d / "camdev.xml").write_text(DEVICE_XML)
+        (d / "camdev.manifest.yaml").write_text(textwrap.dedent(NAMED_DEVICE_MANIFEST))
+    (base / "parent.yaml").write_text(
+        textwrap.dedent(
+            f"""
+            components:
+              - {CARRIER}: {{model: carrier.xml, prefix: r_}}
+                name: robot
+                components:
+                  - spawn_sensor: {{model: camdev.xml, parent_frame: cover_link}}
+                    name: head
+            """
+        )
+    )
+    (run / "child.yaml").write_text("extends: ../lib/parent.yaml\n")
+    chest = {"spawn_sensor": {"model": "camdev.xml", "parent_frame": "base_link"}, "name": "chest"}
+    with pytest.raises(PluginError, match=r"'robot.head' and 'robot.chest' would both publish"):
+        load_config(run / "child.yaml", {"components": {"robot": {"components": [chest]}}})
+    # each on its own frame, the two load
+    chest["spawn_sensor"]["device_name"] = "eye"
+    cfg = load_config(run / "child.yaml", {"components": {"robot": {"components": [chest]}}})
+    mounts = {s.address: s.base_dir for s in cfg.plugins if s.ref == "spawn_sensor"}
+    assert mounts == {"robot.head": base.resolve(), "robot.chest": run.resolve()}

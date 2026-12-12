@@ -435,7 +435,7 @@ class FloorplanPlugin(Plugin):
         if source:
             path = Path(source)
             if not path.is_absolute():
-                path = Path(self.base_dir or ".") / path
+                path = Path(self.dir_for("floorplan") or ".") / path
             if not path.is_file():
                 raise RuntimeError(
                     f"floorplan[{self.label}]: {str(path)!r} does not exist. It is resolved "

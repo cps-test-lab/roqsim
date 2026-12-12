@@ -394,12 +394,12 @@ class DoorPlugin(MachinePlugin):
         # world's other errors instead of the run stopping at the first one build() meets.
         models = []
         if bool(config.get("frame", True)):
-            models.append(("frame model", config.get("frame_model", "door_frame")))
+            models.append(("frame model", config.get("frame_model", "door_frame"), "frame_model"))
         if bool(config.get("leaf", True)) and config.get("model"):
-            models.append(("leaf model", config["model"]))
-        for what, ref in models:
+            models.append(("leaf model", config["model"], "model"))
+        for what, ref, key in models:
             try:
-                resolve_model(ref, base_dir=self.base_dir)
+                resolve_model(ref, base_dir=self.dir_for(key))
             except ModelError as exc:
                 errors.append(f"{what} {ref!r} could not be resolved ({exc})")
         errors += config_pose_errors(config, "door")
@@ -503,7 +503,7 @@ class DoorPlugin(MachinePlugin):
         leaf_h = max(self.height - 2 * self.floor_gap, 0.01)  # clearance top and bottom
         if self.model:
             try:
-                asset = resolve_model(self.model, base_dir=self.base_dir)
+                asset = resolve_model(self.model, base_dir=self.dir_for("model"))
             except ModelError as exc:
                 raise PluginError(
                     f"door {self.door_name!r}: leaf model {self.model!r} could not be resolved ({exc})"
@@ -567,7 +567,7 @@ class DoorPlugin(MachinePlugin):
         if not self.frame:
             return
         try:
-            asset = resolve_model(self.frame_model, base_dir=self.base_dir)
+            asset = resolve_model(self.frame_model, base_dir=self.dir_for("frame_model"))
         except ModelError as exc:
             raise PluginError(
                 f"door {self.door_name!r}: frame model {self.frame_model!r} could not be resolved "

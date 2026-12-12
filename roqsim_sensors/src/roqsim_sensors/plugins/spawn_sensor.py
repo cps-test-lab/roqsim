@@ -226,6 +226,7 @@ import numpy as np
 import yaml
 
 from roqsim import endpoint, raycast
+from roqsim.config import entry_dir
 from roqsim.context import Entity, SimContext
 from roqsim.frames import (
     add_frame_sites,
@@ -788,13 +789,17 @@ class SpawnSensorPlugin(Plugin):
             cfg.setdefault("prefix", f"{cfg['attach_prefix']}{spec.label}_")
             if cfg.get("parent_frame") and carrier.config.get("model"):
                 resolve_parent_frame(
-                    resolve_model(carrier.config["model"], base_dir=base_dir).path,
+                    resolve_model(
+                        carrier.config["model"], base_dir=entry_dir(carrier, base_dir, "model")
+                    ).path,
                     str(cfg["parent_frame"]),
                     carrier.config.get("frames"),
                     f"spawn_sensor '{spec.address}'",
                 )
         if cfg.get("model"):
-            model_file = resolve_model(cfg["model"], base_dir=base_dir).path
+            model_file = resolve_model(
+                cfg["model"], base_dir=entry_dir(spec, base_dir, "model")
+            ).path
             for key, value in _identity(cfg, model_file).items():
                 cfg.setdefault(key, value)
             cls._refuse_unfilled_identity(spec, model_file, base_dir)
@@ -864,9 +869,13 @@ class SpawnSensorPlugin(Plugin):
             ):
                 continue
             try:
-                if not issubclass(resolve_plugin(other.ref, base_dir=base_dir), cls):
+                # the other mount resolves where IT was declared, not where this one was
+                other_dir = entry_dir(other, base_dir)
+                if not issubclass(resolve_plugin(other.ref, base_dir=other_dir), cls):
                     continue
-                other_file = resolve_model(other.config["model"], base_dir=base_dir).path
+                other_file = resolve_model(
+                    other.config["model"], base_dir=entry_dir(other, base_dir, "model")
+                ).path
                 other_cfg = {**other.config, **_identity(other.config, other_file)}
                 theirs = _published_frames(other_cfg, other_file, f"spawn_sensor {other.address}")
             except (PluginError, ModelError):
@@ -931,7 +940,7 @@ class SpawnSensorPlugin(Plugin):
         settings = self.settings_for(config)
         if isinstance(settings.model, str) and settings.model:
             try:
-                resolve_model(settings.model, base_dir=self.base_dir)
+                resolve_model(settings.model, base_dir=self.dir_for("model"))
             except ModelError as exc:
                 errors.append(str(exc))
         errors += config_pose_errors(config, f"spawn_sensor '{self.address}'")
@@ -1009,7 +1018,7 @@ class SpawnSensorPlugin(Plugin):
         return near, far
 
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
-        asset = resolve_model(self.settings.model, base_dir=self.base_dir)
+        asset = resolve_model(self.settings.model, base_dir=self.dir_for("model"))
         child = mujoco.MjSpec.from_file(str(asset.path))
         # Resolve mesh/texture refs to absolute paths across the model's asset dirs (own package plus
         # any borrowed via the manifest's `assets:`), so compilation does not depend on CWD.

@@ -70,6 +70,8 @@ Configuration
      bind: 127.0.0.1      # loopback; another address opens the robot to that network
      credentials: null    # {username, password}: only those log in; null accepts any login
      certificate: null    # {cert, key, ca}: PEM files to serve and to trust instead of the default
+                          #   (relative to the world that declares the server; a file an
+                          #   override sets, to the world being run)
 
 The first run starts as a Spot boots: sitting on the floor, the motors off, the e-stop not released.
 Every later run starts sitting with the motors off; the e-stop, the lease and the clients' tokens
