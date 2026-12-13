@@ -502,10 +502,14 @@ stack of its own and they carry on around it.
 
 **Routes.** ``route_mode: plan`` (the default) runs A\* between the given points -- they are goals.
 ``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing that
-routes around anything, for replaying a recorded or scripted trajectory. ``autostart: false`` holds
-the mover at its first point until something starts it, so a world can own the trajectory --
-identical in every repetition, visible in a campaign's config diff -- while a scenario owns only its
-timing (``entity_navigate_start``).
+routes around anything, for replaying a recorded or scripted trajectory. A mover a model has pushed
+off its legs, from where a wall stands between it and its next point, steers back to the point
+before it (a doorway's) until the way past the walls is clear, rather than into the wall beside it.
+On any route, a goal something standing covers -- a person standing on it -- is reached as near as
+the mover can stand to it (``stop_gap`` from it), and the mover walks round it to the next.
+``autostart: false`` holds the mover at its first point until something starts it, so a world can
+own the trajectory -- identical in every repetition, visible in a campaign's config diff -- while a
+scenario owns only its timing (``entity_navigate_start``).
 
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
 driven along a straight leg through the wall the planner could not get round. A goal given up on
@@ -648,8 +652,13 @@ ahead, round its turns as the corridor follows it, and the thing going on as it 
 distance, centre to centre, the two would come to within ``horizon`` seconds. Where that is at least
 ``margin`` it walks on, going first or letting the other pass well ahead; where it is not, it takes
 the highest speed that keeps ``margin``, the crosser then passing ahead of it, and slows to it at
-``decel`` from the speed it has, rather than at once. Where only standing keeps ``margin``, once it
-has slowed to a crawl it is held, as for what is in its way, and sets off after the settle. A
+``decel`` from the speed it has, rather than at once. Where no speed keeps ``margin`` it never goes
+first: it takes the speed that keeps the most of those letting the crosser get to the crossing
+first, standing among them. Where only standing keeps ``margin``, or standing is the best left, once
+it has slowed to a crawl it is held, as for what is in its way, and sets off after the settle. A
+thing crossing slower than 0.2 m/s -- a robot creeping across -- is judged too, where it would come
+into the mover's corridor (nearer than its ``width``): it holds for it as for one standing in its
+way, rather than meeting it beside its body once it is in the corridor. A
 crosser already in the corridor it passes first only with ``margin`` to spare, and otherwise stands
 ``wait_gap`` short of it. While a model steers the mover, the model judges what crosses, and
 ``margin`` is not read. The ``walker`` output declares ``margin: 0.8``. A ``margin`` without

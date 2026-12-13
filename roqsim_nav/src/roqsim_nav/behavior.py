@@ -121,6 +121,13 @@ class NavCore:
         #: The mover is beside its route, stepping aside round what is in it: a goal is passed by
         #: progress along the route, not only within a radius. Set by the controller each tick.
         self.beside = False
+        #: ``cover(point)``: how much further than its radius from a goal the mover may be and have
+        #: reached it, because something standing covers the goal (0 where nothing does), or
+        #: ``None``. Set by the controller.
+        self.cover = None
+        #: ``clear(a, b)``: whether the mover goes straight from ``a`` to ``b`` past the walls, or
+        #: ``None``. Set by the controller for a route walked without a planner.
+        self.clear = None
         self.reset()
 
     # -- lifecycle -----------------------------------------------------------------------------
@@ -309,6 +316,9 @@ class NavCore:
             tgt = np.array(st.path[st.path_idx], dtype=float)
             last = st.path_idx == len(st.path) - 1
             radius = st.arrival_radius if last else self.p.waypoint_radius
+            if last and self.cover is not None:
+                # A goal something standing covers is reached as near as the mover can stand.
+                radius += self.cover(tgt)
             reached = float(np.linalg.norm(tgt - self._pos)) < radius
             if not reached and last and self.beside and not self._dwells():
                 # Beside its route (stepping aside), the goal is passed once the mover is past it
@@ -351,11 +361,28 @@ class NavCore:
         if st.path_idx >= len(st.path):
             self.pref_vel = np.zeros(2)
             return True
-        tgt = np.array(st.path[st.path_idx], dtype=float)
+        tgt = self._past_walls(np.array(st.path[st.path_idx], dtype=float))
         to = tgt - self._pos
         dist = float(np.linalg.norm(to))
         self.pref_vel = (to / dist * st.speed) if dist > 1e-6 else np.zeros(2)
         return True
+
+    def _past_walls(self, tgt):
+        """Where to steer for ``tgt``: ``tgt``, or, where a wall stands between the mover and it but
+        not between it and the route point before it, that point. A mover pushed off its route
+        past a doorway point goes back through the doorway rather than at the wall beside it."""
+        st = self.st
+        if self.clear is None or self.planner is not None or self.exact:
+            return tgt
+        k = st.goal_idx - 1
+        if k < 0:
+            if not st.loop:
+                return tgt
+            k = len(st.waypoints) - 1
+        before = np.asarray(st.waypoints[k], dtype=float)[:2]
+        if self.clear(self._pos, tgt) or not self.clear(before, tgt):
+            return tgt
+        return before if self.clear(self._pos, before) else tgt
 
     def follow_exact(self, depth: int = 0) -> bool:
         """Walk a route sent ``exact`` as given: along each straight leg from the point before to

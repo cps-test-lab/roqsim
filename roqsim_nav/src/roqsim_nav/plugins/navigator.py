@@ -96,7 +96,7 @@ from ..caution import _CROSSING, RETIRED, CautionProbe
 from ..control import LAWS, STOPPED
 from ..grid import DEFAULT_RESOLUTION, build_grid, grid_key
 from ..handle import NavHandle, Sequencer
-from ..obstacles import holdable_roots
+from ..obstacles import WallLines, holdable_roots, wall_polygons
 from ..outputs import available, resolve_output
 from ..perception import DEFAULTS as PERCEPTION_DEFAULTS
 from ..perception import Sight
@@ -611,6 +611,8 @@ class NavigatorPlugin(Plugin):
         #: Since when its avoidance model has held it back for traffic, or ``None``.
         self._held_since: float | None = None
         self._sight: Sight | None = None
+        #: The walls between it and its next route point, for a route walked without a planner.
+        self._walls: WallLines | None = None
         self._bid = -1
         self._seq = Sequencer()
         self._plan_pending = True
@@ -1086,6 +1088,7 @@ class NavigatorPlugin(Plugin):
         # at one point would otherwise leave the first goal skipped.
         self._core.reset()
         self._core.exact = False
+        self._route_aids(ctx)
         # What `status()` and the handle's `pose` answer before the first tick.
         self._core.observe(ctx.sim_time, (x, y), None)
         self._seq.apply(0)
@@ -1096,6 +1099,31 @@ class NavigatorPlugin(Plugin):
         if self._avoid is not None:
             self._avoid.ensure_reset(ctx)
         self._output.stop(ctx)
+
+    def _route_aids(self, ctx) -> None:
+        """What its route follower reads of the world: what stands on a goal, through its probe,
+        once it has come to a stand short of it, and, for a route walked without a planner, the walls between it and where it goes. The
+        walls are the planner's, read once: they are static."""
+        probe = self._caution
+        own = probe.width / 2.0
+        if probe.enabled:
+            # Only once it has come to a stand short of it: one standing on its goal on the way
+            # past, waiting for traffic, does not make a walker stop short of the goal.
+            self._core.cover = lambda point: (
+                probe.cover(ctx, point, own)
+                if self._paced_speed is not None and self._paced_speed < _CROSSING
+                else 0.0
+            )
+        else:
+            self._core.cover = None
+        if self.config.get("route_mode", "plan") != "exact":
+            self._core.clear = None
+            return
+        if self._walls is None:
+            mujoco.mj_forward(ctx.model, ctx.data)
+            self._walls = WallLines(wall_polygons(ctx.model, ctx.data, *probe.band))
+        walls = self._walls
+        self._core.clear = lambda a, b: walls.clear(a, b, own)
 
     def pre_step(self, ctx: SimContext) -> None:
         # Ahead of the decimation gate, and only ever true once per run: the route must be
