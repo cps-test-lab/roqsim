@@ -376,7 +376,7 @@ def test_the_joints_describe_the_instant_the_poses_do(tmp_path, integrator):
     assert moved > 1e-3, "the joints move within a step, so the other instant would differ"
 
 
-def test_a_reset_mid_recording_gives_every_sample_its_own_copy(tmp_path):
+def test_a_reset_mid_recording_restarts_the_samples_at_the_reset_state(tmp_path):
     model, ctx = _world()
     rec = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(50, model.opt.timestep))
     for _ in range(55):
