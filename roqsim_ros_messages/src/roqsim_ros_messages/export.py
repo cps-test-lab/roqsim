@@ -5,7 +5,7 @@
     roqsim rebuild --state run.mcap --format rosbag --output scan_bag --stream /scan /odom
     roqsim rebuild --state run.mcap --format rosbag --output bag --no-rebuild   # stored only; no GL
 
-A recording (format 5) holds what crossed the simulator's boundary: every stored output as its
+A recording (format 5 or 6) holds what crossed the simulator's boundary: every stored output as its
 endpoint gave it, the state at every tick of a rebuilt sensor, and what the run's ROS 2 bridge made
 of each endpoint (``roqsim.transports``). This writes what that bridge published, as it published
 it:
@@ -660,7 +660,7 @@ def main(argv: list | None = None) -> int:
             "exit status 4; the bag holds every other one.",
         ),
     )
-    parser.add_argument("--state", required=True, metavar="PATH", help="a format 5 recording")
+    parser.add_argument("--state", required=True, metavar="PATH", help="a format 5 or 6 recording")
     parser.add_argument("--output", metavar="DIR", help="the rosbag2 directory to write (new)")
     parser.add_argument(
         "--stream",

@@ -12,6 +12,7 @@ import logging
 from fractions import Fraction
 
 import pytest
+from engine_step import engine_step
 
 from roqsim.capture import (
     DEFAULT_FPS,
@@ -338,6 +339,7 @@ class _Ctx:
     def __init__(self, model, data):
         self.model, self.data = model, data
         self.run = "#0"
+        self.before_physics: list = []
 
     @property
     def sim_time(self):
@@ -355,14 +357,12 @@ def _ctx_and_rate():
 
 
 def test_takes_are_numbered_so_a_second_never_overwrites_the_first(tmp_path):
-    import mujoco
-
     ctx, rate = _ctx_and_rate()
     takes = TakeRecorder(ctx, tmp_path / "run.mcap", rate, world="w")
     for _ in range(2):
         takes.start()
         for _ in range(60):
-            mujoco.mj_step(ctx.model, ctx.data)
+            engine_step(ctx)
             takes.sample(ctx)
         takes.stop()
     written = takes.close()
@@ -391,13 +391,11 @@ def test_stopping_with_nothing_recording_is_harmless(tmp_path):
 
 def test_close_finalises_a_running_take(tmp_path):
     """A window closed mid-take, or Ctrl+C, must still leave a loadable recording."""
-    import mujoco
-
     ctx, rate = _ctx_and_rate()
     takes = TakeRecorder(ctx, tmp_path / "r.mcap", rate, world="w")
     takes.start()
     for _ in range(60):
-        mujoco.mj_step(ctx.model, ctx.data)
+        engine_step(ctx)
         takes.sample(ctx)
     written = takes.close()
     assert len(written) == 1 and written[0].exists()
