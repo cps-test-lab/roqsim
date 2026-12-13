@@ -1,15 +1,15 @@
 """Walkers crossing a room of two halves, split by a dividing wall with a doorway.
 
 Each walker starts in one half, walks to the doorway's point, then on to a point in the other half
-and to the far end, on a route walked as given (``route_mode: exact``):
+and to the far end:
 
 * on its route (``steer: none``), a robot creeping across its way slower than it: it holds for the
   robot as for one standing in its way, and walks on once it has passed, rather than walking on at
   full speed and stopping dead once the robot touches it;
-* steered by ``orca``, a point of its route that a standing person covers: it passes the person
-  and walks on, rather than standing before them for good;
-* steered by ``orca``, two walkers setting off together and pushing each other aside at the
-  doorway: each goes through the doorway, rather than standing against the wall beside it.
+* a model steering a mover on a route walked as given (``route_mode: exact``) is refused at load:
+  the model pushes it off the given legs, past a wall or round a body, and no planner brings it
+  back;
+* a route point inside the body of someone standing is reported, and never counted as reached.
 """
 
 from __future__ import annotations
@@ -18,9 +18,11 @@ import math
 
 import mujoco
 import numpy as np
+import pytest
 
 from roqsim.config import load_config_from_dict
 from roqsim.engine import Engine
+from roqsim.plugin import PluginError
 from roqsim.presence import entity_geoms
 
 #: A TurtleBot's shape: a low base that collides, a slim tower that does not.
@@ -160,53 +162,36 @@ def test_a_walker_on_its_route_holds_for_a_slower_robot_crossing_its_way(tmp_pat
     assert arrived is not None, "the walker never arrived once the robot had passed"
 
 
-def test_an_orca_walker_passes_a_standing_person_on_its_route(tmp_path):
-    """A person stands 0.15 m from the walker's crossing point, so no place the walker may stand is
-    within its arrival radius of it."""
-    walker = _walker("w", 0.06, 0.5, {"steer": "orca", "stop": True})
-    person = {
+def _person(name, x, y):
+    """Someone standing: a walker whose navigator never moves it."""
+    return {
         "walker": {
             "walker": "MaleVisitorWalk",
-            "pose": {"position": {"x": -0.07, "y": 0.07}, "orientation": {"yaw": math.pi}},
+            "pose": {"position": {"x": x, "y": y}, "orientation": {"yaw": math.pi}},
         },
-        "name": "person",
+        "name": name,
         "components": [{"navigator": {"output": "walker", "speed": 0.0, "goal_endpoint": False}}],
     }
-    engine = _engine(tmp_path, [walker, person])
-    arrived = None
-    for _ in range(int(40.0 / engine.ctx.dt)):
-        engine.step()
-        if _arrived(engine, "w", (0.06, -4.0)):
-            arrived = float(engine.ctx.sim_time)
-            break
-    # Walking alone: 2 + 2.0 + 4 m at 0.5 m/s, 16 s; round the person, a few seconds more.
-    assert arrived is not None and arrived < 25.0, (
-        f"the walker did not get past the person to its far end (at {arrived})"
-    )
 
 
-def test_orca_walkers_pushed_aside_at_a_doorway_go_through_it(tmp_path):
-    """Two walkers set off together from one start, a robot driving across the room beyond the
-    wall; the one crossing to the left is pushed aside as they part at the doorway."""
-    orca = {"steer": "orca", "stop": True}
-    engine = _engine(
-        tmp_path,
-        [
-            _walker("a", -1.5, 0.85, orca),
-            _walker("b", 0.5, 0.85, orca, walker="FemaleVisitorWalk"),
-            _robot([[-3.0, 0.0], [3.0, 0.0]], 0.26),
-        ],
-    )
-    crossed = {}
-    for _ in range(int(20.0 / engine.ctx.dt)):
+def test_a_model_steering_a_mover_on_an_exact_route_is_refused(tmp_path):
+    """orca pushes a walker off its legs, and an exact route has no planner to take it round the
+    wall or the body it was pushed past: the world is refused, naming the way that works."""
+    walker = _walker("w", -1.5, 0.85, {"steer": "orca", "stop": True})
+    with pytest.raises(PluginError, match=r"route_mode: plan"):
+        _engine(tmp_path, [walker])
+
+
+def test_a_route_point_inside_someone_standing_is_reported_and_not_reached(tmp_path):
+    """Someone stands 0.15 m from a walker's crossing point, so the point is inside their body: the
+    walker says so, once, and the point is not counted as reached while it cannot get to it."""
+    walker = _walker("w", 0.06, 0.5, {"steer": "orca", "stop": True})
+    walker["components"][0]["navigator"]["route_mode"] = "plan"
+    engine = _engine(tmp_path, [walker, _person("person", -0.07, 0.07)])
+    for _ in range(int(25.0 / engine.ctx.dt)):
         engine.step()
-        for name in ("a", "b"):
-            if name not in crossed and engine.ctx.data.xpos[_body(engine, name)][1] < WALL_Y - 0.5:
-                crossed[name] = float(engine.ctx.sim_time)
-        if len(crossed) == 2:
-            break
-    # Walking alone, either is through the doorway in under 3 s; a person parting from another
-    # there takes a few seconds more, not ten.
-    assert set(crossed) == {"a", "b"} and max(crossed.values()) < 10.0, (
-        f"not every walker went through the doorway within 10 s: {crossed}"
-    )
+    said = [e for e in engine.ctx.events.all() if e["event"] == "goal_covered"]
+    assert len(said) == 1 and said[0]["by"] == ["person"], said
+    assert said[0]["goal"] == [0.06, 0.0]
+    _, finished, goals_left, _, _ = engine.ctx.blackboard.get("nav:w").status()
+    assert not finished and goals_left == 2, f"the covered point counted as reached ({goals_left})"

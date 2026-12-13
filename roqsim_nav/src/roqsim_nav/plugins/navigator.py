@@ -29,7 +29,8 @@ grouped by what reads them::
                               #   for a random pause, or a list of either -- one per route point,
                               #   the mover's own start included, so it lines up with `goals`
                               #   preceded by where the mover began
-      route_mode: plan        # plan -> A* between the points; exact -> the points ARE the path
+      route_mode: plan        # plan -> A* between the points; exact -> the points ARE the path,
+                              #   and no `avoidance.steer` model may push the mover off it
       tracker: waypoint       # waypoint -> steer at the goal, advance within `arrival_radius`
                               # pure_pursuit -> steer at a carrot `lookahead` along the route and
                               #   advance on crossing a goal; bounds cross-track error by the
@@ -96,7 +97,7 @@ from ..caution import _CROSSING, RETIRED, CautionProbe
 from ..control import LAWS, STOPPED
 from ..grid import DEFAULT_RESOLUTION, build_grid, grid_key
 from ..handle import NavHandle, Sequencer
-from ..obstacles import WallLines, holdable_roots, wall_polygons
+from ..obstacles import holdable_roots
 from ..outputs import available, resolve_output
 from ..perception import DEFAULTS as PERCEPTION_DEFAULTS
 from ..perception import Sight
@@ -155,6 +156,9 @@ _MARGIN_NEEDS_DECEL = (
 #: How fast a thing it meets is taken to come at it when it decides how far to look (m/s): a
 #: person's free walking speed, 1.34 m/s, rounded up.
 _PACE = 1.5
+
+#: How often (s) a mover looks whether its goal lies inside the body of something standing.
+_COVER_EVERY = 0.5
 
 #: How the planned path is turned into motion.
 #:
@@ -611,8 +615,9 @@ class NavigatorPlugin(Plugin):
         #: Since when its avoidance model has held it back for traffic, or ``None``.
         self._held_since: float | None = None
         self._sight: Sight | None = None
-        #: The walls between it and its next route point, for a route walked without a planner.
-        self._walls: WallLines | None = None
+        #: The goals it has said lie inside something standing this run (:meth:`_report_covered`).
+        self._covered: set = set()
+        self._cover_looked = -math.inf
         self._bid = -1
         self._seq = Sequencer()
         self._plan_pending = True
@@ -694,6 +699,18 @@ class NavigatorPlugin(Plugin):
                 "'avoidance.reroute' cannot be used with 'route_mode: exact'. An exact route IS the "
                 "given polyline, so planning around something means not walking it; stopping is the "
                 "only response that keeps that promise."
+            )
+
+        steer = avoid_spec.get("steer", "none")
+        if exact and isinstance(steer, str) and steer != "none":
+            # A model steers a mover off its legs, and an exact route has no planner to bring it
+            # back round what stands between it and its next point -- a wall it was pushed past,
+            # a body standing on the point -- so it would steer straight into it.
+            errors.append(
+                f"'avoidance.steer: {steer}' cannot be used with 'route_mode: exact': the model "
+                f"pushes the mover off the given polyline, and an exact route has no planner to "
+                f"take it round a wall or a body back to it. Use 'route_mode: plan' (with "
+                f"'tracker: pure_pursuit' to pass each point on crossing it), or 'steer: none'."
             )
 
         recovery = config.get("recovery")
@@ -1062,6 +1079,8 @@ class NavigatorPlugin(Plugin):
         self._state.pos = np.array([x, y], dtype=float)
         self._state.yaw = yaw
         self._last_pose = None
+        self._covered: set = set()  # the goals reported as covered this run (_report_covered)
+        self._cover_looked = -math.inf
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
         self._aside, self._side, self._chosen = 0.0, 0, None
         self._boxed = None
@@ -1088,7 +1107,6 @@ class NavigatorPlugin(Plugin):
         # at one point would otherwise leave the first goal skipped.
         self._core.reset()
         self._core.exact = False
-        self._route_aids(ctx)
         # What `status()` and the handle's `pose` answer before the first tick.
         self._core.observe(ctx.sim_time, (x, y), None)
         self._seq.apply(0)
@@ -1099,32 +1117,6 @@ class NavigatorPlugin(Plugin):
         if self._avoid is not None:
             self._avoid.ensure_reset(ctx)
         self._output.stop(ctx)
-
-    def _route_aids(self, ctx) -> None:
-        """What its route follower reads of the world: what stands on a goal, through its probe,
-        once it has come to a stand short of it, and, for a route walked without a planner, the
-        walls between it and where it goes. The walls are the planner's, read once: they are
-        static."""
-        probe = self._caution
-        own = probe.width / 2.0
-        if probe.enabled:
-            # Only once it has come to a stand short of it: one standing on its goal on the way
-            # past, waiting for traffic, does not make a walker stop short of the goal.
-            self._core.cover = lambda point: (
-                probe.cover(ctx, point, own)
-                if self._paced_speed is not None and self._paced_speed < _CROSSING
-                else 0.0
-            )
-        else:
-            self._core.cover = None
-        if self.config.get("route_mode", "plan") != "exact":
-            self._core.clear = None
-            return
-        if self._walls is None:
-            mujoco.mj_forward(ctx.model, ctx.data)
-            self._walls = WallLines(wall_polygons(ctx.model, ctx.data, *probe.band))
-        walls = self._walls
-        self._core.clear = lambda a, b: walls.clear(a, b, own)
 
     def pre_step(self, ctx: SimContext) -> None:
         # Ahead of the decimation gate, and only ever true once per run: the route must be
@@ -1220,6 +1212,7 @@ class NavigatorPlugin(Plugin):
         # once at a crawl, as for a crosser no speed keeps the margin for, the settle after.
         self._caution.stand = self._boxed
         held = self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering)
+        self._report_covered(ctx)
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
         self._wait(ctx, model_holds or (not held and self._caution.ease is not None))
@@ -1247,6 +1240,31 @@ class NavigatorPlugin(Plugin):
             return
 
         self._output.emit(ctx, self._paced(wanted, step_dt), yaw, step_dt)
+
+    def _report_covered(self, ctx) -> None:
+        """Say, once per goal and run, that its goal lies inside the body of something standing:
+        a warning, and the event ``goal_covered`` with the goal and what covers it. Nothing is
+        changed: the goal is not reached until the mover is within its radius of it, which a body
+        standing on it may never let it be -- a route is to place its points clear of what stands.
+        Looked at every :data:`_COVER_EVERY` seconds."""
+        now = float(ctx.sim_time)
+        st = self._state
+        if st.done or not len(st.waypoints) or now - self._cover_looked < _COVER_EVERY:
+            return
+        self._cover_looked = now
+        key = (int(st.goal_idx), tuple(float(v) for v in st.waypoints[st.goal_idx][:2]))
+        if key in self._covered:
+            return
+        by = self._caution.standing_on(ctx, key[1])
+        if not by:
+            return
+        self._covered.add(key)
+        logger.warning(
+            "navigator %s: goal %d at (%.2f, %.2f) lies inside %s, standing; it is not reached "
+            "until the mover is within its arrival radius of it",
+            self.entity, key[0], key[1][0], key[1][1], ", ".join(by),
+        )
+        ctx.events.emit(self.entity, "goal_covered", goal=list(key[1]), by=by)
 
     def _wait(self, ctx, waiting: bool) -> None:
         """Rebase the progress clock while the mover waits for traffic its probe does not hold it

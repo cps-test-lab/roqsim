@@ -479,38 +479,23 @@ class CautionProbe:
             self._blocked_since = None
         return self.blocked
 
-    def cover(self, ctx, point, own: float) -> float:
-        """How much further than a goal's own radius from ``point`` a mover may stand and have
-        reached it: 0, or for each thing standing (slower than :data:`_CROSSING`) that the point
-        lies under -- nearer its centre than its reach in the plane plus ``own``, the mover's half
-        width -- how far short of the point the mover stands when it stands ``stop_gap`` from
-        it. What it does not perceive covers nothing. Read from the things of the last
-        :meth:`check`; 0 before the first."""
+    def standing_on(self, ctx, point) -> list[str]:
+        """The things standing (slower than :data:`_CROSSING`) whose body covers ``point`` in the
+        plane, by name: their collidable geoms, each by its extent along the world's axes. What
+        the probe has not looked at yet covers nothing. Read from the last :meth:`check`."""
         if self._tick is None:
-            return 0.0
+            return []
         _, _, others, owners, velocity = self._tick
         if others.size == 0:
-            return 0.0
-        model, data = ctx.model, ctx.data
-        point = np.asarray(point, dtype=float)[:2]
-        c, r = _extents(model, data, others, np.eye(3), np.zeros(3))
-        best = 0.0
-        for o, v in velocity.items():
-            if float(np.linalg.norm(v)) >= _CROSSING:
-                continue
-            if self.perceived is not None and o not in self.perceived:
-                continue
-            mine = owners == o
-            if not mine.any():
-                continue
-            centre = np.asarray(data.xpos[self._owner_body[o]][:2], dtype=float)
-            reach = float(
-                (np.linalg.norm(c[mine, :2] - centre, axis=1) + r[mine, :2].max(axis=1)).max()
-            )
-            inside = float(np.linalg.norm(point - centre))
-            if inside < reach + own:
-                best = max(best, reach + own + self.stop_gap - inside)
-        return best
+            return []
+        c, r = _extents(ctx.model, ctx.data, others, np.eye(3), np.zeros(3))
+        p = np.asarray(point, dtype=float)[:2]
+        inside = np.all(np.abs(c[:, :2] - p) <= r[:, :2], axis=1)
+        out = []
+        for o in sorted({int(x) for x in owners[inside].tolist()}):
+            if float(np.linalg.norm(velocity.get(o, np.zeros(2)))) < _CROSSING:
+                out.append(self.owner_names.get(o, f"body {self._owner_body.get(o, o)}"))
+        return out
 
     def footprint_radius(self, ctx, origin_xy) -> float:
         """The mover's own circumscribed xy radius, measured once from its geoms.
@@ -581,8 +566,9 @@ class CautionProbe:
         met beside the body. Where that distance is at least ``margin`` at the mover's speed, it
         walks on: it goes first, or the other passes well ahead. Where it is not, it takes the
         highest speed that keeps ``margin`` -- slower, the other passes ahead of it -- or, where
-        none does, the one that keeps the most -- of a crosser slower than it, where it can still
-        stop clear of it, the most of those that let the other get to the crossing first: it
+        none does, the one that keeps the most -- of a crosser slower than :data:`_SLOWER` times its
+        speed, where it can still stop clear of it, the most of those that let the other get to the
+        crossing first: it
         never goes first by less than ``margin`` before a slower crosser it can wait for, so where
         no speed keeps the margin it slows to a stand and holds until it has passed. Where it gets
         to the crossing first (:meth:`_first`) and the other is slowing, it walks on. What stands,
@@ -627,7 +613,7 @@ class CautionProbe:
             keeps = np.flatnonzero(least >= self.margin)
             if keeps.size:
                 best = float(speeds[keeps[0]])
-            elif float(np.linalg.norm(v)) < 0.5 * speed and self._can_wait(way, xy, v):
+            elif float(np.linalg.norm(v)) < _SLOWER * speed and self._can_wait(way, xy, v):
                 # None keeps the margin from a crosser slower than it: it never goes first by
                 # less, and takes the most of the rest. Standing always lets the other get there
                 # first.
@@ -1009,13 +995,23 @@ class CautionProbe:
 _SLOWING = 0.1
 _SLOWING_WINDOW = 0.6
 
-#: How far back (s) a thing is looked at for having slowed for something (``_gave_way``).
+#: How far back (s) a thing is looked at for having slowed for something (``_gave_way``): about
+#: the time between seeing a crosser and the crossing, so a walker that began to give way to the
+#: mover when it saw it still counts as giving way as the two come close.
 _GAVE_WAY_WINDOW = 3.0
 
 #: Slower than this (m/s), a thing is judged from its motion only where it would come into the
-#: mover's corridor: a walker shuffling aside in a crowd is not a crosser, a robot creeping across
-#: its way is.
+#: mover's corridor (nearer than its ``width``), and only where the mover gets there first and the
+#: thing has not slowed for something: a walker shuffling aside in a crowd is not a crosser, a robot
+#: creeping across its way is. 0.2 m/s is a creep, below every robot's cruising speed the walker
+#: worlds use (0.26 m/s up) and above a standing walker's sway.
 _JUDGED = 0.2
+
+#: A crosser slower than this share of the mover's own speed is one it never goes first before by
+#: less than ``margin``, where it can still stop clear of it (``_can_wait``): it waits for it, as
+#: for one standing in its way. Half: between two walkers of about one pace, each slowing for the
+#: other, neither falls under it, and a tie is broken as before by who goes first.
+_SLOWER = 0.5
 
 #: Speeds tried, between standing and the mover's own, for the highest that lets a crosser go first.
 _EASE_STEPS = 20
