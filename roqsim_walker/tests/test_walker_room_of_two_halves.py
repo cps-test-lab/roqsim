@@ -9,7 +9,8 @@ and to the far end:
 * a model steering a mover on a route walked as given (``route_mode: exact``) is refused at load:
   the model pushes it off the given legs, past a wall or round a body, and no planner brings it
   back;
-* a route point inside the body of someone standing is reported, and never counted as reached;
+* a route point inside the body of someone standing is reported, and not counted as reached for
+  that;
 * steered on a planned route passed on crossing each point (``route_mode: plan``, ``tracker:
   pure_pursuit``), the way the refusal names, a walker gets past someone standing on its route
   point and arrives, and walkers pushed aside at the doorway both cross it.

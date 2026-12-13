@@ -614,12 +614,13 @@ class CautionProbe:
                 best = float(speeds[keeps[0]])
             elif float(np.linalg.norm(v)) < _SLOWER * speed and self._can_wait(way, xy, v):
                 # None keeps the margin from a crosser slower than it: it never goes first by
-                # less, and takes the most of the rest. Standing always lets the other get there
-                # first.
+                # less, and takes the most of the rest. Standing lets the other get there first,
+                # unless it is aimed at the mover itself; then the most of all.
                 second = np.flatnonzero(
                     [not self._first({"xy": xy, "v": v}, back, here, float(vw)) for vw in speeds]
                 )
-                best = float(speeds[second[int(np.argmax(least[second]))]])
+                pick = second if second.size else np.arange(speeds.size)
+                best = float(speeds[pick[int(np.argmax(least[pick]))]])
             else:
                 best = float(speeds[int(np.argmax(least))])
             ease = best if ease is None else min(ease, best)
