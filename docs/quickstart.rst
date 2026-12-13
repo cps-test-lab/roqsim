@@ -724,7 +724,8 @@ time and ``publish_time`` = wall clock (epoch), and its schema in the
 file. ``poses`` and ``joints`` are CBOR (RFC 8949) holding integers: the names are written once,
 in the channel's metadata, and an integer ``k`` is the value ``k / 10**decimals`` (``decimals`` is
 6: micrometres and microradians). Divide rather than multiply by ``1e-6``: the division gives back
-exactly the double of the value rounded to six decimals, the multiplication does not.
+exactly the double of the value rounded to six decimals (up to about ``9e9`` in magnitude), the
+multiplication does not.
 ``Recording.poses(i)`` and ``Recording.joints(i)`` read either format into the documents below;
 ``clock`` and ``events`` are JSON:
 

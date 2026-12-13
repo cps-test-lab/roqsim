@@ -893,7 +893,7 @@ class StateRecorder:
 
         ``ctx.step_start`` holds the state the step started from, or its end under ``rk4``, the
         instant MuJoCo leaves the poses at; forward kinematics of a ``joints`` row so gives the
-        ``poses`` row it sits beside under every integrator. A driver stepping physics past
+        ``poses`` row it sits beside (under ``rk4`` to within a small fraction of the step). A driver stepping physics past
         :meth:`roqsim.engine.Engine.step` leaves it at another instant, and the post-step values
         describe the next one, so neither is written in its place.
         """
@@ -1086,7 +1086,7 @@ class StateRecorder:
         so the row is a coherent snapshot of ``sim - dt`` carrying the label ``sim`` (under ``rk4``,
         of ``sim`` itself). The ``joints`` row beside it is the same instant: the joints are read
         from ``ctx.step_start`` (:meth:`_joints_at_instant`), so forward kinematics of them gives
-        these positions exactly. That is
+        these positions exactly (under ``rk4`` to within a small fraction of the step). That is
         deliberately the same one-step lag every endpoint read in ``post_step`` has -- the core pose
         endpoints among them -- so this channel and a published pose describe the same instant and any
         difference between them is transport rather than convention. It cancels in every derivative.

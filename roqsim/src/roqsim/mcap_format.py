@@ -374,7 +374,7 @@ def micro_units(values: np.ndarray, label) -> np.ndarray:
     out = np.rint(scaled)
     near_half = np.abs(np.abs(scaled - np.trunc(scaled)) - 0.5) < 1e-6
     if near_half.any():
-        for index in zip(*np.nonzero(near_half)):
+        for index in zip(*np.nonzero(near_half), strict=True):
             out[index] = round(round(float(values[index]), TRACK_DECIMALS) * 10**TRACK_DECIMALS)
     return out.astype(np.int64)
 
@@ -546,8 +546,9 @@ def track_document(channel: Channel, data: bytes) -> dict:
     ``poses``: ``{"t", "w", "bodies": {name: [13 values in POSE_FIELDS order]}}``; ``joints``:
     ``{"t", "w", "q": {name: value}}``. A ``json`` channel (format 5) is its own document. A
     ``cbor`` channel (format 6) holds integers whose names are in the channel's metadata; each is
-    read as ``k / 10**decimals``, which gives back exactly the double of the rounded value (a
-    division is correctly rounded; a multiplication by ``1e-6`` is not the same number). Anything
+    read as ``k / 10**decimals``, which gives back exactly the double of the rounded value up to
+    about ``9e9`` in magnitude (a division is correctly rounded; a multiplication by ``1e-6`` is
+    not the same number); beyond that, to the nearest double. Anything
     else -- another encoding, a missing key, an array of the wrong shape -- raises
     :class:`RecordingError` naming it.
     """
@@ -580,12 +581,16 @@ def track_document(channel: Channel, data: bytes) -> dict:
         return {
             "t": document["t"],
             "w": document["w"],
-            "bodies": dict(zip(bodies, rows.tolist())),
+            "bodies": dict(zip(bodies, rows.tolist(), strict=True)),
         }
     if channel.topic == CHANNEL_JOINTS:
         joints = _names(channel, "joints")
         q = _int_array(channel, document, "q", (len(joints),)) / scale
-        return {"t": document["t"], "w": document["w"], "q": dict(zip(joints, q.tolist()))}
+        return {
+            "t": document["t"],
+            "w": document["w"],
+            "q": dict(zip(joints, q.tolist(), strict=True)),
+        }
     raise RecordingError(f"{channel.topic!r} is not a track channel (poses or joints)")
 
 
