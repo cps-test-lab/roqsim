@@ -1230,6 +1230,13 @@ class StateRecorder:
             [min(r[0] for r in runs), max(r[1] for r in runs)] if runs else self._stepped
         )
         self._provenance["span"] = [self._first_t, self._last_t]
+        # What the run's cameras were drawn on, known only once a renderer has been built, so it
+        # is written at close: a rebuild drawn on another kind of device gives other pixels, and
+        # this is what its record is compared with (roqsim.rendering.bound_gl_record; [] when
+        # nothing drew).
+        from .rendering import bound_gl_record
+
+        self._provenance["gl"] = bound_gl_record()
         try:
             # Events after the last sample are still the run's, and so are inputs.
             self._write_events(self._ctx)

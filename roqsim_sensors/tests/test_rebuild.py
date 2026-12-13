@@ -326,3 +326,16 @@ def test_check_says_how_a_recording_keeps_each_output(tmp_path):
     assert rows["front/scan"]["record"] == "stored"  # 64 rays at 10 Hz: 2.5 KiB/s
     assert rows["mid/cloud"]["record"] == "rebuilt"  # tens of thousands of points
     assert "KiB/s" in rows["mid/cloud"]["record_reason"]
+
+
+def test_the_recording_and_the_rebuild_say_what_they_drew_on(recorded, capsys):
+    from roqsim.recording import open_recording
+
+    path, _ = recorded
+    with open_recording(path) as rec:
+        run_gl = rec.meta["gl"]
+    assert run_gl and {"backend", "device", "software"} <= set(run_gl[0])
+    assert main(["--state", str(path), "--sensor", "oakd", "--at", "0.4"]) == 0
+    gl = json.loads(capsys.readouterr().out)["gl"]
+    # Drawn in the process that drew the run, so on the same device.
+    assert gl["run"] == run_gl and gl["rebuild"] and gl["same_device"] is True

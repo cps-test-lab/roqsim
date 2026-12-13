@@ -25,7 +25,7 @@ from roqsim.plugin import Plugin
 from roqsim.rebuild import main as rebuild_main
 from roqsim_ros_messages import fills, typemap
 from roqsim_ros_messages import msg as M
-from roqsim_ros_messages.export import main, run_export
+from roqsim_ros_messages.export import Export, main, run_export
 
 rosbags = pytest.importorskip("rosbags.highlevel")
 typesys = pytest.importorskip("rosbags.typesys")
@@ -236,6 +236,8 @@ def test_each_stored_stream_is_the_bridges_message_byte_for_byte(exported):
         assert messages.keys() == live.keys(), topic
         assert all(bytes(messages[k]) == live[k] for k in live), topic
     assert not record["refused"]
+    # The camera was drawn live and rebuilt in this process: on the same device.
+    assert record["gl"]["run"] and record["gl"]["same_device"] is True
 
 
 def test_the_frames_stamps_and_topics_are_the_runs(exported):
@@ -264,6 +266,29 @@ def test_the_cameras_frames_are_the_ones_it_drew_at_its_own_rate(exported):
         assert messages.keys() == live.keys() and len(live) == 30, topic
         assert all(messages[k] == live[k] for k in live), topic
     assert any(t.startswith("/rgbd_camera") for t in published)
+
+
+def test_the_messages_are_what_the_bag_holds(exported):
+    bag, record, _ = exported
+    got = _read(bag)
+    with Export(record["source"]["path"]) as export:
+        messages = list(export.messages(export.plan()))
+    by_topic: dict = {}
+    for m in messages:
+        by_topic.setdefault(m.topic, []).append((m.log_time, m.data, m.type))
+    assert by_topic.keys() == got.keys()
+    for topic, written in got.items():
+        assert [(t, bytes(raw), mtype) for t, raw, mtype in written] == by_topic[topic], topic
+    assert [m.log_time for m in messages] == sorted(m.log_time for m in messages)
+
+
+def test_the_messages_of_a_window_and_a_selection(exported):
+    _, record, _ = exported
+    with Export(record["source"]["path"]) as export:
+        plans = export.select(export.plan(rebuild=False), ["/odom"])
+        window = list(export.messages(plans, start=1.0, stop=2.0))
+    assert window and {m.topic for m in window} == {"/odom"}
+    assert all(999_999_999 <= m.log_time <= 2_000_000_001 for m in window)
 
 
 def test_the_bag_is_a_rosbag2_directory(exported):
@@ -307,6 +332,7 @@ def test_a_stored_only_export_needs_no_rebuild(tmp_path, capsys):
     record = json.loads(capsys.readouterr().out)
     assert not record["refused"] and "/odom" in {t["topic"] for t in record["topics"]}
     assert all("rebuilt" not in k for k in record["timing"]["sources_s"])
+    assert record["gl"]["rebuild"] == [] and record["gl"]["same_device"] is None
 
 
 def test_a_bag_ends_at_the_first_reset(tmp_path):

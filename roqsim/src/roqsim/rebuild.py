@@ -426,6 +426,28 @@ class Streams:
         }
 
 
+def gl_comparison(run: list[dict] | None, rebuild: list[dict]) -> dict:
+    """Whether frames rebuilt on the GL contexts *rebuild* are drawn as the run drew its own.
+
+    *run* is the recording's ``gl`` (:func:`roqsim.rendering.bound_gl_record` at the run's close;
+    ``None`` for a recording that predates it), *rebuild* the same for this process. A camera drawn
+    on another kind of device -- a GPU where the run had a CPU rasteriser -- gives other pixels for
+    the same state, so a caller that hands rebuilt frames on says which they are.
+
+    ``same_device`` is ``True`` when every context the rebuild bound is one the run bound, ``False``
+    when both bound some and the rebuild bound another, and ``None`` when it cannot be told: the
+    recording does not say (it predates the record, or its run was killed before close), the run
+    drew nothing (a camera nobody subscribed to), the rebuild drew nothing, or a context's device
+    could not be read.
+    """
+    same = None
+    known = all(row.get("device") for row in [*(run or []), *(rebuild or [])])
+    if run and rebuild and known:
+        bound = {(row.get("backend"), row.get("device")) for row in run}
+        same = all((row.get("backend"), row.get("device")) in bound for row in rebuild)
+    return {"run": run, "rebuild": rebuild, "same_device": same}
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -531,12 +553,16 @@ def run_rebuild(
                 P.encode(frame.payload)  # encoding is part of what is timed
                 counts[frame.stream.path] = counts.get(frame.stream.path, 0) + 1
         seconds = time.perf_counter() - t0
+        from .rendering import bound_gl_record
+
+        gl = gl_comparison(streams.recording.meta.get("gl"), bound_gl_record())
         total = sum(counts.values())
         steady = seconds - first[0] if first else 0.0
         return {
             **manifest,
             "output": None if output is None else str(Path(output).resolve()),
             "written": counts,
+            "gl": gl,
             "timing": {
                 "build_s": round(streams.build_seconds, 3),
                 "first_frame_s": round(first[0], 4) if first else None,
