@@ -393,6 +393,8 @@ class SketchModel:
     doors: list[Door] = field(default_factory=list)
     columns: list[Column] = field(default_factory=list)
     markers: list[Marker] = field(default_factory=list)
+    #: What the generator's floor covers, as the seed said (``rect`` / ``outline``); carried through.
+    floor: str | None = None
     #: The thickness of the walls drawn next; ``None`` leaves it to the generator's default.
     wall_thickness_m: float | None = None
     room_names: dict = field(default_factory=dict)  # frozenset(line_ids) -> name
@@ -941,6 +943,7 @@ def load_sketch(initial: dict | None) -> tuple[SketchModel, str]:
     check_sketch(initial, "initial sketch")
     model = SketchModel()
     model.description = initial.get("description", "") or ""
+    model.floor = initial.get("floor")  # carried through untouched: the window does not edit it
     for entry in initial.get("lines") or []:
         model.add_line(
             entry["x0_m"],
@@ -1020,6 +1023,7 @@ def write_result(json_out: str | None, comment: str, sketch: SketchModel) -> dic
         # floorplan-level placement intent -- omitted when empty so sketches without one stay
         # unchanged
         **({"description": desc} if (desc := sketch.description.strip()) else {}),
+        **({"floor": sketch.floor} if sketch.floor else {}),
         "rooms": [
             {
                 "id": r["id"],

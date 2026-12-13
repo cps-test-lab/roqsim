@@ -410,6 +410,11 @@ class HumanoidPlugin(MachinePlugin):
     def _d(self):
         return self._ctx.data
 
+    def _q(self, qadr: int) -> float:
+        """A joint's position at the instant the step's outputs describe (``ctx.step_start``): what
+        a move, which runs in ``post_step``, judges its progress on (architecture §2)."""
+        return float(self._ctx.step_start.qpos[qadr])
+
     def _sides(self, hand: str) -> tuple:
         if hand not in HANDS:
             self.fail(f"no hand {hand!r}: the hands are {', '.join(HANDS)}")
@@ -1135,7 +1140,7 @@ class HumanoidPlugin(MachinePlugin):
         stroke = float(m.jnt_range[jnt][1] - m.jnt_range[jnt][0]) if m.jnt_limited[jnt] else 0.01
         need = travel if travel is not None else 0.6 * stroke
         limit = max_force if max_force is not None else self.settings.press.max_force
-        q0 = float(d.qpos[qadr])
+        q0 = self._q(qadr)
         self._far(d.site_xpos[site])
         self.body.set_pose(side, pose)
         normal = d.site_xmat[site].reshape(3, 3)[:, 0].copy()  # out of the face
@@ -1170,7 +1175,7 @@ class HumanoidPlugin(MachinePlugin):
             if force > 0.0 and not touched:
                 touched = True
                 self.step("contact", target=target)
-            moved = abs(float(d.qpos[qadr]) - q0)
+            moved = abs(self._q(qadr) - q0)
             if moved >= need:
                 self.step("pressed", target=target, travel=moved, force=force)
                 break
@@ -1429,7 +1434,7 @@ class HumanoidPlugin(MachinePlugin):
         jnt = int(m.body_jntadr[body])
         if jnt < 0 or m.jnt_type[jnt] != mujoco.mjtJoint.mjJNT_SLIDE or not m.jnt_limited[jnt]:
             return None
-        q = float(d.qpos[int(m.jnt_qposadr[jnt])])
+        q = self._q(int(m.jnt_qposadr[jnt]))
         lo, hi = (float(v) for v in m.jnt_range[jnt])
         return hi - q if float(np.dot(d.xaxis[jnt], axis)) > 0 else q - lo
 
@@ -1445,7 +1450,7 @@ class HumanoidPlugin(MachinePlugin):
         direction = float(np.dot(d.xaxis[jnt], axis))
 
         def at_stop() -> bool:
-            q = float(d.qpos[qadr])
+            q = self._q(qadr)
             return (direction > 0 and q > hi - 0.005) or (direction < 0 and q < lo + 0.005)
 
         return at_stop
@@ -1557,7 +1562,7 @@ class HumanoidPlugin(MachinePlugin):
             )
         anchor = d.xanchor[jnt].copy()
         qadr = int(m.jnt_qposadr[jnt])
-        q0 = float(d.qpos[qadr])
+        q0 = self._q(qadr)
         grip = d.site_xpos[h0.obj_site].copy()
         x0, y0, yaw0 = self.body.root()
         tangent = np.cross(axis, grip - anchor)
@@ -1666,7 +1671,7 @@ class HumanoidPlugin(MachinePlugin):
                         nav.send_goals([sent], exact=True)
                     if arc is not None:
                         self._on_leg(arc, arc_tol, f"round {name}", lambda: None)
-                q = float(d.qpos[qadr])
+                q = self._q(qadr)
                 if limited and ((total > 0 and q > hi - 0.01) or (total < 0 and q < lo + 0.01)):
                     break  # at its stop: open as far as it goes, or shut
                 # the leaf held back by something it meets (not its own stop): turned as far as it
@@ -1696,8 +1701,8 @@ class HumanoidPlugin(MachinePlugin):
         finally:
             self.body.keep_heading(None)
         self._check_holds()
-        moved = math.degrees((float(d.qpos[qadr]) - q0) * math.copysign(1.0, total))
-        q = float(d.qpos[qadr])
+        moved = math.degrees((self._q(qadr) - q0) * math.copysign(1.0, total))
+        q = self._q(qadr)
         # at a stop it turned as far as it goes: open all the way, or shut (a door shut already
         # was refused before it moved)
         at_stop = limited and ((total > 0 and q > hi - 0.02) or (total < 0 and q < lo + 0.02))

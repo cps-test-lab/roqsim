@@ -77,7 +77,7 @@ driven exactly like the other robots (`spawn_robot`, `cmd_vel`/`odom`/`joint_sta
 ## Requirements
 
 Needs `torch` for policy inference (declared in `pyproject.toml`). CPU torch is enough — the policy
-is a small 47→12 MLP evaluated at 50 Hz. The world must set `sim.timestep: 0.002` — the policy's PD
+is a small 47→12 network (an LSTM with a 64-wide memory) evaluated at 50 Hz. The world must set `sim.timestep: 0.002` — the policy's PD
 loop is tuned for a 500 Hz step (see `worlds/*g1*.yaml`), and the plugin refuses any other step.
 
 **Optional follow-up:** convert `policy/motion.pt` to ONNX and switch `g1_locomotion` to

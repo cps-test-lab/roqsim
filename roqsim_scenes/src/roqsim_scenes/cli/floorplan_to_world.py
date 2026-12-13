@@ -55,8 +55,11 @@ Exit status (``roqsim.exit_status``): ``0`` and one line naming the world and th
 floorplan or map file that is missing or is not JSON, a floorplan with no walls, a marker without a
 model, a map entry for a marker or door the floorplan has not or with a key nothing reads, an opening
 on a line that is not there, wider than its line, overlapping another on that line, with its sill not
-below its head or its head above the wall top, or a door leaf on an opening above the floor. A caller
-in a loop greps that line; it does not read a traceback.
+below its head or its head above the wall top, a door leaf on an opening above the floor, or with
+``--floor outline``: walls that enclose no room of at least 1 m², an outline left open by a gap of
+up to about 1 m, or a wall or a column that touches no room the walls enclose or reaches further
+than the fin limit from one (:func:`outline_rects`). A caller in a loop greps that line; it does not
+read a traceback.
 """
 
 from __future__ import annotations
@@ -71,7 +74,7 @@ import numpy as np
 
 from roqsim import exit_status
 from roqsim.document import refuse_unknown_keys
-from roqsim.floorplan_geometry import JOINT_INSET_M, check_sketch, stamp_sketch
+from roqsim.floorplan_geometry import FLOOR_KINDS, JOINT_INSET_M, check_sketch, stamp_sketch
 from roqsim_scenes import scene_manifest as scene_manifest_format
 from roqsim_scenes import scene_mesh_io as mio
 
@@ -114,6 +117,7 @@ _DOOR_FORWARDED_KEYS = (  # passed to the door plugin unchanged when present
     "color",
     "frame_color",
     "leaf",
+    "leaves",
     "home",
 )
 _DOOR_MAP_KEYS = (
@@ -128,9 +132,20 @@ _DOOR_MAP_KEYS = (
 )
 #: What a --doors-map entry for a ``kind: window`` opening may carry: the window plugin's look. Its
 #: size and place come from the opening itself, so they are not keys here.
-_WINDOW_FORWARDED_KEYS = ("frame", "glass", "color", "glass_color")
+_WINDOW_FORWARDED_KEYS = (
+    "depth",
+    "frame",
+    "glass",
+    "color",
+    "glass_color",
+    "specular",
+    "shininess",
+    "glass_specular",
+    "glass_shininess",
+)
 _WINDOW_MAP_KEYS = ("skip", "name", "prefix", *_WINDOW_FORWARDED_KEYS)
 _WINDOW_FRAME_M = 0.05  # the window plugin's default frame border
+_WINDOW_GLASS_M = 0.012  # the window plugin's default glass thickness
 _JOINT_TOL = 1e-6  # m: a window this much narrower than its opening was not shortened
 #: m: how far a door leaf hangs proud of its wall's face, so it swings clear of the reveal. The door
 #: plugin's own default (0.06 m from the centreline) is this on the generator's default 0.1 m wall.
@@ -238,6 +253,7 @@ def scene_manifest(
     floorplan_ref: str | None = None,
     ceiling: bool = False,
     n_columns: int = 0,
+    floor: str = "rect",
 ) -> dict:
     """The ``scene.json`` for the floor + N walls + M columns (object names match floorplan.scene.yaml
     globs: ``Floor``, ``Wall_NN``, ``Column_NN``, ``Ceiling``).
@@ -276,6 +292,9 @@ def scene_manifest(
     }
     if floorplan_ref is not None:
         manifest["floorplan"] = floorplan_ref
+    if floor != "rect":
+        # the scene's own floor follows its outline: the bake draws no ground plane round it
+        manifest["floor"] = floor
     return scene_manifest_format.stamp(manifest)
 
 
@@ -327,14 +346,18 @@ def opening_placements(
     on into a wall it meets, :func:`clear_span`), from its ``sill_m`` to its head (``height_m``), as
     deep as its wall -- each 1 mm short at both sides, so no frame face lies in a wall face. A
     window that leaves no glass inside its frame raises ``ValueError``. Its doors-map entry may set the look
-    (``frame``, ``glass``, ``color``, ``glass_color``), ``name`` and ``prefix``, or ``skip``.
+    (``depth``, ``frame``, ``glass``, ``color``, ``glass_color``, ``specular``, ``shininess``,
+    ``glass_specular``, ``glass_shininess``), ``name`` and ``prefix``, or ``skip``. A ``depth`` under
+    the wall's thickness leaves the reveal to the wall, for a shallow frame set in it; it is no
+    shallower than the ``glass`` it holds, and the glass no thicker than the depth the wall leaves,
+    or ``ValueError`` names the opening.
 
     A door gets a swing leaf through the ``door`` plugin; ``hinge_side`` / ``swing`` / ``home`` /
     ``model`` / ``controllable`` come from ``doors_map[id]`` (defaults: a passive, closed wooden door
     hinged on the ``left`` -- automatic doors are opt-in), hung ``0.01`` m proud of its wall's face
     (``mount_offset``) so the leaf swings clear of the reveal of a wall of any thickness. A **full-height** door opening
     (``height >= ceiling``) is a true doorway/gate, not a swing door: it gets no leaf (a candidate for
-    a future sliding/double door), reported on stderr so the drop is never silent. Two doors-map keys
+    a future sliding door), reported on stderr so the drop is never silent. Two doors-map keys
     say a door opening is not a swinging door; both leave the cut as it is, only what fills it changes:
 
     * ``{"leaf": false}`` -- a **cased opening** (a *Türblatt*-less door). Forwarded to the plugin, which
@@ -374,6 +397,31 @@ def opening_placements(
             # a default head on a wall lower than it is the wall top, as wall_pieces cuts it
             width = t1 - t0 - 2 * JOINT_INSET_M
             height = min(op.height_m, ceiling_h) - op.sill_m
+            # the glass, and the depth that holds it: the glass no thicker than the unit is deep,
+            # the unit no deeper than the wall, 1 mm inside each face
+            most = round(depth, 6)
+            glass = entry.get("glass", _WINDOW_GLASS_M)
+            if (
+                isinstance(glass, bool)
+                or not isinstance(glass, int | float)
+                or not 0 < glass <= most
+            ):
+                raise ValueError(
+                    f"door {did}: a window's glass must be a number above 0 and up to {most:g} m, "
+                    f"inside its {thick:g} m wall, not {glass!r}"
+                )
+            if "depth" in entry:
+                # against the default as it is written, so the value it writes itself passes
+                stated = entry["depth"]
+                if (
+                    isinstance(stated, bool)
+                    or not isinstance(stated, int | float)
+                    or not glass <= stated <= most
+                ):
+                    raise ValueError(
+                        f"door {did}: a window's depth must be a number from its glass, {glass:g} "
+                        f"m, up to {most:g} m, inside its {thick:g} m wall, not {stated!r}"
+                    )
             frame = float(entry.get("frame", _WINDOW_FRAME_M))
             if min(width, height) <= 2 * frame:
                 raise ValueError(
@@ -560,13 +608,407 @@ def _box_corners(p0, p1, thickness: float) -> list[tuple[float, float]]:
     return [(x0 + nx, y0 + ny), (x0 - nx, y0 - ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny)]
 
 
+#: m: the cell an outline floor is traced on, and about how far it reaches past the walls' outer faces.
+_OUTLINE_CELL_M = 0.05
+
+
+#: m: the widest gap in the outer walls that still counts as part of an outline left open
+_OPEN_GAP_M = 1.0
+
+
+#: m²: the least enclosed area that is a room (:func:`rooms`).
+_ROOM_M2 = 1.0
+
+#: m: the farthest a wall or a column may reach from the rooms the walls enclose, measured inside
+#: the floor (:func:`wall_reach`); one reaching further stands apart and is refused by name. Its
+#: reason: a corner is wall mass like a fin, and the sharpest corner the limit is set for, 10 degrees
+#: between walls up to 0.23 m thick, reaches at most about 2.6 m from its room on the trace (its wedge,
+#: ``(h + 0.025) / sin(theta / 2) + 2 h + 0.1`` for a traced half-width ``h``). A wall run on 1.2 m
+#: past a corner reaches about 1.5 m.
+_FIN_LIMIT_M = 2.6
+
+
+class NoOutline(ValueError):
+    """The walls enclose no room (an enclosed area of at least 1 m²): the plan is open, and its floor
+    is the rectangle."""
+
+
+def _foot_cells(foot, origin, cell, shape):
+    """The cells of the grid at ``origin`` (``shape`` cells of ``cell``) whose centres lie in the
+    convex footprint ``foot``: ``(i0, j0, mask)``, the mask over the window its extent covers,
+    ``None`` where that window is off the grid."""
+    ox, oy = origin
+    ny, nx = shape
+    xs, ys = [p[0] for p in foot], [p[1] for p in foot]
+    i0, i1 = int((min(ys) - oy) / cell), int((max(ys) - oy) / cell) + 1
+    j0, j1 = int((min(xs) - ox) / cell), int((max(xs) - ox) / cell) + 1
+    i0, i1, j0, j1 = max(i0, 0), min(i1 + 1, ny), max(j0, 0), min(j1 + 1, nx)
+    if i1 <= i0 or j1 <= j0:
+        return None
+    gx, gy = np.meshgrid(
+        ox + (np.arange(j0, j1) + 0.5) * cell, oy + (np.arange(i0, i1) + 0.5) * cell
+    )
+    # a convex footprint: inside every edge, whichever way round it runs
+    signs = np.stack(
+        [
+            (bx - ax) * (gy - ay) - (by - ay) * (gx - ax)
+            for (ax, ay), (bx, by) in zip(foot, foot[1:] + foot[:1], strict=True)
+        ]
+    )
+    return i0, j0, (signs >= -1e-12).all(axis=0) | (signs <= 1e-12).all(axis=0)
+
+
+def _trace(feet, bbox, cell):
+    """The footprints ``feet`` rasterised on a ``cell`` grid over ``bbox``: ``(solid, origin)``."""
+    x0, y0, x1, y1 = bbox
+    nx, ny = int(math.ceil((x1 - x0) / cell)) + 2, int(math.ceil((y1 - y0) / cell)) + 2
+    origin = (x0 - cell, y0 - cell)
+    solid = np.zeros((ny, nx), dtype=bool)
+    for foot in feet:
+        found = _foot_cells(foot, origin, cell, solid.shape)
+        if found is not None:
+            i0, j0, mask = found
+            solid[i0 : i0 + mask.shape[0], j0 : j0 + mask.shape[1]] |= mask
+    return solid, origin
+
+
+def outline_trace(whole, columns, bbox, cell: float = _OUTLINE_CELL_M):
+    """The trace an outline floor is drawn from: ``(feet, walls, outside, origin)``.
+
+    ``feet`` are the footprints of the wall boxes ``whole`` (each at least a cell and a half
+    thick) and then of the columns, in that order; ``walls`` their cells on a ``cell`` grid over
+    ``bbox``, grown by a cell so nothing seeps between them; ``outside`` the cells reached from the
+    grid's border without crossing ``walls``; ``origin`` the grid's lower-left corner."""
+    from scipy import ndimage
+
+    feet = []
+    for p0, p1, _, _, t in whole:
+        f = _box_corners(p0, p1, max(t, 1.5 * cell))
+        feet.append([f[0], f[2], f[3], f[1]])  # the corners in order round the box
+    feet += [list(foot) for foot, _, _ in columns]
+    solid, origin = _trace(feet, bbox, cell)
+    # cells a thin diagonal passes between are closed by a cell's growth, so nothing seeps through
+    walls = ndimage.binary_dilation(solid)
+    return feet, walls, _outside(walls), origin
+
+
+def rooms(walls, outside, cell: float = _OUTLINE_CELL_M):
+    """The cells of the rooms the walls enclose: each part enclosed (neither wall nor outside) of
+    at least ``_ROOM_M2`` on the trace, where each wall is grown by a cell a side (a square room
+    is one from about 1.1 m clear across). A smaller part -- a cell trapped beside a fin, a closet of 0.8 m -- is
+    floored with the rest, but is no room: no reach is measured from it (:func:`wall_reach`)."""
+    from scipy import ndimage
+
+    parts, _ = ndimage.label(~outside & ~walls)
+    sizes = np.bincount(parts.ravel()) * cell * cell
+    big = np.nonzero(sizes >= _ROOM_M2)[0]
+    return np.isin(parts, big[big > 0])
+
+
+#: The steps of the reach's walk: a cell's 16 neighbours, half of them (the other half walks back).
+#: A knight's move passes two cells, and is taken only where both are inside the floor; a diagonal
+#: step, only where one of the two cells beside it is.
+_REACH_STEPS = ((0, 1), (1, 0), (1, 1), (1, -1), (1, 2), (2, 1), (2, -1), (1, -2))
+
+
+def wall_reach(walls, outside, room, cell: float = _OUTLINE_CELL_M):
+    """m: how far each cell of the floor lies from the nearest room, along the shortest path that
+    stays inside the floor (the walls and all they enclose, ``~outside``); ``0`` in a room, ``inf``
+    outside and where no such path reaches a room.
+
+    The path starts at the centre of a room cell beside the walls and steps through the walls and
+    the enclosed parts too small to be rooms, to a cell's 16 neighbours (:data:`_REACH_STEPS`), so
+    it is measured to within 2.8 % at any angle. Only a room starts one: a cell trapped beside a fin
+    is walked through, never measured from. A shortest-path search (Dijkstra) over those cells, so
+    it costs ``O(W log W)`` for ``W`` of them, however many lines drew them."""
+    from scipy import ndimage
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    rim = room & ndimage.binary_dilation(walls, np.ones((3, 3), bool))
+    nodes = (~outside & ~room) | rim
+    ids = np.flatnonzero(nodes)
+    index = np.full(nodes.shape, -1)
+    index.flat[ids] = np.arange(len(ids))
+    ii, jj = np.unravel_index(ids, nodes.shape)
+    padded = np.zeros((nodes.shape[0] + 4, nodes.shape[1] + 4), bool)
+    padded[2:-2, 2:-2] = nodes
+    floor = np.zeros_like(padded)
+    floor[2:-2, 2:-2] = ~outside
+    a_s, b_s, w_s = [], [], []
+    for di, dj in _REACH_STEPS:
+        ok = padded[ii + 2 + di, jj + 2 + dj]
+        if abs(dj) == 2:
+            ok &= padded[ii + 2, jj + 2 + dj // 2] & padded[ii + 2 + di, jj + 2 + dj // 2]
+        elif abs(di) == 2:
+            ok &= padded[ii + 2 + di // 2, jj + 2] & padded[ii + 2 + di // 2, jj + 2 + dj]
+        elif di and dj:
+            # a diagonal step only where the floor joins the two cells along a side, as the floor
+            # is traced: never across the point where two patches of it touch corner to corner
+            ok &= floor[ii + 2 + di, jj + 2] | floor[ii + 2, jj + 2 + dj]
+        a, b = index[ii[ok], jj[ok]], index[ii[ok] + di, jj[ok] + dj]
+        a_s += [a, b]
+        b_s += [b, a]
+        w_s += [np.full(len(a), math.hypot(di, dj) * cell)] * 2
+    out = np.full(nodes.shape, np.inf)
+    out[room] = 0.0
+    sources = index[rim]
+    if len(sources) == 0 or len(ids) == len(sources):
+        return out
+    graph = csr_matrix(
+        (np.concatenate(w_s), (np.concatenate(a_s), np.concatenate(b_s))), shape=(len(ids),) * 2
+    )
+    reach = dijkstra(graph, indices=sources, min_only=True)
+    out.flat[ids] = np.where(rim.flat[ids], 0.0, reach)
+    return out
+
+
+def foot_reach(reach, foot, origin, cell: float = _OUTLINE_CELL_M) -> float:
+    """m: the farthest :func:`wall_reach` of a footprint's cells, grown by a cell as the walls are
+    traced; ``inf`` where any of them reaches no room. A footprint too small to hold a cell's
+    centre (a column of a few cm) is judged by the cell its centre lies in."""
+    from scipy import ndimage
+
+    found = _foot_cells(foot, origin, cell, reach.shape)
+    if found is None or not found[2].any():
+        cx, cy = sum(p[0] for p in foot) / len(foot), sum(p[1] for p in foot) / len(foot)
+        i, j = int((cy - origin[1]) / cell), int((cx - origin[0]) / cell)
+        inside = 0 <= i < reach.shape[0] and 0 <= j < reach.shape[1]
+        return float(reach[i, j]) if inside else math.inf
+    i0, j0, mask = found
+    # grown by a cell inside a window a cell larger each way
+    lo_i, lo_j = max(i0 - 1, 0), max(j0 - 1, 0)
+    hi_i = min(i0 + mask.shape[0] + 1, reach.shape[0])
+    hi_j = min(j0 + mask.shape[1] + 1, reach.shape[1])
+    grown = np.zeros((hi_i - lo_i, hi_j - lo_j), bool)
+    grown[i0 - lo_i : i0 - lo_i + mask.shape[0], j0 - lo_j : j0 - lo_j + mask.shape[1]] = mask
+    grown = ndimage.binary_dilation(grown)  # as outline_trace grows the walls
+    cells = reach[lo_i:hi_i, lo_j:hi_j][grown]
+    return float(cells.max()) if cells.size else math.inf
+
+
+def _outside(walls):
+    """The cells reached from the grid's border without crossing ``walls``."""
+    import numpy as np
+    from scipy import ndimage
+
+    labels, _ = ndimage.label(~walls)
+    border = np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]])
+    return np.isin(labels, np.unique(border[border > 0]))
+
+
+def _steps(seed, free, most):
+    """How many cell steps through ``free`` each cell lies from ``seed``, up to ``most`` (else inf)."""
+    import numpy as np
+    from scipy import ndimage
+
+    ring = np.ones((3, 3), bool)
+    out = np.full(seed.shape, np.inf)
+    reached, front = seed.copy(), seed
+    for n in range(1, most + 1):
+        front = ndimage.binary_dilation(front, ring) & free & ~reached
+        if not front.any():
+            break
+        out[front] = n
+        reached |= front
+    return out
+
+
+def outline_rects(
+    lines,
+    whole,
+    columns,
+    bbox,
+    cell: float = _OUTLINE_CELL_M,
+    gap: float = _OPEN_GAP_M,
+    *,
+    wall_thickness: float = 0.1,
+    column_ids=None,
+) -> list:
+    """The building's footprint as rectangles ``(x0, y0, x1, y1)``: what the walls and columns
+    enclose and the walls themselves, traced on a ``cell`` grid over ``bbox``. It ends up to 8 cm
+    past their outer faces, as measured: a cell past a face along the grid, down to flush with one
+    running across it at an angle, and up to 11 cm past a wall thinner than its traced 7.5 cm.
+
+    ``whole`` are the wall boxes with no opening cut, one per line of ``lines`` in its order, so
+    neither a door to the outside nor a doorway without a lintel lets the outside in. A wall is
+    traced at least a cell and a half thick (7.5 cm on the 5 cm grid), so a thinner one still closes
+    the trace.
+
+    The rule: the floor is everything the walls enclose and the walls themselves, and every wall
+    and column must lie within ``_FIN_LIMIT_M`` of a room (:func:`rooms`, an enclosed part of at
+    least 1 m²), measured inside the floor (:func:`wall_reach`). A smaller enclosure is floored but
+    measures nothing. No corner, joint or
+    fold is let off: a hairpin, a spike or a fin folded back is wall mass with a length like any
+    other. What it cannot floor is refused, not guessed: walls that enclose no room raise
+    :class:`NoOutline`; walls that would enclose a room but for a gap of up to about ``gap`` metres
+    raise ``ValueError`` naming the gap; and so do the lines and columns that touch no room (one
+    standing apart) or reach past the limit (a fin, a wall joining two buildings far apart, an open
+    hall beside a closed room), naming them. Its cost follows the grid's cells and the walls'
+    cells, never pairs of lines. ``wall_thickness`` is accepted for the callers and unused: each
+    box in ``whole`` carries its own.
+    """
+    import numpy as np
+    from scipy import ndimage
+
+    feet, walls, outside, origin = outline_trace(whole, columns, bbox, cell)
+    ox, oy = origin
+    # the same walls with every gap up to `gap` bridged: a room they then close is one left open.
+    # The walls are already a cell wider each side, so each side grows half the gap less a cell.
+    # A round step, so a gap is bridged to the same width whichever way it runs.
+    grow = max(1, int(round(gap / cell / 2)) - 1)
+    yy, xx = np.mgrid[-grow : grow + 1, -grow : grow + 1]
+    bridged = ndimage.binary_dilation(walls, structure=xx * xx + yy * yy <= grow * grow)
+    leaking = _outside(bridged) | bridged
+    # each pocket the bridging closes is judged on its own: the small pockets left where separate
+    # buildings stand close together are no room, however many of them there are
+    pockets, _ = ndimage.label(~leaking & outside)
+    sizes = np.bincount(pockets.ravel())[1:] * cell * cell
+    open_room = np.isin(pockets, 1 + np.nonzero(sizes >= 1.0)[0])
+    if open_room.any():
+        # The gap: the narrowest bridging that closes the room closes it there, so the cells that
+        # bridging adds between the room and the outside lie in the gap, and set its width.
+        dist = ndimage.distance_transform_edt(~walls)
+        for r in range(1, grow + 1):
+            shut = dist <= r
+            room = ~_outside(shut) & ~shut & outside
+            if (room & open_room).any():
+                break
+        # one step narrower they still met: the shortest way between them then runs through it
+        far = _outside(shut)
+        free = (dist > r - 1) & ~room & ~far
+        steps = _steps(room, free, 4 * grow) + _steps(far, free, 4 * grow)
+        ii, jj = np.nonzero(steps == steps.min())
+        cx = float(ox + (jj.mean() + 0.5) * cell)
+        cy = float(oy + (ii.mean() + 0.5) * cell)
+        width = 2 * (r + 1) * cell  # the walls were grown a cell each side
+        raise ValueError(
+            f"the outline is open: a gap of about {width:.2f} m at ({cx:.2f}, {cy:.2f}) leaves a "
+            "room unclosed; close it, or say --floor rect"
+        )
+    # The rule: every wall and column lies within _FIN_LIMIT_M of a room, measured inside the floor
+    room = rooms(walls, outside, cell)
+    if not room.any():
+        raise NoOutline("the walls enclose no room of at least 1 m²")
+    reach = wall_reach(walls, outside, room, cell)
+    owners = _box_lines(lines, whole)
+    refused = _refusals(
+        [foot_reach(reach, foot, origin, cell) for foot in feet],
+        [lines[k].get("id", k + 1) for k in owners],
+        column_ids or [c + 1 for c in range(len(columns))],
+    )
+    if refused:
+        raise ValueError("; ".join(refused) + "; or say --floor rect")
+    covered = ~outside
+    rects, runs_above = [], {}
+    ny, nx = covered.shape
+    for i in range(ny):
+        row = covered[i]
+        runs, j = [], 0
+        while j < nx:
+            if row[j]:
+                k = j
+                while k < nx and row[k]:
+                    k += 1
+                runs.append((j, k))
+                j = k
+            else:
+                j += 1
+        open_now = {}
+        for run in runs:
+            open_now[run] = runs_above.pop(run, i)
+        for (j0, j1), start in runs_above.items():
+            rects.append((ox + j0 * cell, oy + start * cell, ox + j1 * cell, oy + i * cell))
+        runs_above = open_now
+    for (j0, j1), start in runs_above.items():
+        rects.append((ox + j0 * cell, oy + start * cell, ox + j1 * cell, oy + ny * cell))
+    return rects
+
+
+def _box_lines(lines, whole) -> list[int]:
+    """The index in ``lines`` of the line each box of ``whole`` was cut from. With no opening cut,
+    :func:`wall_boxes` builds one box per line, in the lines' order, but for a line too short to
+    build any (:func:`cut_openings` keeps nothing of it): the same test picks the lines that built
+    one, so a short line lying along another is never taken for it."""
+    owners = [
+        k for k, (a, b) in enumerate(line_segments(lines)) if cut_openings(math.dist(a, b), [])
+    ]
+    if len(owners) != len(whole):
+        raise ValueError("the wall boxes match no lines")  # wall_boxes broke its order
+    return owners
+
+
+def _it(items) -> str:
+    return "it" if len(items) == 1 else "them"
+
+
+def _named(kind, ids) -> str:
+    return f"{kind} {ids[0]}" if len(ids) == 1 else f"{kind}s {', '.join(str(i) for i in ids)}"
+
+
+def _refusals(reaches, line_ids, column_ids) -> list[str]:
+    """What the outline rule refuses, one clause per kind: the lines, then the columns, that touch
+    no room, and those that reach past ``_FIN_LIMIT_M`` from one. ``reaches`` are the walls' and
+    then the columns' :func:`foot_reach`, in the order of ``line_ids`` and ``column_ids``."""
+    out = []
+    for kind, ids, values in (
+        ("line", line_ids, reaches[: len(line_ids)]),
+        ("column", column_ids, reaches[len(line_ids) :]),
+    ):
+        alone = [i for i, r in zip(ids, values, strict=True) if math.isinf(r)]
+        far = [(i, r) for i, r in zip(ids, values, strict=True) if _FIN_LIMIT_M < r < math.inf]
+        if alone:
+            verb = "touches" if len(alone) == 1 else "touch"
+            out.append(
+                f"{_named(kind, alone)} {verb} no room the walls enclose (an enclosed area of at "
+                f"least 1 m² as traced, about 1.1 m square clear), where an outline floor cannot "
+                f"reach {_it(alone)}; close "
+                f"{_it(alone)} into a room or take {_it(alone)} out"
+            )
+        if far:
+            verb = "reaches" if len(far) == 1 else "reach"
+            # rounded up, so a reach just past the limit never reads as the limit
+            how_far = " and ".join(f"{math.ceil(r * 100) / 100:.2f} m" for _, r in far)
+            out.append(
+                f"{_named(kind, [i for i, _ in far])} {verb} {how_far} from every room the walls "
+                f"enclose, past the {_FIN_LIMIT_M:g} m a wall may stand from one; shorten "
+                f"{_it(far)} or take {_it(far)} out"
+            )
+    return out
+
+
+def _slabs(rects, make) -> tuple:
+    """One mesh of the slabs ``make(*rect)`` builds over each rectangle, textured as one surface.
+
+    Each slab is a :func:`~roqsim_scenes.scene_mesh_io.box_uv` box, whose UVs are metres from its own
+    centre in each face's plane; they are moved to metres from the centre of all the rectangles, so
+    the texture runs on across the joins. A single rectangle keeps its UVs."""
+    import numpy as np
+
+    xs = [x for r in rects for x in (r[0], r[2])]
+    ys = [y for r in rects for y in (r[1], r[3])]
+    mid = np.array([(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, 0.0])
+    axes = np.array([(u, v) for _, u, v in mio._BOX_FACES], dtype=np.float64)  # (face, u|v, xyz)
+    verts, faces, uvs, base = [], [], [], 0
+    for rect in rects:
+        v, f, uv = make(*rect)
+        shift = np.array([(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, 0.0]) - mid
+        verts.append(v)
+        faces.append(f + base)
+        uvs.append(uv + np.repeat(axes @ shift, 4, axis=0))  # 4 corners per face, in face order
+        base += len(v)
+    return np.vstack(verts), np.vstack(faces), np.vstack(uvs)
+
+
 def _write_geometry(
-    out_dir: Path, bbox, pieces, columns=(), ceiling_h: float | None = None
+    out_dir: Path, bbox, pieces, columns=(), ceiling_h: float | None = None, floor_rects=None
 ) -> None:
     """The floor, one OBJ per wall box ``(p0, p1, z0, z1, thickness)``, one per column
-    ``(footprint, z0, z1)``, and the ceiling when ``ceiling_h`` is given."""
+    ``(footprint, z0, z1)``, and the ceiling when ``ceiling_h`` is given. Floor and ceiling cover
+    ``bbox``, or the rectangles ``floor_rects`` of the building's outline when given."""
     meshes = out_dir / "meshes"
-    fv, ff, fuv = floor_box(*bbox)
+    rects = floor_rects or [bbox]
+    fv, ff, fuv = _slabs(rects, floor_box)
     mio.write_obj(meshes / "Floor.obj", fv, ff, fuv)
     for i, (p0, p1, z0, z1, thickness) in enumerate(pieces, start=1):
         wv, wf, wuv = wall_box(p0, p1, z0, z1, thickness)
@@ -575,7 +1017,7 @@ def _write_geometry(
         cv, cf, cuv = prism(foot, z0, z1)
         mio.write_obj(meshes / f"Column_{i:02d}.obj", cv, cf, cuv)
     if ceiling_h is not None:
-        cv, cf, cuv = ceiling_box(*bbox, ceiling_h)
+        cv, cf, cuv = _slabs(rects, lambda *r: ceiling_box(*r, ceiling_h))
         mio.write_obj(meshes / "Ceiling.obj", cv, cf, cuv)
 
 
@@ -633,8 +1075,15 @@ def generate(
     doors_map: dict[str, dict] | None = None,
     ceiling: bool = False,
     bake_config: Path | None = None,
+    floor: str | None = None,
 ) -> Path:
-    """Emit floorplan.json + scene.json + OBJs, bake the MJCF, write the world YAML. Returns it."""
+    """Emit floorplan.json + scene.json + OBJs, bake the MJCF, write the world YAML. Returns it.
+
+    ``floor`` is what the floor and a ceiling cover: ``rect``, the walls' bounding rectangle, or
+    ``outline``, what the walls enclose and the walls, ending up to 8 cm past their outer faces
+    (:func:`outline_rects`, which says what it refuses). Unset, it is the floorplan's own ``floor``,
+    else ``rect``. A stated ``floor`` is written into the scene's floorplan.json, so a rebuild
+    keeps it; an outline floor is recorded in scene.json."""
     import tempfile
 
     import yaml
@@ -668,8 +1117,30 @@ def generate(
     opening_plugins = opening_placements(
         lines, floorplan.get("doors") or [], doors_map or {}, ceiling_h, opening_h, wall_thickness
     )
+    if floor is not None and floor not in FLOOR_KINDS:
+        raise ValueError(f"--floor {floor!r} is not one of {', '.join(FLOOR_KINDS)}")
+    stated = floor or floorplan.get("floor") or "rect"
+    if floor is not None:
+        floorplan = {**floorplan, "floor": floor}
+    rects, kind = None, "rect"
+    if stated == "outline":
+        # whole walls: a doorway, with a lintel or without, does not open the outline
+        whole = wall_boxes(lines, [], ceiling_h, opening_h, thickness=wall_thickness)
+        try:
+            ids = [c.get("id") for c in floorplan.get("columns") or []]
+            rects, kind = (
+                outline_rects(
+                    lines, whole, columns, bbox, wall_thickness=wall_thickness, column_ids=ids
+                ),
+                "outline",
+            )
+        except NoOutline:
+            raise ValueError(
+                "--floor outline: the walls enclose no room of at least 1 m² (an open plan); use "
+                "--floor rect"
+            ) from None
     out_dir.mkdir(parents=True, exist_ok=True)
-    _write_geometry(out_dir, bbox, pieces, columns, ceiling_h if ceiling else None)
+    _write_geometry(out_dir, bbox, pieces, columns, ceiling_h if ceiling else None, rects)
     # The floorplan is the single source of truth: write it verbatim beside scene.json and reference
     # it (scene.json carries only the path, never a copy).
     (out_dir / _FLOORPLAN_NAME).write_text(
@@ -685,6 +1156,7 @@ def generate(
                 _FLOORPLAN_NAME,
                 ceiling=ceiling,
                 n_columns=len(columns),
+                floor=kind,
             ),
             indent=2,
         ),
@@ -754,8 +1226,11 @@ def main(argv: list | None = None) -> int:
         "(door|door_glass), hinge_side (left|right), swing (+1/-1), home ({openness: 0..1}), "
         "controllable (bool -> automatic door), name, prefix, namespace, max_angle, thickness, "
         "kp, kv, speed (rad/s of open and close), color, frame_color, leaf (false -> a cased "
-        "opening: casing welded, no leaf hung). Window keys: name, prefix, frame, glass, color, "
-        "glass_color. Both: skip (true -> emit no plugin at all, for an opening something else "
+        "opening: casing welded, no leaf hung), leaves (2 -> a double door). Window keys: name, "
+        "prefix, depth (at most the wall less 1 mm a side, shallower for a frame in its reveal), "
+        "frame, glass, "
+        "color, glass_color, specular, shininess, glass_specular, glass_shininess. Both: skip "
+        "(true -> emit no plugin at all, for an opening something else "
         "fills or a deliberately bare gap). An id the floorplan has not, or any other key, is "
         "refused",
     )
@@ -784,6 +1259,19 @@ def main(argv: list | None = None) -> int:
         "sibling that switches a component OFF, which for this one would leave the roof standing",
     )
     ap.add_argument(
+        "--floor",
+        choices=FLOOR_KINDS,
+        default=None,
+        help="what the floor, and a --ceiling, cover: 'rect', the walls' bounding rectangle, or "
+        "'outline', what the walls enclose and the walls, ending up to 8 cm past their outer "
+        "faces with no ground plane drawn round it. Default: the "
+        "floorplan's own 'floor', else 'rect'. 'outline' refuses, naming the gap, the lines or "
+        "the columns: walls enclosing no room, an outline left open by a gap of up to about 1 m, "
+        f"a wall or column touching no room or reaching more than {_FIN_LIMIT_M:g} m from one, "
+        "measured inside the floor (a fin; a shorter run-on past a corner is floored). Stated, it "
+        "is kept in the scene's floorplan.json",
+    )
+    ap.add_argument(
         "--bake-config",
         help="scene.yaml giving the bake its look/collision/lighting (default: the scene dir's own "
         "scene.yaml if it has one, else the shared floorplan.scene.yaml)",
@@ -806,6 +1294,7 @@ def main(argv: list | None = None) -> int:
             args.opening_h,
             {str(k): v for k, v in doors_map.items()},
             ceiling=args.ceiling,
+            floor=args.floor,
             bake_config=Path(args.bake_config) if args.bake_config else None,
         )
     except (KeyError, ValueError, OSError) as err:

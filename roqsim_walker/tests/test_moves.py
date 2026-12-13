@@ -542,6 +542,32 @@ def test_press_pushes_a_button_by_contact_and_lets_go(sim):
     assert sim.d.mocap_pos[sim.body._proxy["r"]][2] < PARKED_BELOW_Z  # parked again
 
 
+def test_a_press_judges_the_buttons_travel_at_the_instant_of_the_steps_outputs(sim, monkeypatch):
+    """A move runs in post_step and judges its progress on ctx.step_start, never on data.qpos, the
+    step's end (architecture §2, "One instant per step"): with the button's data.qpos unreadable
+    while the move runs, the press still presses."""
+    from roqsim_motion.moves import HumanoidPlugin
+
+    plugin = next(p for p in sim.e.plugins if isinstance(p, HumanoidPlugin))
+    joint = mujoco.mj_name2id(sim.m, mujoco.mjtObj.mjOBJ_JOINT, "start/stroke")
+    qadr = int(sim.m.jnt_qposadr[joint])
+    post_step = plugin.post_step
+
+    def without_the_steps_end(ctx):
+        kept = float(ctx.data.qpos[qadr])
+        ctx.data.qpos[qadr] = np.nan
+        try:
+            post_step(ctx)
+        finally:
+            ctx.data.qpos[qadr] = kept
+
+    monkeypatch.setattr(plugin, "post_step", without_the_steps_end)
+    button = sim.e.ctx.blackboard.get("button:start")
+    sim.ok("approach", target="start/button", standoff=0.5)
+    sim.ok("press", hand="right", target="start/button", limit=20.0)
+    assert button.presses == 1
+
+
 def test_press_on_something_that_cannot_move_fails(sim):
     sim.ok("approach", target="cab/drawer_1/grip", standoff=0.75)
     st = sim.run("press", hand="right", target="cab/drawer_1/grip")  # a closed drawer, pushed in

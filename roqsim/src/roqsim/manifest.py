@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from .config import PluginError, PluginSpec, document_entries, parse_plugin_entry
+from .config import PluginError, PluginSpec, document_entries, entry_dir, parse_plugin_entry
 from .document import nearest, refuse_unknown_keys
 from .frames import parse_frames, substitute
 from .models import resolve_model
@@ -207,6 +207,8 @@ def load_manifest(
 ) -> list[dict]:
     """The manifest's ``components:`` list for a resolved model file, or ``[]`` when it has none.
 
+    An entry stating ``base_dir:``, or one nested in it, is refused (:func:`_refuse_stated_base_dir`).
+
     A manifest is a document like any other, so it may ``extends:`` another model's manifest and
     inherit its components: ``unitree_g1_dex1`` is ``unitree_g1`` plus hands, and says exactly that
     instead of repeating the base's ``g1_locomotion`` and ``lidar`` blocks for someone to keep in
@@ -240,9 +242,17 @@ def load_manifest(
         if path in seen:
             chain = " -> ".join(str(p) for p in (*seen, path))
             raise PluginError(f"manifest 'extends' cycle detected: {chain}")
-        base_model = resolve_model(str(ext), base_dir=base_dir or path.parent).path
+        # named beside this manifest, whatever world the model is spawned from
+        base_model = resolve_model(str(ext), base_dir=path.parent).path
         inherited = load_manifest(base_model, base_dir=base_dir, seen=seen | {path})
-    return inherited + document_entries(data)
+    own = document_entries(data)
+    # here, not where one reader expands them: every reader of a manifest comes through this
+    for i, entry in enumerate(own):
+        if isinstance(entry, dict):
+            _refuse_stated_base_dir(
+                parse_plugin_entry(entry, f"manifest {path}: components[{i}]"), str(path)
+            )
+    return inherited + own
 
 
 def expand_manifest(
@@ -295,7 +305,7 @@ def expand_manifest(
     cfg = spec.config
     if not cfg.get("default_plugins", True) or not cfg.get("model"):
         return []
-    model_file = resolve_model(cfg["model"], base_dir=base_dir).path
+    model_file = resolve_model(cfg["model"], base_dir=entry_dir(spec, base_dir, "model")).path
     # Keyed on the ADDRESS, whose last segment is the LABEL, not the plugin ref: a model may ship two
     # of a kind (tiago_pro's front and rear lidars), and keying on the ref would collapse them onto
     # one entry -- silently losing a sensor. A label is unique among an owner's components by
@@ -316,6 +326,22 @@ def expand_manifest(
             base.config.setdefault("prefix", prefix)
         _merge_or_inject(base, spec.address, declared, out, where, base_dir)
     return out
+
+
+def _refuse_stated_base_dir(spec: PluginSpec, where: str) -> None:
+    """Refuse ``base_dir:`` on a manifest entry or one nested in it.
+
+    What a manifest injects resolves where the spawn that brings it in does; a directory of its own
+    would be dropped when the entry is merged into the world's, so it is refused rather than kept
+    looking applied.
+    """
+    if spec.base_dir is not None:
+        raise PluginError(
+            f"{where}: '{spec.label}' states 'base_dir:', which a manifest entry cannot: what a "
+            f"manifest injects resolves its paths where the spawn that brings it in does."
+        )
+    for child in spec.children:
+        _refuse_stated_base_dir(child, where)
 
 
 def _substitute_tree(spec: PluginSpec, values: dict[str, str], where: str) -> None:

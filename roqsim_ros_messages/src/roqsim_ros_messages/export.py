@@ -204,6 +204,10 @@ class Export:
                     qos=b.get("qos"),
                     every_steps=int(b.get("every_steps", 1)),
                 )
+            elif plan.source == "derived":
+                # The TF topic, planned for an odometry's transform, carries an endpoint's own
+                # transforms too (a robot's moving links): it is written from those as well.
+                plan.source, plan.qos = side or "", b.get("qos")
             plan.endpoints.append(path)
             plan.lazy = plan.lazy or bool(
                 row.get("lazy") or self.outputs.get(path, {}).get("lazy") == "true"
@@ -298,6 +302,8 @@ class Export:
         streams = []
         for path in plan.endpoints:
             b = self.bridge["bindings"][path]
+            if b.get("topic") != plan.topic:
+                continue  # an odometry whose transform this topic carries: written from its own
             values = self.recording.output(path)
             streams.append(self._fill_each(path, b, values, plan, channel, tf_channel))
         yield from heapq.merge(*streams, key=lambda m: (m[0], m[1]))

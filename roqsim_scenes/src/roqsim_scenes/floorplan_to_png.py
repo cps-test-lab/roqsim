@@ -57,6 +57,7 @@ a room too narrow to wrap into.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import sys
@@ -660,9 +661,36 @@ def _leaf_geometry(wall: WallPlan, op: Opening, entry: dict, swing_deg: float):
     return hinge, tip, arc
 
 
+def leaf_geometries(wall: WallPlan, op: Opening, entry: dict, swing_deg: float) -> list:
+    """:func:`_leaf_geometry` of each leaf in the opening: one, or for a double door (``leaves: 2``)
+    two of half the width, hinged on both jambs and opening to the same side, as the world hangs
+    them."""
+    if entry.get("leaves") != 2:
+        return [_leaf_geometry(wall, op, entry, swing_deg)]
+    half = op.width_m / 2
+    left = -1.0 if str(entry.get("hinge_side", "left")).lower() == "right" else 1.0
+    swing = 1.0 if float(entry.get("swing", 1) or 1) >= 0 else -1.0
+    out = []
+    for side in (left, -left):
+        leaf = dataclasses.replace(op, t_m=op.t_m - side * half / 2, width_m=half)
+        out.append(
+            _leaf_geometry(
+                wall,
+                leaf,
+                {"hinge_side": "left" if side > 0 else "right", "swing": swing * side * left},
+                swing_deg,
+            )
+        )
+    return out
+
+
 def _draw_leaf(ax, Polygon, Line2D, wall, op, thickness, entry, swing_deg, style: Style):
-    """A door as a technical drawing: the leaf panel plus its quarter-circle swing arc."""
-    hinge, tip, arc = _leaf_geometry(wall, op, entry, swing_deg)
+    """A door as a technical drawing: each leaf panel plus its quarter-circle swing arc."""
+    for hinge, tip, arc in leaf_geometries(wall, op, entry, swing_deg):
+        _draw_one_leaf(ax, Polygon, Line2D, hinge, tip, arc, thickness, swing_deg, style)
+
+
+def _draw_one_leaf(ax, Polygon, Line2D, hinge, tip, arc, thickness, swing_deg, style: Style):
     dx, dy = tip[0] - hinge[0], tip[1] - hinge[1]
     span = math.hypot(dx, dy) or 1.0
     half = min(max(thickness * _LEAF_THICKNESS_FRACTION, 0.02), _LEAF_MAX_DRAWN_M) / 2

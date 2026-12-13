@@ -61,6 +61,7 @@ bumper = "roqsim.plugins.bumper:BumperPlugin"
 # drives; a consumer that needs a suspension travel or a caster swivel in the same message as the
 # wheels declares this and switches the base's own off.
 joint_state_publisher = "roqsim.plugins.joint_state_publisher:JointStatePublisherPlugin"
+link_tf = "roqsim.plugins.link_tf:LinkTfPlugin"
 # True poses of named frames on one topic, for a ROS stack that reads simulator ground truth there
 # (Gazebo's PosePublisher): any entity's root, body, site or frame, in the world or relative to another.
 pose_publisher = "roqsim.plugins.pose_publisher:PosePublisherPlugin"

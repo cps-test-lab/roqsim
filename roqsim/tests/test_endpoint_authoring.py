@@ -416,3 +416,33 @@ def test_a_malformed_world_qos_is_a_config_error():
     assert Base({}).config_errors({"qos": ["odom"]}) == [
         "'qos' must be a mapping of endpoint name -> QoS preset or profile"
     ]
+
+
+def test_a_worlds_frame_ids_land_on_the_endpoints_ros_hints():
+    engine, _ = _engine({"frame_ids": {"odom": {"frame_id": "vision", "child_frame_id": "body"}}})
+    with engine:
+        eps = _eps(engine)
+        assert eps["odom"].backend["ros2"] == {"frame_id": "vision", "child_frame_id": "body"}
+        assert "ros2" not in eps["joint_states"].backend
+
+
+def test_frame_ids_for_an_endpoint_the_plugin_does_not_have_are_refused():
+    engine, _ = _engine({"frame_ids": {"odm": {"frame_id": "vision"}}})
+    with pytest.raises(ValueError, match=r"frame_ids names 'odm' \(did you mean 'odom'\?\)"):
+        engine.setup()
+
+
+def test_a_child_frame_id_for_an_endpoint_that_places_no_child_is_refused():
+    engine, _ = _engine({"frame_ids": {"joint_states": {"child_frame_id": "body"}}})
+    with pytest.raises(ValueError, match=r"'joint_states' places no child frame"):
+        engine.setup()
+
+
+def test_malformed_world_frame_ids_are_a_config_error():
+    errors = Base({}).config_errors({"frame_ids": {"odom": {"frame": "vision"}}})
+    assert any("frame_ids['odom']: 'frame' is not a frame id" in e for e in errors)
+    errors = Base({}).config_errors({"frame_ids": {"odom": {"frame_id": "/vision"}}})
+    assert any("frame_ids['odom'].frame_id must be a frame name" in e for e in errors)
+    assert Base({}).config_errors({"frame_ids": ["odom"]}) == [
+        "'frame_ids' must be a mapping of endpoint name -> {frame_id, child_frame_id}"
+    ]

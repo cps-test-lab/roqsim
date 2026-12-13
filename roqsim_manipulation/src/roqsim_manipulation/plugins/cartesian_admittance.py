@@ -627,7 +627,8 @@ class CartesianAdmittancePlugin(Plugin):
         controller took the arm at -- the same anchor the stiffness term pulls toward.
         """
         err = -self._deflection()
-        ff = self._goal_velocity()
+        # The feed-forward as of the instant the pose describes (ctx.step_start).
+        ff = self._goal_velocity(self._ctx.step_start.time)
         return TrackingError(
             linear=tuple(float(v) for v in err[:3]),
             angular=tuple(float(v) for v in err[3:]),
@@ -777,13 +778,13 @@ class CartesianAdmittancePlugin(Plugin):
             return -wrench
         return wrench
 
-    def _goal_velocity(self) -> np.ndarray | None:
-        """The goal velocity to feed forward now, or ``None``.
+    def _goal_velocity(self, t: float | None = None) -> np.ndarray | None:
+        """The goal velocity to feed forward at sim time *t* (now by default), or ``None``.
 
         Its rotational half only where an orientation has been commanded: without one no
         orientation is tracked, and a rotation fed forward would turn the tool open-loop.
         """
-        ff = self._stream.velocity(self._ctx.sim_time)
+        ff = self._stream.velocity(self._ctx.sim_time if t is None else t)
         if ff is None or self._goal_mat is not None:
             return ff
         return np.concatenate([ff[:3], np.zeros(3)])
@@ -814,7 +815,7 @@ class CartesianAdmittancePlugin(Plugin):
     def _seed_target(self) -> None:
         """Start the accumulated joint target from the arm's measured joints, once per hand-over."""
         if self._q_target is None:
-            _, positions, _, _ = self._arm_handle.read_state()
+            _, positions, _, _ = self._arm_handle.read_state(self._ctx.data)  # a command's seed
             by_name = dict(zip(self._arm_handle.joint_names, positions, strict=False))
             self._q_target = np.array([by_name[n] for n in self._joint_names], dtype=float)
 

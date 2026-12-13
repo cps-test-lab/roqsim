@@ -91,6 +91,7 @@ def _build(gravity=None):
 def _plugin(model, data, **overrides):
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
     ctx.entities.add(
         Entity(name="robot", kind="robot", body="base_link", meta={"prefix": "", "namespace": ""})
     )
@@ -115,6 +116,7 @@ def _run(v, w, seconds, gravity=None):
     for _ in range(int(seconds / model.opt.timestep)):
         plugin.drive(v, 0.0, w)
         plugin.pre_step(ctx)
+        ctx.step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         plugin.post_step(ctx)
         assert np.all(np.isfinite(data.qpos)), f"simulation diverged at t={data.time:.3f}"
@@ -315,6 +317,7 @@ def test_b5_stop_from_max_speed():
         for _ in range(int(secs / model.opt.timestep)):
             plugin.drive(v, 0.0, 0.0)
             plugin.pre_step(ctx)
+            ctx.step_start.take(data)  # as the engine does
             mujoco.mj_step(model, data)
             plugin.post_step(ctx)
     assert float(np.linalg.norm(data.qvel[:2])) < 0.01
@@ -431,6 +434,7 @@ def test_c5_odometry_tf_default_is_base_link():
     cfg = {k: v for k, v in _manifest_plugin("diff_drive").items() if k != "odom_child_frame"}
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
     ctx.entities.add(
         Entity(name="robot", kind="robot", body="base_link", meta={"prefix": "", "namespace": ""})
     )

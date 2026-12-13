@@ -314,7 +314,7 @@ roqsim scenes floorplan-to-world \
 ### Roofing it: `--ceiling`
 
 By default a generated building has no ceiling — an open plan reads better from above, and that is
-what most worlds want. `--ceiling` adds a concrete slab over the whole plan with its **soffit at
+what most worlds want. `--ceiling` adds a concrete slab over the plan's floor with its **soffit at
 `--ceiling-h`** (`meshes/Ceiling.obj`, a `Ceiling` object in `scene.json`) and pulls the bake's
 overhead light under it, since a light left above a solid slab leaves the room black. Take the roof
 back off at run time with the core `ceiling` plugin, which deletes by height rather than by name:
@@ -326,6 +326,54 @@ back off at run time with the core `ceiling` plugin, which deletes by height rat
 List that plugin **last**: it can only remove what the plugins before it built, and what hangs under
 a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built by them.
 
+### The floor's extent: `--floor`
+
+By default the floor and the ceiling cover the walls' bounding rectangle. `--floor outline` makes
+them cover what the walls enclose instead, ending up to 8 cm past their outer faces (as measured;
+5 cm past a face along the 5 cm trace, down to flush where a face runs across it at an angle, and
+up to 11 cm past a wall thinner than 7.5 cm), with no ground plane drawn round them
+(the one under the scene still collides). The outline is traced over whole walls, doorways closed,
+and a wall is traced at least 7.5 cm thick, so a thinner one still closes it.
+
+The rule, which a plan can be checked against by hand:
+
+- **The floor** is everything the walls enclose (whole walls, doorways closed) and the walls
+  themselves: it ends at their outer faces.
+- **A room** is a part the walls enclose of at least 1 m² as traced, each wall grown by 5 cm a
+  side: a square room is one from about 1.1 m clear across. A smaller enclosure — a closet of
+  0.8 m, a cell trapped beside a fin — is floored with the rest, but is no room.
+- **Every wall and column lies within 2.6 m of a room, measured inside the floor**: the shortest
+  path from a room to its farthest corner that never leaves the floor. The reach is measured from
+  rooms only, so a small enclosure carries a wall no further. Nothing is let off — a corner, a
+  hairpin, a spike or a fin folded back onto itself is wall mass with a length like any other, so
+  drawing a fin as several short lines does not shorten it.
+
+The 2.6 m is the corner's own reach: two walls meeting at an angle form a solid wedge past the
+room's tip, and the sharpest corner the limit is set for, 10° between walls up to 0.23 m thick,
+reaches at most about 2.6 m (for a half-width `h` as traced, `max(t, 7.5 cm)/2 + 5 cm`, at most
+`(h + 0.025)/sin(θ/2) + 2h + 0.1` m). A wall run on 1.2 m past a corner reaches about 1.5 m and is
+floored under it. A corner sharper or of thicker walls than that bound allows may be refused like
+a fin: at 10°, walls from about 0.3 m thick are; at 15°, from about 0.5 m.
+
+What it cannot floor it refuses rather than guesses, in one line naming every line or column
+concerned:
+
+| Plan | Refused as |
+|---|---|
+| walls enclosing no room of at least 1 m² | `the walls enclose no room of at least 1 m²` |
+| an outline left open by a gap of up to about 1 m | `the outline is open: a gap of about 0.65 m at (x, y) …` |
+| lines standing apart, enclosing no room (a small kiosk) | `lines 7, 8, 9, 10 touch no room the walls enclose …` |
+| a fin, an open hall beside a room, a wall joining two buildings far apart | `line 5 reaches 3.10 m from every room the walls enclose, past the 2.6 m …` |
+| a column standing apart | `column 3 touches no room the walls enclose …` |
+
+A building of its own room stands as one: two buildings, a kiosk of 1 m² or more, are floored
+apart, and a wall joining them is floored where it stays within the 2.6 m. The check walks the
+cells of the trace, never pairs of lines, so its cost follows the walls' extent, not their number:
+a building of 1250 lines (24 × 25 rooms of 3 m) floors in a second or two.
+`--floor rect` builds all of these. A stated floor is kept in the scene's `floorplan.json`
+(`"floor"`), so a rebuild keeps it; scene.json records an outline floor (`"floor": "outline"`, scene
+manifest version 2, which an older bake refuses rather than draw a ground plane round it).
+
 ### The look: `--bake-config`
 
 The bake's materials/collision/lighting come from `--bake-config`, else the **scene dir's own
@@ -334,8 +382,12 @@ look, resolved beside the code that reads it so it ships with an installed copy)
 building its own `scene.yaml` beside its `floorplan.json` when its surfaces differ from the reference
 — carpet instead of plaster underfoot, a raw concrete soffit — instead of repainting the look every
 other generated room inherits. It is authored, so a rebake reads it and never overwrites it. A
-`materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (the last is
-what keeps a soffit, which faces away from every lamp below it, from rendering near-black). The bake
+`materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (what
+keeps a soffit, which faces away from every lamp below it, from rendering near-black) / `specular`
+and `shininess` (0 to 1, MuJoCo's 0.5 when left out: lower them for a matt wall that otherwise
+glares round its openings). The
+`light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
+round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with
 the nearest known one named: a misspelt key would otherwise bake the default in its place.
 
@@ -366,8 +418,8 @@ roqsim-floorplan-to-png converted/floorplan.json --doors-map converted/doors_map
   faceted in its mesh gives one line per facet; lines that continue one another merge; walls that meet
   share a corner point, and a wall ending on another's side ends on its midline.
 - **Holes** — what is open at a wall's midline under solid wall — become openings with their width,
-  sill and head. Door leaves standing in a hole make a door (two leaves are one opening, reported, as
-  the `door` plugin hangs one leaf). Glass makes windows, one per bay between the frame's full-height
+  sill and head. Door leaves standing in a hole make a door (two leaves are one double door,
+  `leaves: 2` in the doors map). Glass makes windows, one per bay between the frame's full-height
   mullions, with sill and head where the glass is less the `window` plugin's 5 cm frame. A pane inside
   a leaf is that door's glazing. What of a hole its fills leave, and glass over a door, is closed by
   the wall and reported.

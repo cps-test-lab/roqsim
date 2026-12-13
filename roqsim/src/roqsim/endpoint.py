@@ -1336,6 +1336,93 @@ def apply_world_qos(plugin: Plugin, endpoints: Sequence[Endpoint]) -> None:
             ep.qos = dict(profile)
 
 
+#: The keys of one endpoint's ``frame_ids:`` entry: the frame its messages are stamped in, and for an
+#: odometry the frame it places.
+FRAME_ID_KEYS = ("frame_id", "child_frame_id")
+
+
+def validate_frame_ids_config(config: Mapping[str, Any]) -> list[str]:
+    """Errors of a plugin's ``frame_ids:`` config: endpoint name -> ``{frame_id, child_frame_id}``."""
+    frame_ids = config.get("frame_ids")
+    if frame_ids is None:
+        return []
+    if not isinstance(frame_ids, Mapping):
+        return ["'frame_ids' must be a mapping of endpoint name -> {frame_id, child_frame_id}"]
+    errors = []
+    for name, ids in frame_ids.items():
+        if not isinstance(ids, Mapping) or not ids:
+            errors.append(f"frame_ids[{name!r}] must name a frame_id, a child_frame_id or both")
+            continue
+        for key, value in ids.items():
+            if key not in FRAME_ID_KEYS:
+                errors.append(
+                    f"frame_ids[{name!r}]: {key!r} is not a frame id; one of "
+                    f"{', '.join(FRAME_ID_KEYS)}"
+                )
+            elif (
+                not isinstance(value, str)
+                or not value.strip("/")
+                or value.startswith("/")
+                or any(c.isspace() for c in value)
+            ):
+                errors.append(
+                    f"frame_ids[{name!r}].{key} must be a frame name without a leading '/' or "
+                    "whitespace; the endpoint's namespace is put in front of it"
+                )
+    return errors
+
+
+def apply_world_frame_ids(plugin: Plugin, endpoints: Sequence[Endpoint]) -> None:
+    """Set the ROS frame ids of *plugin*'s endpoints from its ``frame_ids:`` config.
+
+    *endpoints* are the ones the plugin registered. Each entry overrides the ``frame_id`` and
+    ``child_frame_id`` hints of that endpoint's ``ros2`` block, so a bridge stamps its messages, and
+    the transform an odometry implies, with the world's names. A key naming no endpoint is refused,
+    as is a ``child_frame_id`` for an endpoint that places no child frame (only an odometry does),
+    and an endpoint kept off ROS: a frame id that applied to nothing would leave the world believing
+    its consumers see names they do not.
+    """
+    wanted = plugin.config.get("frame_ids") or {}
+    if not wanted:
+        return
+    by_name: dict[str, list[Endpoint]] = {}
+    for ep in endpoints:
+        by_name.setdefault(ep.name, []).append(ep)
+    unknown = [key for key in wanted if key not in by_name]
+    if unknown:
+        hints = [
+            f"{k!r}" + (f" (did you mean {n!r}?)" if (n := nearest(k, by_name)) else "")
+            for k in unknown
+        ]
+        raise ValueError(
+            f"{plugin.label}: frame_ids names {', '.join(hints)}, which it does not register; its "
+            f"endpoints are {', '.join(sorted(by_name)) or 'none'}"
+        )
+    for key, ids in wanted.items():
+        for ep in by_name[key]:
+            if "child_frame_id" in ids and not _places_a_child(ep):
+                raise ValueError(
+                    f"{plugin.label}: frame_ids[{key!r}].child_frame_id: {key!r} places no child "
+                    "frame; only an odometry does"
+                )
+            block = ep.backend.get("ros2", _OFF)
+            if block is None or (block is _OFF and not ep.transport):
+                raise ValueError(
+                    f"{plugin.label}: frame_ids[{key!r}]: {key!r} is not published on ROS, so it "
+                    "has no frame ids"
+                )
+            ep.backend["ros2"] = {**(block if isinstance(block, dict) else {}), **ids}
+
+
+def _places_a_child(ep: Endpoint) -> bool:
+    from .types import Odometry
+
+    hints = ep.backend.get("ros2")
+    if isinstance(hints, dict) and hints.get("emit_tf"):
+        return True
+    return ep.payload_type is not None and ep.payload_type.cls is Odometry
+
+
 def endpoint_path(producer: str, name: str) -> str:
     """An endpoint's path, as ``roqsim endpoints`` shows it and a recording names its channel: the
     producer's address with dots as slashes, then the endpoint's name (``robot/rplidar/scan``)."""

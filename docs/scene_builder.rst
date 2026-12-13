@@ -20,9 +20,9 @@ MCP server exposes two native-window tools a *human* answers in —
   per-room ``description``\ s ride in ``floorplan.json`` and can be edited there later with no re-bake.
   The sketch states its ``version`` (absent means 1), and every reader refuses a newer one, or
   a key it does not read at any level, naming the nearest known key, before it builds anything.
-  Every writer states the least version that holds what the sketch uses: ``2`` where a line has a
-  ``thickness_m`` or the sketch has ``columns``, else ``1``, so a floorplan that uses neither still
-  reads in a roqsim that predates them.
+  Every writer states the least version that holds what the sketch uses: ``3`` where the sketch
+  states its ``floor``, ``2`` where a line has a ``thickness_m`` or the sketch has ``columns``, else
+  ``1``, so a floorplan that uses none of them still reads in a roqsim that predates them.
   See :ref:`sketch-floorplan-tool` below. The authoring loop is sketch, ``roqsim scenes
   floorplan-to-world``, then ``review_scene_by_human``, repeated until the review passes.
 
@@ -200,8 +200,9 @@ direction to also set its heading), **delete** a wall/opening/marker — plus pe
 boxes. The canvas is an unbounded
 plane (wheel zooms, right-drag pans, a scale-bar legend shows the current scale; the view auto-zooms
 to a seeded floorplan) — there is no overall room size. It returns a **finished, structured** sketch
-(no raw-stroke step to post-process), at sketch ``version`` 2 where it has a line's ``thickness_m``
-or ``columns`` (what version 2 added), else at ``version`` 1; a version-1 sketch still reads::
+(no raw-stroke step to post-process), at sketch ``version`` 3 where it carries a ``floor`` (what
+version 3 added), at ``version`` 2 where it has a line's ``thickness_m`` or ``columns`` (what
+version 2 added), else at ``version`` 1; an older sketch still reads::
 
     {"comment": str,
      "rooms":  [{"id": 1, "name": "room 1", "line_ids": [1, 2, 3, 4]}],
@@ -227,6 +228,14 @@ or ``columns`` (what version 2 added), else at ``version`` 1; a version-1 sketch
   of its thickness, edits it in the wall's row (empty: the default), and gives new walls the
   *Wall thickness* typed above the lists. Walls of different thickness close
   their corners too: each runs on by the other's half-thickness.
+* **floor** — optional (version 3), ``rect`` or ``outline``: what the generator's floor and ceiling
+  cover. Absent, the walls' bounding rectangle (``rect``). ``outline`` floors what the walls
+  enclose, out to their outer faces, and refuses by name a wall or column that touches no room (an
+  enclosed area of at least 1 m² as traced, about 1.1 m square clear) or reaches more than 2.6 m
+  from one, measured inside the floor: a fin, a hairpin, a wall joining two buildings far apart. A wall run on past a corner within that is
+  floored under it; a corner is measured like a fin, so one of 10° builds between walls up to
+  0.23 m thick. The rule, its refusals and its reason are in ``roqsim_scenes``' README, "The floor's
+  extent". The window carries it through unedited.
 * **columns** — pillars (*Col* places one 0.3 x 0.3 m; its row under *Columns* edits width, depth and
   yaw, or a diameter for a round one; **move** drags it, **delete** removes it), built as colliding prisms named ``Column_NN`` (the shared look gives them
   the wall plaster), each a rectangle (``width_m`` along its own x, ``depth_m``,
@@ -251,14 +260,18 @@ or ``columns`` (what version 2 added), else at ``version`` 1; a version-1 sketch
     wall's face whatever the wall's thickness, so it swings clear of the reveal; ``roqsim scenes
     floorplan-to-world``'s ``--doors-map`` overrides per door which side is fixed, which way it swings,
     how open it starts, the leaf model (``door`` / ``door_glass``), its ``color`` / ``frame_color``,
-    the ``speed`` it opens and closes at, and whether it is ``controllable``. A **full-height**
+    the ``speed`` it opens and closes at, whether it is ``controllable``, and ``leaves: 2`` for
+    a double door (two leaves of half the width, hinged on both jambs, one machine). A **full-height**
     opening (``height_m`` = the wall top) stays a bare doorway. ``leaf: false`` makes it a **cased
     opening** (casing welded, no leaf, no hinge/actuator/ROS). A door opening above the floor is
     refused, since a door stands on the floor, unless it is ``skip``\ ped.
   - a **window** (``"kind": "window"``) gets the parametric ``window`` plugin, sized from the opening
     itself: its width, sill and head, and the wall's thickness, 1 mm short at each side (at a
-    corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``frame``, ``glass``, ``color``,
-    ``glass_color``, ``name`` and ``prefix``.
+    corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``depth``
+    (from its ``glass`` up to that default, shallower for a frame set in the wall's reveal),
+    ``frame``, ``glass`` (no thicker than that depth),
+    ``color``, ``glass_color``, the frame's and the glass's highlight (``specular``, ``shininess``,
+    ``glass_specular``, ``glass_shininess``), ``name`` and ``prefix``.
 
   ``skip: true`` in the ``--doors-map`` emits no plugin at all, for an opening something else fills or
   a deliberately bare gap. A map entry for an id the floorplan does not have, or with a key its kind

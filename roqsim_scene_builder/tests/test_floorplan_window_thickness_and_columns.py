@@ -18,7 +18,7 @@ from roqsim_scene_builder.floorplan_window import (
     write_result,
 )
 
-from roqsim.floorplan_geometry import SKETCH_VERSION, check_sketch
+from roqsim.floorplan_geometry import check_sketch
 
 SEED = {
     "version": 2,
@@ -36,7 +36,7 @@ SEED = {
 def test_a_seeded_thickness_and_columns_come_back_as_they_went_in():
     model, _ = load_sketch(SEED)
     out = write_result(None, "", model)
-    assert out["version"] == SKETCH_VERSION
+    assert out["version"] == 2  # what version 2 added, and nothing newer
     assert [ln.get("thickness_m") for ln in out["lines"]] == [0.38, None]
     assert out["columns"] == SEED["columns"]
     check_sketch(out, "returned sketch")
@@ -183,3 +183,11 @@ def test_a_refused_column_size_shows_the_kept_values_again(app):
     assert window._apply_column_dims(col, fields) is False
     assert "C1" in window.status.cget("text")
     assert fields["width"].get() == "0.3" and col.width_m == 0.3
+
+
+def test_a_seeded_floor_comes_back_untouched():
+    model, _ = load_sketch({**SEED, "floor": "rect"})
+    out = write_result(None, "", model)
+    assert out["floor"] == "rect" and out["version"] == 3
+    model, _ = load_sketch(SEED)
+    assert "floor" not in write_result(None, "", model)

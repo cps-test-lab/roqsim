@@ -211,9 +211,9 @@ viewer/renders. Three paths, tried in this order:
   models: the Zivid ships one but has a camera, so it takes the frustum path);
 * otherwise a camera-less **lidar** whose manifest's ``fov:`` block declares an angular band
   (``h_min``/``h_max``/``v_min``/``v_max``) synthesises a translucent angular **sector** shell from
-  those datasheet angles, using the very ray convention the capture plugin casts with -- a full 360deg
-  dome for the Mid-360, a bounded forward 120deg x 70deg wedge for the Robin W1G, a flat fan for each
-  2D scanner.
+  those angles, using the very ray convention the capture plugin casts with -- a full 360deg dome for
+  the Mid-360, a bounded forward wedge looking down (120deg x 74.9deg) for the Robin W1G, a flat fan
+  for each 2D scanner.
 
 ``fov_near``/``fov_range`` default to the **sensor model's own** ``fov: {near, far}`` block in its
 ``<model>.manifest.yaml`` (device knowledge lives with the device -- Zivid 1.3..5 m, D435 0.28..6 m,

@@ -110,6 +110,7 @@ def _build(gravity=None):
 def _plugin(model, data, **overrides):
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
     ctx.entities.add(
         Entity(name="robot", kind="robot", body="base_link", meta={"prefix": "", "namespace": ""})
     )
@@ -133,6 +134,7 @@ def _run(v, w, seconds, gravity=None, tail=2.0):
     for k in range(int(seconds / model.opt.timestep)):
         plugin.drive(v, 0.0, w)
         plugin.pre_step(ctx)
+        ctx.step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         plugin.post_step(ctx)
         assert np.all(np.isfinite(data.qpos)), f"simulation diverged at t={data.time:.3f}"
@@ -305,11 +307,13 @@ def test_b5_stop_from_max_speed():
     for _ in range(int(3.0 / model.opt.timestep)):
         plugin.drive(1.0, 0.0, 0.0)
         plugin.pre_step(ctx)
+        ctx.step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         plugin.post_step(ctx)
     for _ in range(int(3.0 / model.opt.timestep)):
         plugin.drive(0.0, 0.0, 0.0)
         plugin.pre_step(ctx)
+        ctx.step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         plugin.post_step(ctx)
     assert float(np.linalg.norm(data.qvel[:2])) < 0.02

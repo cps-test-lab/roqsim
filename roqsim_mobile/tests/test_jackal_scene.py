@@ -88,6 +88,7 @@ def _build(gravity=None):
 def _plugin(model, data, **overrides):
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
     ctx.entities.add(
         Entity(name="robot", kind="robot", body="base_link", meta={"prefix": "", "namespace": ""})
     )
@@ -117,6 +118,7 @@ def _run(v, w, seconds, gravity=None):
     for _ in range(int(seconds / model.opt.timestep)):
         plugin.drive(v, 0.0, w)
         plugin.pre_step(ctx)
+        ctx.step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         plugin.post_step(ctx)
         assert np.all(np.isfinite(data.qpos)), f"simulation diverged at t={data.time:.3f}"
@@ -256,6 +258,7 @@ def test_a6_fenders_collide_but_do_not_jam_the_wheels():
     for _ in range(int(3.0 / model.opt.timestep)):
         plugin.drive(0.0, 0.0, 0.8)
         plugin.pre_step(ctx)
+        ctx.step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         plugin.post_step(ctx)
         for c in data.contact[: data.ncon]:
@@ -312,6 +315,7 @@ def test_b5_stop_from_max_speed():
         for _ in range(int(secs / model.opt.timestep)):
             plugin.drive(v, 0.0, 0.0)
             plugin.pre_step(ctx)
+            ctx.step_start.take(data)  # as the engine does
             mujoco.mj_step(model, data)
             plugin.post_step(ctx)
     assert float(np.linalg.norm(data.qvel[:2])) < 0.02

@@ -100,6 +100,7 @@ def _build(wall_x: float | None = None):
 def _ctx(model, data) -> SimContext:
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
     ctx.entities.add(
         Entity(name="robot", kind="robot", body="base_link", meta={"prefix": "", "namespace": ""})
     )
@@ -131,6 +132,7 @@ def _settle(model, data, arm, drive=None, seconds=2.0):
         arm.pre_step(_CTX_CACHE[id(model)])
         if drive is not None:
             drive.pre_step(_CTX_CACHE[id(model)])
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
 
 
@@ -175,6 +177,7 @@ def test_a2_drive_wheels_carry_the_load(rig):
     N = 400
     for _ in range(N):
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         for i, c in enumerate(data.contact[: data.ncon]):
             other = c.geom2 if c.geom1 == floor else (c.geom1 if c.geom2 == floor else None)
@@ -254,6 +257,7 @@ def test_b1_straight_line(rig):
     for _ in range(int(4.0 / model.opt.timestep)):
         arm.pre_step(ctx)
         drive2.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         drive2.post_step(ctx)
     dx, dy = data.qpos[0] - x0, data.qpos[1] - y0
@@ -277,6 +281,7 @@ def test_b2_in_place_rotation_is_rolled_not_scrubbed(rig):
     for _ in range(int(T / model.opt.timestep)):
         arm.pre_step(ctx)
         drive.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
         drive.post_step(ctx)
     turned = (_yaw(data) - yaw0 + math.pi) % (2 * math.pi) - math.pi
@@ -298,6 +303,7 @@ def test_b3_velocity_limit_is_enforced(rig):
     for _ in range(int(T / model.opt.timestep)):
         arm.pre_step(ctx)
         drive.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     speed = (data.qpos[0] - x0) / T
     assert speed <= cfg["max_linear_vel"] * 1.15, (
@@ -348,6 +354,7 @@ def test_e2_velocity_command_moves_the_joint_at_the_commanded_rate(rig):
     for _ in range(int(T / model.opt.timestep)):
         handle.set_velocities(["joint1"], [qd])  # refresh, as a real controller streams it
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     moved = data.qpos[jid] - q0
     assert moved == pytest.approx(qd * T, rel=0.10), f"moved {moved:.4f} rad, expected {qd * T:.4f}"
@@ -362,10 +369,12 @@ def test_e3_velocity_watchdog_stops_a_stale_stream(rig):
     # Run well past velocity_timeout_s without ever refreshing the command.
     for _ in range(int((arm.velocity_timeout_s + 1.0) / model.opt.timestep)):
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     q_after_timeout = data.qpos[jid]
     for _ in range(int(1.0 / model.opt.timestep)):
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     assert data.qpos[jid] == pytest.approx(q_after_timeout, abs=2e-3), (
         "joint kept moving after the velocity watchdog should have expired"
@@ -379,10 +388,12 @@ def test_e4_position_command_supersedes_velocity(rig):
     handle.set_velocities(["joint1"], [0.5])
     for _ in range(50):
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     handle.set_targets(["joint1"], [0.0])
     for _ in range(int(2.0 / model.opt.timestep)):
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     assert data.qpos[model.joint("joint1").qposadr[0]] == pytest.approx(0.0, abs=0.02)
 
@@ -395,6 +406,7 @@ def test_e5_velocity_integration_respects_joint_limits(rig):
     for _ in range(int(20.0 / model.opt.timestep)):  # long enough to reach the limit
         handle.set_velocities(["joint1"], [3.0])
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     assert arm._target["joint1"] <= hi + 1e-9, f"target {arm._target['joint1']} exceeded limit {hi}"
 
@@ -407,6 +419,7 @@ def test_e6_gripper_closes(rig):
     arm.set_gripper(0.0)  # fully closed
     for _ in range(int(2.0 / model.opt.timestep)):
         arm.pre_step(ctx)
+        _CTX_CACHE[id(model)].step_start.take(data)  # as the engine does
         mujoco.mj_step(model, data)
     assert reader()[0] < open_pos - 0.005, "gripper did not close"
 

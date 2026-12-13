@@ -435,13 +435,15 @@ class ArmHandle:
     trajectory naming a subset of joints works; a joint with a motion limit ramps to its position
     rather than taking it at once. ``read_state`` returns the latest
     ``(names, positions, velocities, efforts)`` for all arm joints — effort included because a real
-    driver reports it. Both run on the physics thread.
+    driver reports it — at the instant the step's outputs describe (its start, its end under rk4);
+    a controller seeding a command from the state about to be stepped passes ``ctx.data``. Both run
+    on the physics thread.
     """
 
     name: str
     joint_names: list[str]  # controllable joints, in actuator order (unprefixed)
     set_targets: Callable[[list[str], list[float]], None]
-    read_state: Callable[[], tuple[list[str], list[float], list[float]]]
+    read_state: Callable[..., tuple[list[str], list[float], list[float], list[float]]]
     # Joint-velocity command (rad/s), integrated into the held target every tick. Present only when
     # `velocity_commands: true`; None otherwise, so a consumer can detect the capability rather than
     # discovering it by silent no-op.
@@ -1072,10 +1074,13 @@ class ArmControllerPlugin(Plugin):
         Only those, not everything ``joint_states`` reports: the state describes the control loop,
         and a joint with no actuator (a mimicked finger) has no setpoint to state.
         """
-        m, d = self._ctx.model, self._ctx.data
+        # The measured joints at the instant of the step's other outputs (ctx.step_start): the
+        # state the held target was written against in that step's pre_step, or under rk4 the
+        # state that target drove the joints to.
+        m, s = self._ctx.model, self._ctx.step_start
         desired = [self._target[n] for n in self._ctrl_names]
-        actual = [float(d.qpos[m.jnt_qposadr[jid]]) for _, jid in self._joint_acts]
-        vel = [float(d.qvel[m.jnt_dofadr[jid]]) for _, jid in self._joint_acts]
+        actual = [float(s.qpos[m.jnt_qposadr[jid]]) for _, jid in self._joint_acts]
+        vel = [float(s.qvel[m.jnt_dofadr[jid]]) for _, jid in self._joint_acts]
         return ControllerState(
             list(self._ctrl_names),
             TrajectoryPoint(desired),
@@ -1375,7 +1380,15 @@ class ArmControllerPlugin(Plugin):
             qd = min(max(qd, -vmax), vmax)
             self._command(name, min(max(self._goal[name] + qd * dt, lo), hi))
 
-    def read_state(self):
+    def read_state(self, state=None):
+        """``(names, positions, velocities, efforts)`` of every reported joint.
+
+        Positions and velocities come from *state*: ``ctx.step_start`` by default, the instant of
+        every output of the step just taken -- its start, its end under rk4 (architecture §2, "One
+        instant per step"); a controller seeding a command from the state about to be stepped
+        passes ``ctx.data``. The effort is the actuator force ``mj_step`` computed with the poses:
+        the same instant.
+        """
         # Computed on demand: the bridge calls this only at the joint_states rate, not every physics
         # step, so there is no per-step cost. Runs on the physics thread inside the bridge's post_step.
         #
@@ -1390,8 +1403,9 @@ class ArmControllerPlugin(Plugin):
         # the term passively -- a finger held through a tendon. Either way the reading is what the
         # joint carries, and it matches an uncompensated arm's reading in the same pose.
         m, d = self._ctx.model, self._ctx.data
-        pos = [float(d.qpos[m.jnt_qposadr[jid]]) for jid in self._report_jids]
-        vel = [float(d.qvel[m.jnt_dofadr[jid]]) for jid in self._report_jids]
+        s = self._ctx.step_start if state is None else state
+        pos = [float(s.qpos[m.jnt_qposadr[jid]]) for jid in self._report_jids]
+        vel = [float(s.qvel[m.jnt_dofadr[jid]]) for jid in self._report_jids]
         eff = [joint_effort(m, d, int(m.jnt_dofadr[jid])) for jid in self._report_jids]
         return (self._report_names, pos, vel, eff)
 
@@ -1431,9 +1445,9 @@ class ArmControllerPlugin(Plugin):
         return joint_effort(self._ctx.model, self._ctx.data, self._grip_dofadr)
 
     def read_gripper_state(self):
-        # Computed on demand (see read_state).
-        d = self._ctx.data
-        return (float(d.qpos[self._grip_qposadr]), float(d.qvel[self._grip_dofadr]))
+        # Computed on demand, at the instant of the step's outputs (see read_state).
+        s = self._ctx.step_start
+        return (float(s.qpos[self._grip_qposadr]), float(s.qvel[self._grip_dofadr]))
 
     def _write_ctrl(self, d) -> None:
         streamed = self.command_feedforward != "none" and self._traj is None

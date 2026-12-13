@@ -210,3 +210,12 @@ def test_inline_columns_and_thicknesses_are_checked_at_load(config, expected):
     columns, so naming them there is refused rather than ignored."""
     with pytest.raises(Exception, match=expected):
         _world(**config)
+
+
+def test_a_sketch_asking_for_an_outline_floor_is_refused_naming_the_key(tmp_path):
+    path = tmp_path / "rooms.json"
+    path.write_text(json.dumps({"version": 3, "lines": ROOM, "floor": "outline"}), encoding="utf-8")
+    with pytest.raises(Exception, match="'floor': 'outline'"):
+        _world(floorplan=str(path))
+    path.write_text(json.dumps({"version": 3, "lines": ROOM, "floor": "rect"}), encoding="utf-8")
+    _world(floorplan=str(path))

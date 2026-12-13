@@ -506,6 +506,12 @@ class ScenarioPlugin(Plugin):
     def set_entity_state(self, entity: str, pose: dict):
         """Put ``entity`` at ``pose``, at rest, as ``set_entity_state`` does; one step.
 
+        A program runs in ``post_step``, where a write would move the poses under the outputs of a
+        step already taken (architecture §2, "One instant per step"). So the placement is queued as
+        any outside command is (``ctx.submit``) and applied at the start of the next step, before
+        its controllers and physics: every output of that step shows the entity at ``pose``, and the
+        program goes on once it has. What the placement raises is raised here, after that step.
+
         ``pose`` is a world pose as a world file writes one (:func:`roqsim.pose.parse_pose`):
         ``position`` with ``x`` and ``y`` required and ``z`` optional, ``orientation`` as a
         quaternion or ``roll``/``pitch``/``yaw`` (identity when absent), bare or under a
@@ -521,8 +527,22 @@ class ScenarioPlugin(Plugin):
 
         position, quat = parse_pose(pose)
         x, y, z = position
-        set_state(self._ctx, entity, [x, y, 0.0 if z is None else z], quat)
+        where = [x, y, 0.0 if z is None else z]
+
+        def place(ctx):
+            # Returned, not raised: nobody waits on the future while the queue drains, so a raise
+            # would be logged there as well as raised here.
+            try:
+                set_state(ctx, entity, where, quat)
+            except Exception as exc:  # noqa: BLE001 - raised in the program below
+                return exc
+            return None
+
+        placed = self._ctx.submit(place)
         yield
+        error = placed.result(0)
+        if error is not None:
+            raise error
 
     def event(self, name: str, /, **fields) -> dict:
         """Emit an event of the scene, with the scenario as its source."""

@@ -28,9 +28,11 @@ ROS.
 **Transforms** are stamped with the step's sim time like every other message. A transform's parent
 is its ``parent``, or the endpoint's ``frame_id`` hint (default ``map``) when it leaves ``parent``
 empty, namespaced as every frame id is; its ``child`` is published verbatim, so a consumer matches it
-by the name the producer gave. With the hint ``static: true`` the endpoint's first value is instead
-sent once through the bridge's static broadcaster -- latched (transient-local) ``/tf_static``, parent
-and child both namespaced, stamp zero -- exactly as a ``static_tf`` hint's transforms are.
+by the name the producer gave. With the hint ``tf: true`` they are a robot's own moving frames
+instead: published on the bridge's TF topic, the child namespaced like the parent. With the hint
+``static: true`` the endpoint's first value is instead sent once through the bridge's static
+broadcaster -- latched (transient-local) ``/tf_static``, parent and child both namespaced, stamp
+zero -- exactly as a ``static_tf`` hint's transforms are.
 
 The reports of core plugins that a ROS stack reads as a standard message travel as that message:
 ``energy_monitor``'s ``EnergyReport`` as ``sensor_msgs/BatteryState``, ``contact_location``'s
@@ -374,7 +376,11 @@ def _transform_parent(v: T.Transform, hints) -> str:
 def _transform_stamped(v: T.Transform, stamp, hints):
     tf = new("geometry_msgs.msg.TransformStamped", stamp)
     _header(tf, stamp, _transform_parent(v, hints))
-    tf.child_frame_id = v.child
+    # A robot's own frames (``tf``) are namespaced at both ends; a scene node keeps the name its
+    # producer gave, so a viewer binds it.
+    tf.child_frame_id = (
+        namespaced(hints.get("frame_prefix", ""), v.child) if hints.get("tf") else v.child
+    )
     _set_xyz(tf.transform.translation, v.translation)
     _set_quat(tf.transform.rotation, v.rotation)
     return tf
@@ -865,6 +871,8 @@ def resolve(ep) -> Binding | None:
         return binding
     if hints.get("static"):
         _static(ep, carried, hints)
+    elif hints.get("tf"):
+        _tf(ep, carried, hints)
     else:
         hints["topic"] = topic_of(ep, "ros2")
         hints["qos"] = _qos(ep, hints)
@@ -889,6 +897,23 @@ def _static(ep, carried: ValueType | None, hints: dict) -> None:
         )
     hints["topic"] = "/tf_static"
     hints["qos"] = qos_profile("latched")
+
+
+def _tf(ep, carried: ValueType | None, hints: dict) -> None:
+    """A ``tf: true`` endpoint is a robot's moving frames: published on the bridge's TF topic, its
+    parents and children both under the endpoint's namespace, as a driver's transforms are."""
+    if ep.direction != "out" or carried is None or carried.cls not in _TF_TYPES:
+        raise ValueError(
+            f"{ep.owner}/{ep.name}: ros2 hint tf=true publishes transforms on TF; it needs an out "
+            f"endpoint returning Transform or Transforms"
+        )
+    if ep.topic or "topic" in hints:
+        raise ValueError(
+            f"{ep.owner}/{ep.name}: a tf endpoint is published on the bridge's TF topic; it takes "
+            f"no topic of its own"
+        )
+    hints["topic"] = "/tf"
+    hints["qos"] = _qos(ep, hints)
 
 
 def _service(ep, hints: dict) -> Binding:

@@ -90,3 +90,19 @@ def test_the_refusal_reaches_a_base_manifest_too(tmp_path):
     derived = _model(tmp_path, "derived", "extends: sneaky_base.xml\ncomponents: []\n")
     with pytest.raises(PluginError, match="sim:"):
         load_manifest(derived, base_dir=tmp_path)
+
+
+def test_a_relative_extends_resolves_beside_the_manifest_not_the_world(tmp_path):
+    from roqsim.manifest import load_manifest
+
+    models, world_dir = tmp_path / "models", tmp_path / "worlds"
+    models.mkdir()
+    world_dir.mkdir()
+    body = '<mujoco><worldbody><body name="b"><geom size="0.1"/></body></worldbody></mujoco>'
+    for name in ("base", "derived"):
+        (models / f"{name}.xml").write_text(body)
+    (models / "base.manifest.yaml").write_text("components:\n  - dummy: {}\n    name: helper\n")
+    (models / "derived.manifest.yaml").write_text("extends: base.xml\ncomponents: []\n")
+    # the world that spawns it lives elsewhere, and has no base.xml beside it
+    entries = load_manifest(models / "derived.xml", base_dir=world_dir)
+    assert [e.get("name") for e in entries] == ["helper"]

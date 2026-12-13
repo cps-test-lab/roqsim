@@ -147,7 +147,7 @@ class BakedLightingPlugin(Plugin):
         given = self.config.get("path") or ""
         if given:
             p = Path(given).expanduser()
-            return (p if p.is_absolute() else Path(self.base_dir) / p).resolve()
+            return (p if p.is_absolute() else Path(self.dir_for("path")) / p).resolve()
         mjcf = getattr(ctx, "world_path", None)
         if mjcf is None:
             raise PluginError(

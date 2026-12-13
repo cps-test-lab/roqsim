@@ -99,6 +99,25 @@ def test_legs_are_torque_driven_by_the_policy(tmp_path):
     assert abs(data.ctrl[knee]) > 0.5
 
 
+def test_a_run_after_a_reset_acts_as_the_first_did(tmp_path):
+    """The walk policy is recurrent: a reset clears its memory, so a second run from the same reset
+    drives the legs exactly as the first did."""
+    engine = _engine(tmp_path)
+    engine.setup()
+    legs = [
+        mujoco.mj_name2id(engine.ctx.model, mujoco.mjtObj.mjOBJ_ACTUATOR, j) for j in LEG_JOINTS
+    ]
+    runs = []
+    for _ in range(2):
+        engine.reset()
+        controls = []
+        for _ in range(60):
+            engine.step()
+            controls.append(engine.ctx.data.ctrl[legs].copy())
+        runs.append(np.array(controls))
+    np.testing.assert_array_equal(runs[0], runs[1])
+
+
 def test_grippers_open_and_close_independently(tmp_path):
     engine = _engine(tmp_path)
     engine.setup()

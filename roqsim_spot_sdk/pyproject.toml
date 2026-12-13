@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roqsim_spot_sdk"
+version = "0.1.0"
+description = "Serves the Spot SDK's gRPC services for a simulated Spot, so a bosdyn-client program runs against roqsim."
+readme = "README.md"
+# roqsim's own code. It imports Boston Dynamics' bosdyn-api, which is proprietary (20191101-BDSDK-SL)
+# and installed from PyPI, never copied here: THIRD_PARTY.md.
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+dependencies = [
+    "roqsim",
+    "roqsim_quadruped",  # spot_locomotion and its spot:<entity> handle
+    "roqsim_sensors",    # the spot_body_camera stations
+    "mujoco>=4.0,<4.1",
+    "numpy>=1.24",
+    "pillow>=9.0",       # JPEG images
+    # The service stubs and messages; the server is written against this release's protos.
+    "bosdyn-api>=5.2,<5.3",
+    "grpcio>=1.60",
+    "cryptography>=41",  # the certificate it makes for *.spot.robot
+]
+
+[project.optional-dependencies]
+# The tests and the example drive the server with Boston Dynamics' own client.
+test = ["pytest>=7.0", "bosdyn-client>=5.2,<5.3"]
+client = ["bosdyn-client>=5.2,<5.3"]
+
+[project.entry-points."roqsim.plugins"]
+spot_sdk_server = "roqsim_spot_sdk.plugin:SpotSdkServerPlugin"
+
+[project.entry-points."roqsim.worlds"]
+roqsim_spot_sdk = "roqsim_spot_sdk"
+
+[project.entry-points."roqsim.commands"]
+spot-sdk = "roqsim_spot_sdk.cli:spot_sdk"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+roqsim_spot_sdk = ["worlds/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

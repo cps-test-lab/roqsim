@@ -244,8 +244,27 @@ refused the name a plugin asked for" send a reader to different files. ``reset``
 ``on_reset`` and leaves the state a trial starts from. A transport plugin (one that declares
 ``transport_only``: the ROS bridge, an autopilot link) has its config checked and is not started,
 since its ``configure`` connects to a process a check does not run; a ``transport`` warning names
-it. It does not step the simulation: a world that passes can still behave wrongly, but it cannot
-fail to *start*, which is the failure worth catching before a campaign queues a thousand of them.
+it. A world that passes can still behave wrongly, but it cannot fail to *start*, which is the
+failure worth catching before a campaign queues a thousand of them.
+
+Once a world resets, the check steps it, briefly, to judge its outputs' instants: every output of
+a step describes the instant of the poses -- the state the step started from, or its end under
+``rk4`` (architecture, "One instant per step") -- and reads joint state from ``ctx.step_start``.
+A plugin that reads ``data.qpos``, ``qvel`` or ``act`` after the step publishes the step's end
+beside a scan and a ground truth of its start. On the engine already loaded -- no second one is
+built -- it replays the first 0.05 s of a run three times, the last with ``data``'s joint state
+hidden from the outputs, and names every output that changed and every ``post_step`` that wrote
+the state::
+
+   WARN  [instants] robot/arm/joint_states (robot.arm) reads the step's end: its value changed from
+         step 1 with data's qpos/qvel/act after mj_step hidden; read joint state from
+         ctx.step_start instead
+
+A finding is a warning, so it never changes ``ok`` or the exit status of a world that loads. The
+report's ``instants`` gives the steps judged and the seconds it took, and ``--no-instants`` skips it
+(``{"skipped": true}``) where only the load matters. The check's engine is a preview, as for the
+rest of ``roqsim check``: a plugin that does nothing in a preview, a scenario's program among
+them, is not judged by it.
 
 **Warnings** do not clear ``ok`` and do not change the exit code; ``--json`` lists them under
 ``warnings`` as ``{"check", "message", "hint"}``. ``interpenetration`` is one: the reset state puts

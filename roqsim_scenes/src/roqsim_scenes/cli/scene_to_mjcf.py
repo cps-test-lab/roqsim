@@ -7,8 +7,9 @@ plugin. It bakes, once and offline:
 - one mesh geom per object (rendered from its true triangles, collided by its convex hull),
 - per-object colours or textured materials (textures resolved via :mod:`roqsim.textures`, UVs scaled
   to honour ``physical_size`` -- MuJoCo ignores ``texrepeat`` on a UV'd mesh; a ``materials`` entry
-  may also set ``reflectance`` and ``emission``),
-- a ground plane + hemispherical light,
+  may also set ``reflectance``, ``emission``, ``specular`` and ``shininess``),
+- a ground plane + hemispherical light (the plane is not drawn round a scene whose own floor
+  follows its outline, ``"floor": "outline"`` in ``scene.json``; it still collides),
 - optional extra props dropped in with ``--prop PATH,X,Y[,YAW]`` (footprint centre at X,Y, YAW in
   radians about it).
 
@@ -58,6 +59,9 @@ _LIGHT_DEFAULTS = {
     "diffuse": [0.4, 0.4, 0.4],
     "cutoff": 90.0,
     "fill": [0.3, 0.3, 0.3],
+    # A single lamp a few metres over a furnished floor throws each prop's shadow metres wide across
+    # it; a scene that would rather not see them says `castshadow: false`.
+    "castshadow": True,
 }
 
 
@@ -76,8 +80,21 @@ CONFIG_KEYS = frozenset(
     {"ground_plane", "ground_z", "floor", "light", "materials", "collision", "origin"}
 )
 FLOOR_KEYS = frozenset({"texture", "rgb1", "rgb2", "reflectance", "physical_size", "rgba"})
-LIGHT_KEYS = frozenset({"height", "diffuse", "cutoff", "fill"})
-MATERIAL_KEYS = frozenset({"match", "texture", "rgba", "reflectance", "emission", "physical_size"})
+LIGHT_KEYS = frozenset({"height", "diffuse", "cutoff", "fill", "castshadow"})
+MATERIAL_KEYS = frozenset(
+    {
+        "match",
+        "texture",
+        "rgba",
+        "reflectance",
+        "emission",
+        "specular",
+        "shininess",
+        "physical_size",
+    }
+)
+#: The material keys MuJoCo takes as a fraction from 0 to 1, set as written.
+_UNIT_MATERIAL_KEYS = ("specular", "shininess")
 
 
 def _load_config(scene_json: str, explicit: str | None) -> dict:
@@ -99,8 +116,20 @@ def check_config(config: dict, where: str) -> None:
     refuse_unknown_keys(config, CONFIG_KEYS, where)
     refuse_unknown_keys(config.get("floor") or {}, FLOOR_KEYS, f"{where}: floor")
     refuse_unknown_keys(config.get("light") or {}, LIGHT_KEYS, f"{where}: light")
+    castshadow = (config.get("light") or {}).get("castshadow", True)
+    if not isinstance(castshadow, bool):
+        # a quoted "false" is a true string: it would leave the shadows on while saying otherwise
+        raise ValueError(f"{where}: light: castshadow must be true or false, not {castshadow!r}")
     for i, entry in enumerate(config.get("materials") or []):
         refuse_unknown_keys(entry, MATERIAL_KEYS, f"{where}: materials[{i}]")
+        for key in _UNIT_MATERIAL_KEYS:
+            if key not in entry:
+                continue
+            value = entry[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+                raise ValueError(
+                    f"{where}: materials[{i}]: {key} must be a number from 0 to 1, not {value!r}"
+                )
 
 
 def _physical_size(entry: dict) -> float:
@@ -126,6 +155,7 @@ def _make_material(
             mat.reflectance = float(entry["reflectance"])
         if "emission" in entry:
             mat.emission = float(entry["emission"])
+        _set_highlight(mat, entry)
         return mat_name, 1.0
 
     png = str(resolve_texture(texture))
@@ -152,7 +182,16 @@ def _make_material(
     # render near-black; a little emission is what makes it read as the lit concrete it is.
     if "emission" in entry:
         mat.emission = float(entry["emission"])
+    _set_highlight(mat, entry)
     return mat_name, (1.0 / size if size > 0 else 1.0)
+
+
+def _set_highlight(mat, entry: dict) -> None:
+    """The highlight a material shows: MuJoCo's defaults (0.5) unless the entry says otherwise. A
+    matt wall under a camera-borne headlight reads as glare round anything at its angle without it."""
+    for key in _UNIT_MATERIAL_KEYS:
+        if key in entry:
+            setattr(mat, key, float(entry[key]))
 
 
 def _scene_material(
@@ -219,6 +258,9 @@ def _add_ground_plane(
     They are separate because they answer to different constraints. The collider must sit exactly at
     the ground height; the visual must never hide the floor a scene brought of its own. One geom
     doing both makes a drawn plane z-fight with a scene's own floor mesh across the whole room.
+
+    A scene whose ``scene.json`` says ``"floor": "outline"`` brings a floor that ends just past its
+    outer walls; it gets the collider alone, since a drawn plane would carry the floor on round it.
     """
     if not config.get("ground_plane", True):
         return
@@ -256,6 +298,11 @@ def _add_ground_plane(
             "        Fix by setting `ground_z` in the scene config, or by recording it in the "
             "importer that wrote this scene.json."
         )
+        return
+
+    if manifest.get("floor") == "outline":
+        # The scene's own floor follows its outline and ends just past its outer walls; a plane
+        # drawn under it would carry the floor on round the building.
         return
 
     visual = spec.worldbody.add_geom()
@@ -347,6 +394,7 @@ def _add_lights(spec: mujoco.MjSpec, manifest: dict, origin: list[float], config
     light.diffuse = [float(v) for v in cfg["diffuse"]]
     light.exponent = 0.0
     light.cutoff = float(cfg["cutoff"])
+    light.castshadow = bool(cfg["castshadow"])
 
 
 def _obj_footprint(path: str) -> tuple[float, float, float]:

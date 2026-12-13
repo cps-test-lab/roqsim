@@ -733,7 +733,7 @@ class URRTDEPlugin(Plugin):
     def _commanded_kinematics(self) -> mujoco.MjData:
         ctx = self._ctx
         if self._q_target is None:
-            _, positions, _, _ = self._arm.read_state()
+            _, positions, _, _ = self._arm.read_state(ctx.data)  # a command: the state to step
             by_name = dict(zip(self._arm.joint_names, positions, strict=False))
             self._q_target = np.array([by_name[n] for n in self._joint_names], dtype=float)
         kin = self._kin

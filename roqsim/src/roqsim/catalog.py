@@ -100,7 +100,7 @@ def _manifest_components(model_file: Path) -> list[str]:
     refs = []
     for entry in data.get("components") or []:
         if isinstance(entry, dict):
-            refs += [k for k in entry if k not in ("name", "enabled", "components")]
+            refs += [k for k in entry if k not in ("name", "enabled", "components", "base_dir")]
     return refs
 
 
