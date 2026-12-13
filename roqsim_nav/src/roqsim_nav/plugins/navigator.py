@@ -1244,8 +1244,9 @@ class NavigatorPlugin(Plugin):
     def _report_covered(self, ctx) -> None:
         """Say, once per goal and run, that its goal lies inside the body of something standing:
         a warning, and the event ``goal_covered`` with the goal and what covers it. Nothing is
-        changed: the goal is not reached until the mover is within its radius of it, which a body
-        standing on it may never let it be -- a route is to place its points clear of what stands.
+        changed: the goal counts as reached only as any goal does (within its radius, or crossed
+        under ``tracker: pure_pursuit``), which a body standing on it may never let it -- a route
+        is to place its points clear of what stands.
         Looked at every :data:`_COVER_EVERY` seconds."""
         now = float(ctx.sim_time)
         st = self._state
@@ -1260,8 +1261,8 @@ class NavigatorPlugin(Plugin):
             return
         self._covered.add(key)
         logger.warning(
-            "navigator %s: goal %d at (%.2f, %.2f) lies inside %s, standing; it is not reached "
-            "until the mover is within its arrival radius of it",
+            "navigator %s: goal %d at (%.2f, %.2f) lies inside %s, standing; it counts as reached "
+            "only as any goal does, which a body standing on it may never let it",
             self.entity, key[0], key[1][0], key[1][1], ", ".join(by),
         )
         ctx.events.emit(self.entity, "goal_covered", goal=list(key[1]), by=by)
