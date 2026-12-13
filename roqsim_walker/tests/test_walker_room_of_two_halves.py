@@ -9,7 +9,10 @@ and to the far end:
 * a model steering a mover on a route walked as given (``route_mode: exact``) is refused at load:
   the model pushes it off the given legs, past a wall or round a body, and no planner brings it
   back;
-* a route point inside the body of someone standing is reported, and never counted as reached.
+* a route point inside the body of someone standing is reported, and never counted as reached;
+* steered on a planned route passed on crossing each point (``route_mode: plan``, ``tracker:
+  pure_pursuit``), the way the refusal names, a walker gets past someone standing on its route
+  point and arrives, and walkers pushed aside at the doorway both cross it.
 """
 
 from __future__ import annotations
@@ -195,3 +198,50 @@ def test_a_route_point_inside_someone_standing_is_reported_and_not_reached(tmp_p
     assert said[0]["goal"] == [0.06, 0.0]
     _, finished, goals_left, _, _ = engine.ctx.blackboard.get("nav:w").status()
     assert not finished and goals_left == 2, f"the covered point counted as reached ({goals_left})"
+
+
+def _planned(walker):
+    """``walker`` on the way the refusal names: its route planned, each point passed on crossing."""
+    nav = walker["components"][0]["navigator"]
+    nav["route_mode"], nav["tracker"] = "plan", "pure_pursuit"
+    return walker
+
+
+def _alone(goals, speed):
+    """How long walking the route from the start takes at ``speed``, alone and straight."""
+    pts = np.array([START, *goals], dtype=float)
+    return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()) / speed
+
+
+def test_a_planned_orca_walker_gets_past_someone_standing_on_its_route_point(tmp_path):
+    """The same person and point as above, the walker steered by orca on a planned route: it passes
+    the point beside the person and arrives, within 8 s of walking alone."""
+    walker = _planned(_walker("w", 0.06, 0.5, {"steer": "orca", "stop": True}))
+    engine = _engine(tmp_path, [walker, _person("person", -0.07, 0.07)])
+    bound = _alone([[DOOR_X, WALL_Y], [0.06, 0.0], [0.06, -4.0]], 0.5) + 8.0
+    arrived = None
+    for _ in range(int(bound / engine.ctx.dt)):
+        engine.step()
+        if _arrived(engine, "w", (0.06, -4.0)):
+            arrived = float(engine.ctx.sim_time)
+            break
+    assert arrived is not None, f"the walker did not get past the person within {bound:.1f} s"
+
+
+def test_planned_orca_walkers_pushed_aside_at_the_doorway_both_cross_it(tmp_path):
+    """Two walkers set off together from one start at 0.85 m/s and part at the doorway, a robot
+    driving across below it: each crosses the dividing wall within 4 s of walking alone to it."""
+    a = _planned(_walker("a", -1.5, 0.85, {"steer": "orca", "stop": True}))
+    b = _planned(_walker("b", 0.5, 0.85, {"steer": "orca", "stop": True}, "FemaleVisitorWalk"))
+    engine = _engine(tmp_path, [a, b, _robot([[-3.0, 0.0], [3.0, 0.0]], 0.26)])
+    below = WALL_Y - 0.3
+    bound = (START[1] - below) / 0.85 + 4.0
+    crossed = {}
+    for _ in range(int(bound / engine.ctx.dt)):
+        engine.step()
+        for name in ("a", "b"):
+            if name not in crossed and engine.ctx.data.xpos[_body(engine, name)][1] < below:
+                crossed[name] = float(engine.ctx.sim_time)
+        if len(crossed) == 2:
+            break
+    assert set(crossed) == {"a", "b"}, f"within {bound:.1f} s only {sorted(crossed)} crossed"

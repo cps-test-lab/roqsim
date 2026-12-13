@@ -1079,7 +1079,7 @@ class NavigatorPlugin(Plugin):
         self._state.pos = np.array([x, y], dtype=float)
         self._state.yaw = yaw
         self._last_pose = None
-        self._covered: set = set()  # the goals reported as covered this run (_report_covered)
+        self._covered = set()  # the goals reported as covered this run (_report_covered)
         self._cover_looked = -math.inf
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
         self._aside, self._side, self._chosen = 0.0, 0, None
@@ -1247,7 +1247,8 @@ class NavigatorPlugin(Plugin):
         changed: the goal counts as reached only as any goal does (within its radius, or crossed
         under ``tracker: pure_pursuit``), which a body standing on it may never let it -- a route
         is to place its points clear of what stands.
-        Looked at every :data:`_COVER_EVERY` seconds."""
+        Looked at every :data:`_COVER_EVERY` seconds, from what the probe saw; a mover with
+        ``avoidance.stop: false`` has a probe that looks at nothing, and reports nothing."""
         now = float(ctx.sim_time)
         st = self._state
         if st.done or not len(st.waypoints) or now - self._cover_looked < _COVER_EVERY:
