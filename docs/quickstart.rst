@@ -759,8 +759,10 @@ multiplication does not.
 And two metadata records, each a JSON document under the key ``json``: ``roqsim.recording``, the
 provenance (world, overrides, the resolved component tree, actuator gains, endpoint rates, package
 versions, the state layout, the seed and the run (together the key of every draw the run made),
-and ``presence``: from which sample on which entities were
-absent), written at the start, again whenever the absent set changes, and again at close; and
+``presence``: from which sample on which entities were absent, and ``gl``: every GL context the
+process bound up to close, each its backend, device and whether that device is a CPU rasteriser;
+absent where the run was killed before close), written at the start, again whenever the absent set changes, and again at
+close; and
 ``roqsim.entities``, the roster of what the pose entries *are* -- each entity's name, ``kind``,
 ``body`` and whether it is currently ``present``, from the registry. A body name does not say whether
 it is a robot, a prop or a walker, and nothing recovers that from the model, so the roster is written
@@ -1190,6 +1192,12 @@ integration, which the state after the step does not give back, and a float32 st
 camera's and a lidar's ticks are counted from the reset on the physics grid, the steps a bridge
 publishes on, whether or not anyone consumed a frame there.
 
+On another kind of device -- a GPU where the run drew on a CPU rasteriser -- the pixels differ, so a
+rebuild's record says which it was: ``gl`` holds the run's GL contexts (the recording's ``gl``), the
+rebuild's, and ``same_device`` (``true``, ``false``, or ``null`` where it cannot be told: one side drew nothing, a
+device could not be read, or the recording has no ``gl`` -- it predates the record, or its run
+was killed before close).
+
 Without the tick samples, or with ``--at`` or ``--rate``, a moment is served by the nearest
 ``state`` sample, never an interpolated one, and a ``--rate`` is the recording's rate divided by a
 whole number -- one above it, or one that does not divide it, is refused with the rates it holds; the
@@ -1222,7 +1230,8 @@ transforms the bridge sent, and ``/clock`` on the bridge's grid. Each message is
 stamped it, and its log time is that stamp -- a bag recorded live logs when the recorder received it.
 
 The JSON record on stdout names each topic, its source (``stored``, ``rebuilt``, ``derived``), its
-message count, and the seconds each source took (``timing.sources_s``). ``--no-rebuild`` leaves the
+message count, the seconds each source took (``timing.sources_s``), and what the rebuilt streams were
+drawn on against what the run drew on (``gl``, as above). ``--no-rebuild`` leaves the
 rebuilt streams out (``left_out``) and is no refusal. A stream the recording cannot give exactly is
 **refused**, named with the reason, never served from a nearby sample: one the recording did not keep,
 a rebuilt one whose tick states were left out (``--no-record-ticks``), a type ``roqsim_ros_messages``
@@ -1242,6 +1251,10 @@ time zero; the bag is the first, up to the first reset, and the record says so (
    {"topic": "/oakd/rgb/preview/image_raw", "type": "sensor_msgs/msg/Image", "source": "rebuilt",
     "endpoints": ["robot/oakd/oakd_camera/image"], "every_steps": 10, "lazy": true, ...}
    {"topic": "/clock", "type": "rosgraph_msgs/msg/Clock", "source": "derived", "every_steps": 1, ...}
+
+The same messages without a file -- for a table of a topic, or a merge with a bag recorded live --
+come from ``roqsim_ros_messages.export.Export.messages``, one ``Message`` (log time, topic, type,
+CDR) at a time in log-time order (``python -m pydoc roqsim_ros_messages.export``).
 
 A rebuilt stream needs the world's packages and a GL renderer; a lazy one (a camera) was published live
 only while something subscribed, while the export writes every frame the camera had.
