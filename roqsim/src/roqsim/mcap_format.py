@@ -321,22 +321,33 @@ def track_metadata(bodies: list[str], joints: list[str]) -> dict[str, dict[str, 
     }
 
 
-def register_channels(writer: Writer, bodies: list[str], joints: list[str]) -> dict[str, int]:
+def register_channels(
+    writer: Writer,
+    bodies: list[str],
+    joints: list[str],
+    like: dict[str, tuple[str, str, str, bytes, dict]] | None = None,
+) -> dict[str, int]:
     """Register the channels on ``writer``, in a fixed order, and return topic -> channel id.
 
     ``bodies`` and ``joints`` are the recorded tracks, in the order the ``poses`` and ``joints``
-    arrays hold them; they go into those channels' metadata (:func:`track_metadata`).
+    arrays hold them; they go into those channels' metadata (:func:`track_metadata`). A topic in
+    ``like`` -- ``(message encoding, schema name, schema encoding, schema data, metadata)``, a
+    copy's source channel -- is registered as that instead, once like every other topic.
     """
+    like = like or {}
     channels = {CHANNEL_STATE: writer.register_channel(CHANNEL_STATE, STATE_ENCODING, 0)}
     metadata = track_metadata(bodies, joints)
     for topic, schema_name, schema, encoding in (
         *SAMPLE_CHANNELS,
         (CHANNEL_EVENTS, "roqsim.event", EVENTS_SCHEMA, "json"),
     ):
-        schema_id = writer.register_schema(schema_name, "jsonschema", json_bytes(schema))
-        channels[topic] = writer.register_channel(
-            topic, encoding, schema_id, metadata.get(topic, {})
-        )
+        if topic in like:
+            encoding, schema_name, schema_encoding, schema_data, channel_metadata = like[topic]
+        else:
+            schema_encoding, schema_data = "jsonschema", json_bytes(schema)
+            channel_metadata = metadata.get(topic, {})
+        schema_id = writer.register_schema(schema_name, schema_encoding, schema_data)
+        channels[topic] = writer.register_channel(topic, encoding, schema_id, channel_metadata)
     return channels
 
 

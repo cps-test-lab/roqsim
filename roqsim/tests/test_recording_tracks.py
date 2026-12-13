@@ -17,6 +17,7 @@ import mujoco
 import numpy as np
 import pytest
 from engine_step import engine_step
+from mcap.reader import make_reader
 from synthetic_recording import JSON_TRACKS, joints_message, poses_message, write_state_recording
 
 from roqsim.capture import STATE_SPEC, StateRecorder, decimated, record_dtype, snap_fps
@@ -306,7 +307,11 @@ def test_decimating_keeps_the_track_channels_encoding_and_metadata(tmp_path, ver
         samples["t"] = np.arange(6) * 0.04
         write_state_recording(tmp_path / "run.mcap", meta, samples)
         rec = open_recording(tmp_path / "run.mcap")
-    thin = open_recording(decimated(rec, 2, tmp_path / "thin.mcap"))
+    path = decimated(rec, 2, tmp_path / "thin.mcap")
+    with open(path, "rb") as stream:
+        topics = [c.topic for c in make_reader(stream).get_summary().channels.values()]
+    assert sorted(topics) == sorted(set(topics)), "one channel per topic"
+    thin = open_recording(path)
     for topic in (CHANNEL_POSES, CHANNEL_JOINTS):
         assert thin.channel(topic).message_encoding == rec.channel(topic).message_encoding
         assert thin.channel(topic).metadata == rec.channel(topic).metadata

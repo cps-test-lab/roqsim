@@ -601,16 +601,20 @@ def _register_like(writer, rec) -> dict[str, int]:
     and metadata, so a copy of a format 5 recording stays one; the rest as the recorder registers
     them."""
     tracks = rec.meta.get("tracks") or {}
-    channels = register_channels(writer, tracks.get("bodies") or [], tracks.get("joints") or [])
+    like = {}
     for topic, _name, _schema, _encoding in SAMPLE_CHANNELS:
         source, schema = rec.channel(topic), rec.schema(topic)
-        if source is None or schema is None:
-            continue
-        schema_id = writer.register_schema(schema.name, schema.encoding, schema.data)
-        channels[topic] = writer.register_channel(
-            topic, source.message_encoding, schema_id, dict(source.metadata)
-        )
-    return channels
+        if source is not None and schema is not None:
+            like[topic] = (
+                source.message_encoding,
+                schema.name,
+                schema.encoding,
+                schema.data,
+                dict(source.metadata),
+            )
+    return register_channels(
+        writer, tracks.get("bodies") or [], tracks.get("joints") or [], like=like
+    )
 
 
 def _library() -> str:
