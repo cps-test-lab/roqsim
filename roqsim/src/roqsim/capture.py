@@ -893,9 +893,9 @@ class StateRecorder:
 
         ``ctx.step_start`` holds the state the step started from, or its end under ``rk4``, the
         instant MuJoCo leaves the poses at; forward kinematics of a ``joints`` row so gives the
-        ``poses`` row it sits beside (under ``rk4`` to within a small fraction of the step). A driver stepping physics past
-        :meth:`roqsim.engine.Engine.step` leaves it at another instant, and the post-step values
-        describe the next one, so neither is written in its place.
+        ``poses`` row it sits beside (under ``rk4`` to within a small fraction of the step). A
+        driver stepping physics past :meth:`roqsim.engine.Engine.step` leaves it at another
+        instant, and the post-step values describe the next one, so neither is written in its place.
         """
         start = ctx.step_start
         want = sim if start.after_step else sim - self._timestep

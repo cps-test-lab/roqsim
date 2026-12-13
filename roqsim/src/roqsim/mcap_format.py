@@ -356,7 +356,8 @@ def micro_units(values: np.ndarray, label) -> np.ndarray:
 
     ``rint(x * 10**6)`` is that integer except where ``x * 10**6`` lies within rounding error of a
     half, where the product can land on the other side; those values alone are recomputed with
-    ``round``, so every integer equals Python's own rounding. ``label(index)`` names the value at
+    ``round``, so every integer equals Python's own rounding for values up to about ``4e9`` in
+    magnitude (above it the product is inexact by more than the guard sees). ``label(index)`` names the value at
     ``index`` for the error a value raises that no integer can hold: one not finite, or beyond the
     int64.
     """

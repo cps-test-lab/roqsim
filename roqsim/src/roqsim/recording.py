@@ -361,7 +361,8 @@ class Recording:
         World frame, quaternion ``(x, y, z, w)``, the twist from the solver. Decoded from the file
         rather than derived from a restored state, so it needs no world rebuild. The same document
         whichever format wrote it (:func:`roqsim.mcap_format.track_document`); a format 6 value
-        is today's six-decimal value exactly, a ``-0.0`` read as ``0.0``.
+        is today's six-decimal value exactly for any pose or joint (up to about ``4e9`` in
+        magnitude), a ``-0.0`` read as ``0.0``.
         """
         return self._track(CHANNEL_POSES, index)
 
