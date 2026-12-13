@@ -16,9 +16,10 @@ the solver rather than from a transport, it has no arrival-time jitter.
 
 A row describes the state its sample's step **started from**: ``mj_step`` integrates the joints and
 leaves the body poses from before that integration, so a sample stamped ``t`` holds the poses of
-``t - dt``. Its ``joints`` row is the same instant, copied as that step started, so forward
-kinematics of the joints gives the pose row's positions exactly. In a format 5 recording the joints
-are the state after the step, one step ahead of the poses beside them.
+``t - dt`` (under ``rk4``, which leaves the poses at the step's end, of ``t``). Its ``joints`` row
+is the same instant, read from ``ctx.step_start``, so forward kinematics of the joints gives the
+pose row's positions exactly under every integrator. In a format 5 recording the joints are the
+state after the step, one step ahead of the poses beside them under all but ``rk4``.
 
 The core pose data
 ------------------
