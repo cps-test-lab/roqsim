@@ -584,9 +584,9 @@ class CautionProbe:
         none does, the one that keeps the most -- of a crosser slower than it, where it can still
         stop clear of it, the most of those that let the other get to the crossing first: it
         never goes first by less than ``margin`` before a slower crosser it can wait for, so where
-        no speed keeps the margin it slows to a stand and holds until it has passed. Where it gets to the crossing
-        first (:meth:`_first`) and the other is slowing, it walks on. What stands, or goes along
-        its way, is the corridor's to meet."""
+        no speed keeps the margin it slows to a stand and holds until it has passed. Where it gets
+        to the crossing first (:meth:`_first`) and the other is slowing, it walks on. What stands,
+        or goes along its way, is the corridor's to meet."""
         o = np.asarray(origin, dtype=float)
         velocity = self._tick[4] if self._tick is not None else {}
         if not velocity:

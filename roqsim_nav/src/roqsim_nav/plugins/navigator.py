@@ -1102,8 +1102,9 @@ class NavigatorPlugin(Plugin):
 
     def _route_aids(self, ctx) -> None:
         """What its route follower reads of the world: what stands on a goal, through its probe,
-        once it has come to a stand short of it, and, for a route walked without a planner, the walls between it and where it goes. The
-        walls are the planner's, read once: they are static."""
+        once it has come to a stand short of it, and, for a route walked without a planner, the
+        walls between it and where it goes. The walls are the planner's, read once: they are
+        static."""
         probe = self._caution
         own = probe.width / 2.0
         if probe.enabled:
