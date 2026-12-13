@@ -157,7 +157,9 @@ The test worlds of the cases it was built for are in `tests/data/carry_*.xml`.
 ## Routes, and stopping
 
 `route_mode: plan` (default) runs A\* between the given points — they are goals. `route_mode: exact`
-makes the path *be* the polyline: straight legs, no planner, for replaying a scripted trajectory.
+makes the path *be* the polyline: straight legs, no planner, for replaying a scripted trajectory;
+a world that also steers the mover by a model (`avoidance.steer`) is refused at load, and is to use
+`route_mode: plan` with `tracker: pure_pursuit` instead.
 `autostart: false` holds the mover until something starts it, so a world can own the trajectory
 while a scenario owns its timing (`entity_navigate_start`).
 

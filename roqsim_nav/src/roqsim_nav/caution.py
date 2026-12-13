@@ -1002,8 +1002,8 @@ _GAVE_WAY_WINDOW = 3.0
 #: Slower than this (m/s), a thing is judged from its motion only where it would come into the
 #: mover's corridor (nearer than its ``width``), and only where the mover gets there first and the
 #: thing has not slowed for something: a walker shuffling aside in a crowd is not a crosser, a robot
-#: creeping across its way is. 0.2 m/s is a creep, below every robot's cruising speed the walker
-#: worlds use (0.26 m/s up) and above a standing walker's sway.
+#: creeping across its way is. 0.2 m/s is a creep: below a mobile robot's cruising speed and above
+#: a standing walker's sway.
 _JUDGED = 0.2
 
 #: A crosser slower than this share of the mover's own speed is one it never goes first before by
