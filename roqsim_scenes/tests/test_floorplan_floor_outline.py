@@ -106,7 +106,7 @@ def test_the_rectangle_is_the_default(tmp_path):
 
 
 def test_an_outline_asked_of_walls_that_enclose_nothing_is_refused(tmp_path):
-    with pytest.raises(ValueError, match="enclose no floor"):
+    with pytest.raises(ValueError, match="enclose no room"):
         _generate(tmp_path, {"lines": L_ROOM[:3]}, floor="outline")
 
 
@@ -221,7 +221,7 @@ def test_an_open_hall_beside_a_closed_room_is_refused_naming_its_walls(tmp_path)
     ]
     with pytest.raises(
         ValueError,
-        match=r"lines 5, 6 stand outside every room the walls enclose",
+        match=r"lines 5, 6 reach \S+ m and \S+ m from every room the walls enclose, past the 2.6 m",
     ):
         _generate(tmp_path, {"lines": room + hall}, floor="outline")
     # stated as the rectangle, it builds
@@ -235,7 +235,7 @@ def test_the_gap_refused_is_up_to_about_a_metre(tmp_path):
     # the south wall's inner face is at y = 0.15: gaps of 0.95 m and of 1.25 m
     with pytest.raises(ValueError, match="outline is open: a gap of about"):
         _generate(tmp_path / "a", {"lines": west_wall_from(1.1)}, floor="outline")
-    with pytest.raises(ValueError, match="enclose no floor"):
+    with pytest.raises(ValueError, match="enclose no room"):
         _generate(tmp_path / "b", {"lines": west_wall_from(1.4)}, floor="outline")
 
 
@@ -289,7 +289,7 @@ def test_the_gap_refused_is_the_same_at_any_angle(tmp_path, degrees):
 
     with pytest.raises(ValueError, match="outline is open: a gap of about"):
         _generate(tmp_path / "a", {"lines": west_wall_from(1.1)}, floor="outline")  # 0.95 m
-    with pytest.raises(ValueError, match="enclose no floor"):  # 1.25 m: an open plan
+    with pytest.raises(ValueError, match="enclose no room"):  # 1.25 m: an open plan
         _generate(tmp_path / "b", {"lines": west_wall_from(1.4)}, floor="outline")
 
 
@@ -302,27 +302,29 @@ def test_a_wall_line_shorter_than_a_piece_keeps_the_trace_in_step(tmp_path):
     assert _covers(tmp_path / "scene" / "meshes" / "Floor.obj", 1, 1)
 
 
-def test_a_wall_stepping_down_unjoined_at_a_corner_is_refused_naming_it(tmp_path):
+def test_a_wall_stepping_down_unjoined_at_a_corner_is_floored_under_it(tmp_path):
     # a 0.97 m wall continuing the south wall past the corner, its midline 9 cm off the other's
     lines = [*_poly([(0, 0), (6, 0), (6, 6), (0, 6)], thickness=0.38)]
     lines.append(_line(5, (6.0, -0.09), (6.97, -0.09), thickness_m=0.2))
-    with pytest.raises(ValueError, match=r"line 5 stands outside every room"):
-        _generate(tmp_path, {"lines": lines}, floor="outline")
-    _generate(tmp_path / "r", {"lines": lines})  # the rectangle builds it
+    _generate(tmp_path, {"lines": lines}, floor="outline")
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert _covers(floor, 6.9, -0.09) and not _covers(floor, 7.2, -0.09)
 
 
-@pytest.mark.parametrize("past", [0.3, 0.9])
-def test_a_wall_run_on_past_a_corner_is_refused_naming_it(tmp_path, past):
+@pytest.mark.parametrize("past", [0.3, 0.9, 1.2])
+def test_a_wall_run_on_past_a_corner_is_floored_under_it(tmp_path, past):
     lines = [*BOX[:3], _line(4, (0, 6), (0, -past), thickness_m=0.2)]
-    with pytest.raises(ValueError, match=r"line 4 stands outside every room"):
-        _generate(tmp_path, {"lines": lines}, floor="outline")
+    _generate(tmp_path, {"lines": lines}, floor="outline")
+    floor = tmp_path / "scene" / "meshes" / "Floor.obj"
+    assert _covers(floor, 0, -past + 0.05)  # under the run-on, to its end
+    assert not _covers(floor, 0.5, -past / 2 - 0.3) and not _covers(floor, 0, -past - 0.2)
 
 
 def test_a_column_outside_every_room_is_refused_one_inside_is_floored(tmp_path):
     inside = {"id": 1, "x_m": 3, "y_m": 3, "width_m": 0.3, "depth_m": 0.3}
     _generate(tmp_path / "in", {"lines": BOX, "columns": [inside]}, floor="outline")
     outside = {"id": 2, "x_m": 9, "y_m": 3, "width_m": 0.3, "depth_m": 0.3}
-    with pytest.raises(ValueError, match="column 2 stands outside every room"):
+    with pytest.raises(ValueError, match="column 2 touches no room the walls enclose"):
         _generate(tmp_path / "out", {"lines": BOX, "columns": [inside, outside]}, floor="outline")
 
 
@@ -330,7 +332,7 @@ def test_a_column_outside_every_room_is_refused_one_inside_is_floored(tmp_path):
 def test_a_column_just_off_an_outer_wall_is_refused_not_floored_apart(tmp_path, off):
     # 0.15 m clear of the east wall's outer face (x = 6.1): its floor would be a patch of its own
     near = {"id": 3, "x_m": 6.4 + off, "y_m": 3 + off, "width_m": 0.3, "depth_m": 0.3}
-    with pytest.raises(ValueError, match="column 3 stands outside every room"):
+    with pytest.raises(ValueError, match="column 3 touches no room the walls enclose"):
         _generate(tmp_path, {"lines": BOX, "columns": [near]}, floor="outline")
 
 

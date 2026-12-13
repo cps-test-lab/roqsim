@@ -229,7 +229,13 @@ version 2 added), else at ``version`` 1; an older sketch still reads::
   *Wall thickness* typed above the lists. Walls of different thickness close
   their corners too: each runs on by the other's half-thickness.
 * **floor** — optional (version 3), ``rect`` or ``outline``: what the generator's floor and ceiling
-  cover. Absent, the walls' bounding rectangle (``rect``). The window carries it through unedited.
+  cover. Absent, the walls' bounding rectangle (``rect``). ``outline`` floors what the walls
+  enclose, out to their outer faces, and refuses by name a wall or column that touches no room (an
+  enclosed area of at least 1 m² as traced, about 1.1 m square clear) or reaches more than 2.6 m
+  from one, measured inside the floor: a fin, a hairpin, a wall joining two buildings far apart. A wall run on past a corner within that is
+  floored under it; a corner is measured like a fin, so one of 10° builds between walls up to
+  0.23 m thick. The rule, its refusals and its reason are in ``roqsim_scenes``' README, "The floor's
+  extent". The window carries it through unedited.
 * **columns** — pillars (*Col* places one 0.3 x 0.3 m; its row under *Columns* edits width, depth and
   yaw, or a diameter for a round one; **move** drags it, **delete** removes it), built as colliding prisms named ``Column_NN`` (the shared look gives them
   the wall plaster), each a rectangle (``width_m`` along its own x, ``depth_m``,
