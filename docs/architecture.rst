@@ -533,8 +533,10 @@ A model bundles the plugins intrinsic to it (a mobile base → ``diff_drive`` + 
   and the override document, which stay because they are what a reader needs to see how the run was
   asked for, and what an external consumer uses as world identity). Replay does not re-run the load
   path, so no later change to how an override resolves can make a recording rebuild a *different*
-  world while looking correct. ``format_version`` is **read**: a record of any other version is
-  refused by name rather than partly understood.
+  world while looking correct. ``format_version`` is **read**: formats 5 and 6 are read (6 writes
+  ``poses`` and ``joints`` as CBOR integers where 5 wrote JSON, and each is read by its channel's
+  message encoding), and a record of any other version is refused by name rather than partly
+  understood.
 
 - **Loading stays tolerant; running does not.** A ref that will not import is recorded on
   ``SimConfig.unresolved`` and its entry is kept, unexpanded, so a scene-only consumer (``roqsim
