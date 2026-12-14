@@ -454,3 +454,18 @@ def test_planned_orca_walkers_pushed_aside_at_the_doorway_both_cross_it(tmp_path
     assert all(_arrived(engine, n, e) for n, e in ends.items()), (
         f"not both arrived past the wall within {late:.1f} s"
     )
+
+
+def test_a_route_sent_exact_to_a_steered_walker_is_named_once(tmp_path, caplog):
+    """A route sent exact is walked as given, so the model steering the walker does not steer it
+    there: the navigator says so, once however many such routes it is sent."""
+    walker = _planned(_walker("w", 0.5, 0.5, {"steer": "orca", "stop": True}))
+    engine = _engine(tmp_path, [walker])
+    handle = engine.ctx.blackboard.get("nav:w:handle")
+    with caplog.at_level("WARNING", logger="roqsim_nav.plugins.navigator"):
+        for goal in ((0.5, 3.0), (0.5, 2.5)):
+            handle.send_goals([goal], exact=True)
+            for _ in range(5):
+                engine.step()
+    said = [r for r in caplog.records if "sent exact" in r.getMessage()]
+    assert len(said) == 1, [r.getMessage() for r in said]

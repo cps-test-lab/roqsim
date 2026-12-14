@@ -668,14 +668,16 @@ into sight, a moment out of it no longer than perception's ``GRACE`` not ending 
 giving way at a tie has; one that slowed behind a wall was not seen to). Where it gets there first,
 such a crosser counts as slowing for it only from a slowing it saw. Only a mover that gives way to
 crossers itself -- one that perceives, stops and has a ``margin``, as a walker does (the navigator's
-``gives_way``) -- can be giving way: a robot slowing to a creep is waited for. It slows or stands
-for it as for a faster crosser, rather than meeting it beside its body once it is in the corridor.
-Before a crosser slower than half its own speed, it never goes first by less than ``margin`` where
-it can still stop clear of it. A crosser already in the corridor it passes first only with
-``margin`` to spare, and otherwise stands ``wait_gap`` short of it. While a model steers the mover,
-the model judges what crosses, and ``margin`` is not read. The ``walker`` output declares ``margin:
-0.8``. A ``margin`` without ``decel`` would do nothing, and is refused at load; a world that sets
-``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
+``gives_way``) -- can be giving way, or slowing for the mover, at any speed: a robot that slows is
+never taken so, and a robot slowing to a creep is waited for. What was seen is brought up every tick
+the mover looks, standing at a dwell or a goal included, so a gap out of sight while it stood ends
+it. It slows or stands for it as for a faster crosser, rather than meeting it beside its body once
+it is in the corridor. Before a crosser slower than half its own speed, it never goes first by less
+than ``margin`` where it can still stop clear of it. A crosser already in the corridor it passes
+first only with ``margin`` to spare, and otherwise stands ``wait_gap`` short of it. While a model
+steers the mover, the model judges what crosses, and ``margin`` is not read. The ``walker`` output
+declares ``margin: 0.8``. A ``margin`` without ``decel`` would do nothing, and is refused at load; a
+world that sets ``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
 
 .. code-block:: yaml
 
@@ -816,7 +818,8 @@ In process, the handle's ``send_goals(goals, exact=True)`` sends one route that 
 -- straight legs between its points, the planner not asked and the avoidance model's steering not
 applied, its forward probe still stopping the mover; no recovery, no corner cut by the tracker, and
 its last point stopped at within 1 cm rather than at ``arrival_radius`` -- for a caller that has checked the legs
-itself, as a way of :mod:`roqsim_nav.lattice` is checked. The next route is planned again.
+itself, as a way of :mod:`roqsim_nav.lattice` is checked. The next route is planned again. A mover
+a model steers says once, as a warning, that the model does not steer it on such a route.
 
 Carrying the route in their names, the navigator's commands stay apart from a machine's ``start`` and
 ``cancel`` on an entity that has both -- a walker with hands, moved by its navigator and running its

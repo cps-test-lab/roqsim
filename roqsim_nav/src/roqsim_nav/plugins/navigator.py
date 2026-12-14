@@ -615,6 +615,8 @@ class NavigatorPlugin(Plugin):
         #: Since when its avoidance model has held it back for traffic, or ``None``.
         self._held_since: float | None = None
         self._sight: Sight | None = None
+        #: Whether it has said that a route sent exact is not steered by its model.
+        self._warned_exact = False
         #: The goals it has said lie inside something standing this run (:meth:`_report_covered`).
         self._covered: set = set()
         self._cover_looked = -math.inf
@@ -972,6 +974,7 @@ class NavigatorPlugin(Plugin):
             held=probe.held_geoms(model, data),
         )
         probe.in_sight = set(self._sight.in_sight)
+        probe.look(float(ctx.sim_time))
         if self._avoid is not None and self._yields and self._agent != NO_AGENT:
             names = probe.owner_names
             self._avoid.perceive(self._agent, [names[o] for o in probe.perceived if o in names])
@@ -1787,7 +1790,8 @@ class NavigatorPlugin(Plugin):
         stopped at within 1 cm rather than at ``arrival_radius``
         (:meth:`~roqsim_nav.behavior.NavCore.follow_exact`). For a caller that has checked the
         legs itself, as a footprint way (:mod:`roqsim_nav.lattice`) is checked: a planned, steered
-        or cut leg would leave the way that was checked. It holds for this route only."""
+        or cut leg would leave the way that was checked. It holds for this route only. A mover a
+        model steers says once, as a warning, that the model does not steer it on such a route."""
         route = [tuple(float(v) for v in g)[:2] for g in goals]
         if not route:
             raise ValueError(_NO_GOALS.format(entity=self.entity))
@@ -1838,6 +1842,16 @@ class NavigatorPlugin(Plugin):
         self._commanded = True
         self._core.reset()
         self._core.exact = exact
+        if exact and self._yields and not self._warned_exact:
+            # Once: a route sent exact is walked as given, so the model the world asks to steer
+            # this mover is not applied to it for that route.
+            self._warned_exact = True
+            logger.warning(
+                "navigator %s: a route sent exact is walked as given, so its avoidance model "
+                "%r does not steer it on that route; only its probe stops it",
+                self.entity,
+                (self.config.get("avoidance") or {}).get("steer"),
+            )
         self._caution.reset()
         self._paced_speed = None  # a new route starts as one never held, as its probe does
         self._started = True

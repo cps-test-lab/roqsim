@@ -618,10 +618,10 @@ class CautionProbe:
             here = math.atan2(float(d[1]), float(d[0]))
             back = way.at(np.array([speed * t_now]))[0] - d * speed * t_now
             first = self._first({"xy": xy, "v": v}, back, here, speed)
-            # Whether a slow one can be giving way to it at all: only a mover that itself looks
-            # out for crossers and slows for them does (`yielders`), as between two people at a
-            # tie; a robot that slows is not taken as yielding, and is waited for.
-            yields = not slow or self.yielders is None or thing in self.yielders
+            # Whether it can be giving way to the mover at all, at any speed: only a mover that
+            # itself looks out for crossers and slows for them does (`yielders`), as between two
+            # people at a tie; a robot that slows is never taken as yielding.
+            yields = self.yielders is None or thing in self.yielders
             if first and yields and self._slowing(thing, seen=slow):
                 # It gets there first and the other is giving way to it: it keeps going first,
                 # as the one ahead does between two people, rather than both giving way alike.
@@ -648,6 +648,20 @@ class CautionProbe:
             ease = best if ease is None else min(ease, best)
             crossers.append(xy)
         return ease, crossers
+
+    def look(self, now: float) -> None:
+        """Bring the record of what the mover saw up to this tick, every tick its navigator looks,
+        moving or standing (a dwell, a goal reached): what is in :attr:`in_sight` was last seen
+        now, and what has been out of it longer than perception's ``GRACE`` loses what was seen
+        of it, so a gap out of sight while the mover stood is not missed."""
+        if self.in_sight is None:
+            return
+        for thing in self.in_sight:
+            self._last_seen[thing] = now
+        for thing in list(self._seen_speeds):
+            if thing not in self.in_sight and now - self._last_seen.get(thing, -math.inf) > GRACE:
+                self._seen_speeds.pop(thing, None)
+                self._last_seen.pop(thing, None)
 
     def _can_wait(self, way, xy, v) -> bool:
         """Whether the mover, stopping at ``decel`` from the speed it is paced at, stands clear of
