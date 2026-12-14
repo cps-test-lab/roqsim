@@ -1092,6 +1092,13 @@ class NavigatorPlugin(Plugin):
         # First point at which every entity in the document has registered, so `caution.ignore` can
         # name one declared after this mover.
         self._caution.resolve_ignored(ctx)
+        # Which things give way to crossers themselves, by what each mover's navigator declares:
+        # every navigator has configured by now.
+        self._caution.yielders = {
+            thing
+            for thing, name in self._caution.owner_names.items()
+            if getattr(ctx.blackboard.get(f"nav:{name}"), "gives_way", False)
+        }
         self._caution.reset()
         self._held_since = None
         if self._sight is not None:
@@ -1738,6 +1745,17 @@ class NavigatorPlugin(Plugin):
     # Every method here may be called from any thread. None of them touches `model`/`data`: they
     # stamp a sequence number and marshal the actual change onto the physics thread with `ctx.post`,
     # which is the substrate's single-writer rule.
+    @property
+    def gives_way(self) -> bool:
+        """Whether this mover gives way to crossers it sees: it perceives (``perception``), looks
+        out for what crosses its way (``avoidance.stop``) and slows to let it go first
+        (``avoidance.margin``). Another mover's probe takes only such a mover's slowing down for it
+        as giving way; a walker does, a scripted robot does not."""
+        probe = self._caution
+        return bool(
+            self._sight is not None and probe is not None and probe.enabled and probe.margin > 0.0
+        )
+
     @property
     def started(self) -> bool:
         """Whether the configured route is running. ``autostart: false`` holds it until started."""

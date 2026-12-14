@@ -264,6 +264,10 @@ class CautionProbe:
         #: The things in its sight this tick, set by its navigator with :attr:`perceived`, or
         #: ``None`` for a mover that perceives everything.
         self.in_sight: set | None = None
+        #: The things that are movers giving way to crossers themselves (a navigator's
+        #: ``gives_way``), set by its navigator; ``None`` for every thing. Only these can be giving
+        #: way to the mover, of the crossers slower than :data:`_JUDGED`.
+        self.yielders: set | None = None
         #: The entity name of each thing that is an entity, by thing.
         self.owner_names: dict[int, str] = {}
 
@@ -614,11 +618,15 @@ class CautionProbe:
             here = math.atan2(float(d[1]), float(d[0]))
             back = way.at(np.array([speed * t_now]))[0] - d * speed * t_now
             first = self._first({"xy": xy, "v": v}, back, here, speed)
-            if first and self._slowing(thing, seen=slow):
+            # Whether a slow one can be giving way to it at all: only a mover that itself looks
+            # out for crossers and slows for them does (`yielders`), as between two people at a
+            # tie; a robot that slows is not taken as yielding, and is waited for.
+            yields = not slow or self.yielders is None or thing in self.yielders
+            if first and yields and self._slowing(thing, seen=slow):
                 # It gets there first and the other is giving way to it: it keeps going first,
                 # as the one ahead does between two people, rather than both giving way alike.
                 continue
-            if slow and (not first or self._gave_way(thing)):
+            if slow and (not first or (yields and self._gave_way(thing))):
                 # A slow one it does not get to first passes ahead of it in the corridor, and one
                 # that has slowed down for it is giving way, as between two people at a tie.
                 continue

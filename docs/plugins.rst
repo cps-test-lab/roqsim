@@ -666,14 +666,16 @@ where it would come into the mover's corridor (nearer than its ``width``), the m
 first, and it has not been seen slowing for something -- in sight, within 3 s, since it last came
 into sight, a moment out of it no longer than perception's ``GRACE`` not ending that (as a walker
 giving way at a tie has; one that slowed behind a wall was not seen to). Where it gets there first,
-such a crosser counts as slowing for it only from a slowing it saw. It slows or stands for it as for
-a faster crosser, rather than meeting it beside its body once it is in the corridor. Before a
-crosser slower than half its own speed, it never goes first by less than ``margin`` where it can
-still stop clear of it. A crosser already in the corridor it passes first
-only with ``margin`` to spare, and otherwise stands ``wait_gap`` short of it. While a model steers
-the mover, the model judges what crosses, and ``margin`` is not read. The ``walker`` output declares
-``margin: 0.8``. A ``margin`` without ``decel`` would do nothing, and is refused at load; a world
-that sets ``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
+such a crosser counts as slowing for it only from a slowing it saw. Only a mover that gives way to
+crossers itself -- one that perceives, stops and has a ``margin``, as a walker does (the navigator's
+``gives_way``) -- can be giving way: a robot slowing to a creep is waited for. It slows or stands
+for it as for a faster crosser, rather than meeting it beside its body once it is in the corridor.
+Before a crosser slower than half its own speed, it never goes first by less than ``margin`` where
+it can still stop clear of it. A crosser already in the corridor it passes first only with
+``margin`` to spare, and otherwise stands ``wait_gap`` short of it. While a model steers the mover,
+the model judges what crosses, and ``margin`` is not read. The ``walker`` output declares ``margin:
+0.8``. A ``margin`` without ``decel`` would do nothing, and is refused at load; a world that sets
+``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
 
 .. code-block:: yaml
 

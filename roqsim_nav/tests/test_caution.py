@@ -1274,15 +1274,18 @@ def test_one_going_its_way_as_fast_does_not_hold_it_and_a_slower_one_does(
 
 
 def test_a_slow_crosser_aimed_at_the_mover_itself_is_judged_without_raising():
-    """A robot creeping at 0.16 m/s straight at the mover from beside it: at every speed tried, the
-    mover gets there first, standing included, so none lets the robot go first. It takes the speed
-    that keeps the most rather than choosing among none."""
+    """A robot creeping at 0.16 m/s straight at the mover from beside it, in sight for the last
+    3 s at that pace (so it has not been seen slowing, and a robot gives way to no one): at every
+    speed tried the mover gets there first, standing included, so none lets the robot go first. It
+    takes the speed that keeps the most rather than choosing among none."""
     probe = CautionProbe({"margin": 0.8, "decel": 1.0, "width": 0.46, "horizon": 3.0})
     probe.pace = 1.14
     xy, v = np.array([0.0, 0.1]), np.array([0.0, -0.16])
     probe._tick = (0.0, None, None, None, {1: v})
     probe._track = {1: [(0.0, xy)]}
-    probe._speeds = {1: [(t, 0.16) for t in np.linspace(-3.0, 0.0, 31)]}
+    # What `_gave_way` and a slow crosser's `_slowing` read: the speeds seen of it.
+    probe._seen_speeds = {1: [(t, 0.16) for t in np.linspace(-3.0, 0.0, 31)]}
+    probe.yielders = set()
     assert probe._first({"xy": xy, "v": v}, np.zeros(2), 0.0, 0.0)
     ease, crossers = probe._anticipate(np.zeros(2), 0.0, 1.14, 0.0)
     assert ease is not None and len(crossers) == 1

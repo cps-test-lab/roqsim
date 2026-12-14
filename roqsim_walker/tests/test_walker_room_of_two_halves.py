@@ -312,6 +312,61 @@ def test_a_walker_does_not_read_a_slowing_it_did_not_see_as_giving_way(tmp_path)
     )
 
 
+def test_a_walker_holds_for_a_robot_it_sees_slow_to_a_creep_across_its_way(tmp_path):
+    """A robot drives north at 0.8 m/s in the walker's sight, slows to 0.19 m/s before the walker's
+    way and creeps on across it, the walker walking east and getting there first. Slowing down is
+    not a robot giving way -- only a walker that looks out for crossers itself gives way -- so the
+    walker holds for it as for any slower crosser, rather than going first into it."""
+    (tmp_path / "mover.py").write_text(MOVER)
+    slowed, y_slow, fast, creep = 2.6, -0.75, 0.8, 0.19
+    keys = [
+        [0.0, 0.0, y_slow - fast * slowed],
+        [slowed, 0.0, y_slow],
+        [slowed + 40.0, 0.0, y_slow + creep * 40.0],
+    ]
+    walker = {
+        "walker": {"walker": "MaleVisitorWalk", "pose": {"position": {"x": -4.5, "y": 0.0}}},
+        "name": "w",
+        "components": [
+            {
+                "navigator": {
+                    "output": "walker",
+                    "speed": 1.14,
+                    "route_mode": "exact",
+                    "goals": [[4.0, 0.0]],
+                    "avoidance": {"steer": "none", "stop": True, "sidestep": False},
+                }
+            }
+        ],
+    }
+    robot = {
+        "spawn_model": {
+            "model": "robot.xml",
+            "prefix": "r_",
+            "motion": "driven",
+            "pose": {"position": {"x": 0.0, "y": keys[0][2]}},
+        },
+        "name": "robot",
+    }
+    engine = _engine(
+        tmp_path, [walker, robot, {"mover.py:Keyframed": {"body": "r_base", "keys": keys}}]
+    )
+    model, data = engine.ctx.model, engine.ctx.data
+    mine, its = _solid(engine, "w"), _solid(engine, "robot")
+    gap, arrived = np.inf, None
+    for k in range(int(22.0 / engine.ctx.dt)):
+        engine.step()
+        if k % 5 == 0:
+            gap = min(
+                gap,
+                *(mujoco.mj_geomDistance(model, data, a, b, 2.0, None) for a in mine for b in its),
+            )
+        if arrived is None and _arrived(engine, "w", (4.0, 0.0)):
+            arrived = float(engine.ctx.sim_time)
+    assert gap > 0.0, f"the walker and the robot touched ({gap:.3f} m)"
+    assert arrived is not None, "the walker never arrived once the robot had passed"
+
+
 def _person(name, x, y):
     """Someone standing: a walker whose navigator never moves it."""
     return {
@@ -392,3 +447,10 @@ def test_planned_orca_walkers_pushed_aside_at_the_doorway_both_cross_it(tmp_path
         if len(crossed) == 2:
             break
     assert set(crossed) == {"a", "b"}, f"within {bound:.1f} s only {sorted(crossed)} crossed"
+    ends = {"a": (-1.5, -4.0), "b": (0.5, -4.0)}
+    late = _alone([[DOOR_X, WALL_Y], [-1.5, 0.0], [-1.5, -4.0]], 0.85) + 8.0
+    while engine.ctx.sim_time < late and not all(_arrived(engine, n, e) for n, e in ends.items()):
+        engine.step()
+    assert all(_arrived(engine, n, e) for n, e in ends.items()), (
+        f"not both arrived past the wall within {late:.1f} s"
+    )
