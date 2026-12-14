@@ -27,12 +27,16 @@ class _Scene(Plugin):
             type=mujoco.mjtGeom.mjGEOM_PLANE, size=[5, 5, 0.1], rgba=[0.3, 0.3, 0.3, 1]
         )
         spec.worldbody.add_geom(
-            type=mujoco.mjtGeom.mjGEOM_BOX, pos=[2, 0, 0.5], size=[0.3, 0.3, 0.3], rgba=[0.8, 0.1, 0.1, 1]
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=[2, 0, 0.5],
+            size=[0.3, 0.3, 0.3],
+            rgba=[0.8, 0.1, 0.1, 1],
         )
         body = spec.worldbody.add_body(name="head", pos=[0, 0, 0.5])
         for name, y in (("cam", 0.0), ("cam_depth", 0.015)):
-            body.add_camera(name=name, pos=[0, y, 0], xyaxes=[0, 1, 0, 0, 0, 1], fovy=45,
-                            resolution=[64, 48])
+            body.add_camera(
+                name=name, pos=[0, y, 0], xyaxes=[0, 1, 0, 0, 0, 1], fovy=45, resolution=[64, 48]
+            )
 
 
 def _run(plugin: str, subscribed: set[str] | None, *, steps: int = 1, **config):
@@ -102,3 +106,12 @@ def test_a_depth_camera_of_its_own_keeps_colour_and_drops_only_depth():
     assert drawn == {"color": {"rgb"}}
     assert colour_alone["depth"] is None
     assert colour_alone["image"] == full["image"] is not None
+
+
+def test_a_point_cloud_without_its_depth_drawn_is_nothing_not_a_crash():
+    """Colour alone skips the depth view, so a cloud made of depth has nothing to reproject."""
+    out, drawn = _run(D435, {"image"}, depth_camera="cam_depth", points=True)
+    assert drawn == {"color": {"rgb"}}
+    assert out["image"] is not None and out["depth"] is None
+    _, drawn = _run(D435, {"points"}, depth_camera="cam_depth", points=True)
+    assert drawn == {"color": {"rgb"}, "depth": {"depth"}}

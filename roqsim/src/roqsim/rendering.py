@@ -525,7 +525,7 @@ def check_gl_backend() -> None:
 _gl_logged = False
 
 #: Every GL context this process's renderers bound, each distinct one once, in the order met:
-#: ``{"backend", "device", "software"}``. What :func:`bound_gl_record` hands out.
+#: ``{"backend", "device", "software", "threads"}``. What :func:`bound_gl_record` hands out.
 _gl_bound: list[dict] = []
 
 
