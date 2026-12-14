@@ -66,8 +66,8 @@ _NVIDIA_CONTROL = "/dev/nvidiactl"
 
 #: llvmpipe's rasteriser threads. Unset, Mesa starts one per CPU the process can see -- every core
 #: of the node -- whatever share of them a CPU limit lets it run on. In a container limited to a few
-#: of a many-core node's CPUs the threads then mostly wait for one another, and a frame costs about
-#: twice the CPU it needs. The count changes no pixel: llvmpipe draws each tile alone.
+#: of a many-core node's CPUs the threads then mostly wait for one another, and a frame costs far
+#: more CPU than it needs. The count changes no pixel: llvmpipe draws each tile alone.
 _RASTER_THREADS = "LP_NUM_THREADS"
 
 #: Where a cgroup states this process's CPU limit: v2's ``cpu.max`` (``<quota> <period>``, or

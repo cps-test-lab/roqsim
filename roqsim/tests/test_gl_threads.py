@@ -2,7 +2,7 @@
 """llvmpipe gets as many rasteriser threads as the process has CPUs, chosen at ``import roqsim``.
 
 Unset, Mesa starts one thread per CPU the process can see, so a camera drawn in software in a
-container limited to a few of a many-core node's CPUs spends about half its CPU on threads waiting
+container limited to a few of a many-core node's CPUs spends much of its CPU on threads waiting
 for one another. The tests that import roqsim run in a subprocess: the choice is made once, at
 import, as the backend's is (``test_gl_boot.py``).
 """

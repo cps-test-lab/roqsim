@@ -292,8 +292,8 @@ class CameraPlugin(Plugin):
     #: Whether this camera's colour stream is worth publishing by default. A device that images
     #: something other than colour -- a label camera, whose colour frame duplicates whatever RGB
     #: sensor already looks through the same MJCF camera -- sets this False, and a world turns the
-    #: stream back on with ``color: true``. The render itself is unconditional (it is one pass and
-    #: every subclass's extra pass runs off it); what this decides is whether anyone is offered it.
+    #: stream back on with ``color: true``. It decides whether anyone is offered the stream, not
+    #: whether the colour view is drawn: that follows what is asked for (``_passes``).
     PUBLISHES_COLOR = True
 
     DEFAULT_CAMERA = "camera"

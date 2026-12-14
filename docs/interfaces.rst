@@ -1183,8 +1183,8 @@ A port known only at run time is registered by hand in ``configure``:
   the one it already has.
 * ``lazy`` — opt this endpoint out of *publishing* while ``has_subscribers`` reports nobody listening,
   so its payload is never even read. Distinct from the check above, and both are needed: the producer's
-  own check is an OR over every endpoint one render feeds (one depth subscriber justifies the whole GL
-  pass), while ``lazy`` is per-endpoint (a raw-image subscriber must not make the camera pay for a JPEG
+  own check is an OR over every endpoint one render feeds (one depth subscriber justifies a render, and
+  a depth camera then draws only the passes depth needs), while ``lazy`` is per-endpoint (a raw-image subscriber must not make the camera pay for a JPEG
   nobody wants). Default ``False``, because a publish can carry more than its message — a bridge
   deriving TF from an odometry payload would stop broadcasting the transform whenever nothing
   subscribed to ``/odom`` — and because it buys nothing for a cheap payload. Set on the camera plugins'
