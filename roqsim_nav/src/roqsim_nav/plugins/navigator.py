@@ -1265,7 +1265,11 @@ class NavigatorPlugin(Plugin):
         logger.warning(
             "navigator %s: goal %d at (%.2f, %.2f) lies inside %s, standing; it counts as reached "
             "only as any goal does, which a body standing on it may never let it",
-            self.entity, key[0], key[1][0], key[1][1], ", ".join(by),
+            self.entity,
+            key[0],
+            key[1][0],
+            key[1][1],
+            ", ".join(by),
         )
         ctx.events.emit(self.entity, "goal_covered", goal=list(key[1]), by=by)
 
