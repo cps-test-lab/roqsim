@@ -971,6 +971,7 @@ class NavigatorPlugin(Plugin):
             reach,
             held=probe.held_geoms(model, data),
         )
+        probe.in_sight = set(self._sight.in_sight)
         if self._avoid is not None and self._yields and self._agent != NO_AGENT:
             names = probe.owner_names
             self._avoid.perceive(self._agent, [names[o] for o in probe.perceived if o in names])

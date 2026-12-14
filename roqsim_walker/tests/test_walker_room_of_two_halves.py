@@ -5,7 +5,8 @@ and to the far end:
 
 * on its route (``steer: none``), a robot creeping across its way slower than it: it holds for the
   robot as for one standing in its way, and walks on once it has passed, rather than walking on at
-  full speed and stopping dead once the robot touches it;
+  full speed and stopping dead once the robot touches it; and it does so for a robot that slowed
+  to that creep behind a wall, out of its sight, which it never saw giving way;
 * a model steering a mover on a route walked as given (``route_mode: exact``) is refused at load:
   the model pushes it off the given legs, past a wall or round a body, and no planner brings it
   back;
@@ -154,6 +155,78 @@ def test_a_walker_on_its_route_holds_for_a_slower_robot_crossing_its_way(tmp_pat
     mine, its = _solid(engine, "w"), _solid(engine, "robot")
     gap, arrived = np.inf, None
     for k in range(int(16.0 / engine.ctx.dt)):
+        engine.step()
+        if k % 5 == 0:
+            gap = min(
+                gap,
+                *(mujoco.mj_geomDistance(model, data, a, b, 2.0, None) for a in mine for b in its),
+            )
+        if arrived is None and _arrived(engine, "w", (-0.36, -4.0)):
+            arrived = float(engine.ctx.sim_time)
+    assert gap > 0.0, f"the walker and the robot touched ({gap:.3f} m)"
+    assert arrived is not None, "the walker never arrived once the robot had passed"
+
+
+#: A mocap body moved through keyframes ``[t, x, y]``, written beside the world by the test: a
+#: robot whose speed changes, which a navigator at one speed cannot give.
+MOVER = """import mujoco
+import numpy as np
+from roqsim.plugin import Plugin
+
+
+class Keyframed(Plugin):
+    def validate_config(self, config):
+        return []
+
+    def configure(self, ctx):
+        body = mujoco.mj_name2id(ctx.model, mujoco.mjtObj.mjOBJ_BODY, self.config["body"])
+        self._mocap = int(ctx.model.body_mocapid[body])
+        self._keys = np.array(self.config["keys"], dtype=float)
+
+    def pre_step(self, ctx):
+        t, k = float(ctx.sim_time) + ctx.dt, self._keys
+        ctx.data.mocap_pos[self._mocap][:2] = (np.interp(t, k[:, 0], k[:, 1]),
+                                               np.interp(t, k[:, 0], k[:, 2]))
+"""
+
+
+def test_a_walker_holds_for_a_robot_that_slowed_to_a_creep_out_of_its_sight(tmp_path):
+    """The robot drives at 0.8 m/s behind a tall wall, slows to 0.19 m/s while still hidden, and
+    comes out creeping across the walker's way. The walker never saw it slow, so it has not seen it
+    give way: it holds for it as for any slow crosser, rather than going first into it."""
+    (tmp_path / "mover.py").write_text(MOVER)
+    wait, slowed, x_slow, fast, creep, y = 3.0, 4.3, -1.0, 0.8, 0.19, 0.7
+    keys = [[0.0, x_slow - fast * slowed, y], [slowed, x_slow, y],
+            [slowed + 40.0, x_slow + creep * 40.0, y]]
+    walker = _walker("w", -0.36, 1.14, {"steer": "none", "stop": True, "sidestep": False})
+    nav = walker["components"][0]["navigator"]
+    nav["goals"] = [list(START), *nav["goals"]]  # it stands `wait` s at its start first
+    nav["dwell"] = [0.0, wait, 0.0, 0.0, 0.0]
+    hide = {  # 2.2 m high, from x = -3.1 to -0.55 just above the robot's way
+        "box": {
+            "prefix": "hide_",
+            "pose": {"position": {"x": -1.825, "y": 0.95}},
+            "size": [2.55, 0.1, 2.2],
+            "motion": "static",
+        },
+        "name": "hide",
+    }
+    robot = {
+        "spawn_model": {
+            "model": "robot.xml",
+            "prefix": "r_",
+            "motion": "driven",
+            "pose": {"position": {"x": keys[0][1], "y": y}},
+        },
+        "name": "robot",
+    }
+    engine = _engine(
+        tmp_path, [walker, robot, hide, {"mover.py:Keyframed": {"body": "r_base", "keys": keys}}]
+    )
+    model, data = engine.ctx.model, engine.ctx.data
+    mine, its = _solid(engine, "w"), _solid(engine, "robot")
+    gap, arrived = np.inf, None
+    for k in range(int(19.0 / engine.ctx.dt)):
         engine.step()
         if k % 5 == 0:
             gap = min(

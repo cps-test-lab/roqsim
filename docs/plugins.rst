@@ -662,7 +662,8 @@ get to the crossing first, standing among them. Where only standing keeps ``marg
 the best left, once it has slowed to a crawl it is held, as for what is in its way, and sets off
 after the settle. A thing crossing slower than 0.2 m/s -- a robot creeping across -- is judged too,
 where it would come into the mover's corridor (nearer than its ``width``), the mover gets there
-first, and it has not slowed down for something within 3 s (as a walker giving way at a tie has): it
+first, and it has not been seen slowing for something -- in sight, within 3 s, since it last came
+into sight (as a walker giving way at a tie has; one that slowed behind a wall was not seen to): it
 slows or stands for it as for a faster crosser, rather than meeting it beside its body once it is in
 the corridor. Before a crosser slower than half its own speed, it never goes first by less than
 ``margin`` where it can still stop clear of it. A crosser already in the corridor it passes first

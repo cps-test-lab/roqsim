@@ -189,8 +189,12 @@ class CautionProbe:
         #: held once at a crawl, as for a crosser no speed keeps the margin for; held at once
         #: without ``decel``.
         self.stand: list | None = None
-        #: How fast each thing moved, over the last :data:`_GAVE_WAY_WINDOW`: thing -> [(t, speed)].
+        #: How fast each thing moved, over the last :data:`_SLOWING_WINDOW`: thing -> [(t, speed)].
         self._speeds: dict[int, list] = {}
+        #: How fast each thing moved while in sight, since it last came into sight and over the
+        #: last :data:`_GAVE_WAY_WINDOW` at most: thing -> [(t, speed)]. What it did out of sight
+        #: is not here, so a thing that slowed behind a wall does not read as giving way.
+        self._seen_speeds: dict[int, list] = {}
         #: ``(sim time, *_moving())`` of the tick last looked at.
         self._tick: tuple | None = None
         #: How long a blockage is treated as traffic that will clear. While the mover is inside
@@ -253,6 +257,9 @@ class CautionProbe:
         #: or ``None`` for a mover that perceives everything. A thing it does not perceive is not in
         #: its way unless it already reaches into its body: what touches it, it feels.
         self.perceived: set | None = None
+        #: The things in its sight this tick, set by its navigator with :attr:`perceived`, or
+        #: ``None`` for a mover that perceives everything.
+        self.in_sight: set | None = None
         #: The entity name of each thing that is an entity, by thing.
         self.owner_names: dict[int, str] = {}
 
@@ -352,6 +359,7 @@ class CautionProbe:
         self._front = None  # measured again at the run's first look
         self._track = {}
         self._speeds = {}
+        self._seen_speeds = {}
 
     def leg_ended(self) -> None:
         """The mover stands with nowhere to go -- a dwell, a goal reached -- so what a hold left is
@@ -640,17 +648,17 @@ class CautionProbe:
         """Whether ``thing`` has slowed by more than :data:`_SLOWING` within the last
         :data:`_SLOWING_WINDOW`."""
         seen = self._speeds.get(thing)
-        if not seen:
-            return False
-        now = seen[-1][0]
-        return max(v for t, v in seen if now - t <= _SLOWING_WINDOW) - seen[-1][1] > _SLOWING
+        return bool(seen) and max(v for _, v in seen) - seen[-1][1] > _SLOWING
 
     def _gave_way(self, thing: int) -> bool:
-        """Whether ``thing`` has slowed for something within the last :data:`_GAVE_WAY_WINDOW`:
-        its mean speed over the older half of it was :data:`_JUDGED` or more, or more than
-        :data:`_SLOWING` above its speed now, where one creeping along at its own pace has not. A
-        mean, not the top: a speed measured over a tick or two as it sets off reads high."""
-        seen = self._speeds.get(thing)
+        """Whether ``thing`` has been seen slowing for something within the last
+        :data:`_GAVE_WAY_WINDOW`: its mean speed over the older half of what the mover saw of it,
+        since it last came into sight, was :data:`_JUDGED` or more, or more than :data:`_SLOWING`
+        above its speed now, where one creeping along at its own pace has not. Only what was in
+        sight counts: a thing that slowed out of sight, behind a wall, has not been seen giving
+        way. A mean, not the top: a speed measured over a tick or two as it sets off reads
+        high."""
+        seen = self._seen_speeds.get(thing)
         if not seen:
             return False
         mid = (seen[0][0] + seen[-1][0]) / 2.0
@@ -904,14 +912,25 @@ class CautionProbe:
         for o in set(owners[counts].tolist()):
             velocity[o] = self._velocity(o, data.xpos[self._owner_body[o]][:2], now)
             if self.margin > 0.0:
+                speed = float(np.linalg.norm(velocity[o]))
                 seen = self._speeds.setdefault(o, [])
-                seen.append((now, float(np.linalg.norm(velocity[o]))))
-                while now - seen[0][0] > _GAVE_WAY_WINDOW:
+                seen.append((now, speed))
+                while now - seen[0][0] > _SLOWING_WINDOW:
                     seen.pop(0)
+                if self.in_sight is None or o in self.in_sight:
+                    shown = self._seen_speeds.setdefault(o, [])
+                    shown.append((now, speed))
+                    while now - shown[0][0] > _GAVE_WAY_WINDOW:
+                        shown.pop(0)
+                else:
+                    # Out of sight: what it does now the mover does not see, and what it saw
+                    # before is no record of a slowing it might see later.
+                    self._seen_speeds.pop(o, None)
         for o in list(self._track):
             if o not in velocity:
                 del self._track[o]
                 self._speeds.pop(o, None)
+                self._seen_speeds.pop(o, None)
         others, owners = others[counts], owners[counts]
         # Where a thing is in the corridor is where its body is, what can collide: a robot's base,
         # a walker's legs and hips, not its swinging arms. A thing nothing of which collides is
@@ -995,9 +1014,10 @@ class CautionProbe:
 _SLOWING = 0.1
 _SLOWING_WINDOW = 0.6
 
-#: How far back (s) a thing is looked at for having slowed for something (``_gave_way``): about
-#: the time between seeing a crosser and the crossing, so a walker that began to give way to the
-#: mover when it saw it still counts as giving way as the two come close.
+#: How far back (s) a thing is looked at for having slowed for something (``_gave_way``), and only
+#: while it has been in sight since: about the time between seeing a crosser and the crossing, so a
+#: walker that began to give way to the mover when it saw it still counts as giving way as the two
+#: come close. It is no memory of what went out of sight: that record ends when the thing does.
 _GAVE_WAY_WINDOW = 3.0
 
 #: Slower than this (m/s), a thing is judged from its motion only where it would come into the
