@@ -397,29 +397,49 @@ class DepthCameraPlugin(CameraPlugin):
             views["depth"] = (self._depth_cam_id, self._depth_intr)
         return views
 
+    #: Rendered endpoints that need no colour image: depth and what is made of it.
+    DEPTH_ONLY = frozenset({"depth", "depth_compressed", "registered_depth", "points"})
+    #: Rendered endpoints that need no depth view: the colour image in its two wire formats.
+    COLOR_ONLY = frozenset({"image", "image_compressed"})
+
     def _passes(self, ctx: SimContext | None) -> dict[str, set[str]]:
         """Depth through the depth view (or the colour one, when they are one camera), and
-        registered depth through the colour view while something asks for it."""
+        registered depth through the colour view while something asks for it.
+
+        A pass nobody asks for this tick is not drawn: depth while only colour is asked for, and,
+        where depth renders through the colour camera, the colour image while only depth is. A
+        device with a depth camera of its own keeps drawing colour, whose frame stamps the tick.
+        With no *ctx*, every image the camera may ever ask for.
+        """
         passes = super()._passes(ctx)
-        if self._depth_cam_id != self._cam_id:
-            passes["depth"] = {"depth"}
-        else:
-            passes["color"].add("depth")
         if ctx is None:
-            asked = self.registered_depth
+            need_rgb, need_depth, registered = True, True, self.registered_depth
         else:
-            asked = self._registered_ep is not None and self._asked_for(self._registered_ep)
-        if asked:
+            need_rgb = self._asks_beyond(ctx, self.DEPTH_ONLY)
+            need_depth = self._asks_beyond(ctx, self.COLOR_ONLY | {"registered_depth"})
+            registered = self._registered_ep is not None and self._asked_for(self._registered_ep)
+        if self._depth_cam_id != self._cam_id:
+            passes["depth"] = {"depth"} if need_depth else set()
+        else:
+            colour = {"rgb"} if need_rgb else set()
+            if need_depth:
+                colour.add("depth")
+            passes["color"] = colour or {"rgb"}
+        if registered:
             passes["color"].add("depth")
         return passes
 
     def _capture_extra(self, ctx: SimContext, frames) -> None:
         colour = frames
         if self._depth_cam_id != self._cam_id:
-            frames = self._frames["depth"]
-        depth = frames.render_depth(ctx.data)
-        self._depth, self._invalid = self._clipped(depth)
+            frames = self._frames.get("depth")
         self._depth_wire = None  # a new frame invalidates the encoded copy of the last one
+        if frames is not None and frames.drawn("depth"):
+            depth = frames.render_depth(ctx.data)
+            self._depth, self._invalid = self._clipped(depth)
+        else:
+            # Not drawn this tick (nobody asked for depth): nothing, never the last tick's depth.
+            self._depth, self._invalid = None, None
         if self._registered_ep is not None and self._asked_for(self._registered_ep):
             registered = colour.render_depth(ctx.data)
             if self._dist_map is not None:
