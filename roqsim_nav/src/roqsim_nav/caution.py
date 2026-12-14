@@ -61,6 +61,7 @@ from roqsim import raycast
 from roqsim.presence import entity_geoms, subtree_geom_ids
 
 from .control import STOPPED
+from .perception import GRACE
 
 #: The probe's own tuning, as it appears in a navigator's ``avoidance:`` block. Named so the
 #: navigator can tell a probe setting from one of the three capabilities and refuse a typo in
@@ -193,8 +194,11 @@ class CautionProbe:
         self._speeds: dict[int, list] = {}
         #: How fast each thing moved while in sight, since it last came into sight and over the
         #: last :data:`_GAVE_WAY_WINDOW` at most: thing -> [(t, speed)]. What it did out of sight
-        #: is not here, so a thing that slowed behind a wall does not read as giving way.
+        #: is not here, so a thing that slowed behind a wall does not read as giving way; out of
+        #: sight no longer than perception's ``GRACE``, the record stands, as the sighting does.
         self._seen_speeds: dict[int, list] = {}
+        #: When each thing was last in sight, for :data:`~roqsim_nav.perception.GRACE`.
+        self._last_seen: dict[int, float] = {}
         #: ``(sim time, *_moving())`` of the tick last looked at.
         self._tick: tuple | None = None
         #: How long a blockage is treated as traffic that will clear. While the mover is inside
@@ -360,6 +364,7 @@ class CautionProbe:
         self._track = {}
         self._speeds = {}
         self._seen_speeds = {}
+        self._last_seen = {}
 
     def leg_ended(self) -> None:
         """The mover stands with nowhere to go -- a dwell, a goal reached -- so what a hold left is
@@ -578,8 +583,9 @@ class CautionProbe:
         speed, where it can still stop clear of it, the most of those that let the other get to the
         crossing first: it never goes first by less than ``margin`` before a slower crosser it can
         wait for, slowing, standing where that keeps the most, until it has passed. Where it gets
-        to the crossing first (:meth:`_first`) and the other is slowing, it walks on. What stands,
-        or goes along its way, is the corridor's to meet."""
+        to the crossing first (:meth:`_first`) and the other is slowing, it walks on; for a crosser
+        slower than :data:`_JUDGED`, only a slowing the mover saw counts. What stands, or goes
+        along its way, is the corridor's to meet."""
         o = np.asarray(origin, dtype=float)
         velocity = self._tick[4] if self._tick is not None else {}
         if not velocity:
@@ -608,7 +614,7 @@ class CautionProbe:
             here = math.atan2(float(d[1]), float(d[0]))
             back = way.at(np.array([speed * t_now]))[0] - d * speed * t_now
             first = self._first({"xy": xy, "v": v}, back, here, speed)
-            if first and self._slowing(thing):
+            if first and self._slowing(thing, seen=slow):
                 # It gets there first and the other is giving way to it: it keeps going first,
                 # as the one ahead does between two people, rather than both giving way alike.
                 continue
@@ -644,11 +650,20 @@ class CautionProbe:
         stop = way.at(np.array([s_stop]))[0]
         return way.closest(xy - (stop - way.pts[0]), v, 0.0, self.horizon)[0] >= self.width
 
-    def _slowing(self, thing: int) -> bool:
+    def _slowing(self, thing: int, seen: bool = False) -> bool:
         """Whether ``thing`` has slowed by more than :data:`_SLOWING` within the last
-        :data:`_SLOWING_WINDOW`."""
-        seen = self._speeds.get(thing)
-        return bool(seen) and max(v for _, v in seen) - seen[-1][1] > _SLOWING
+        :data:`_SLOWING_WINDOW`; with ``seen``, judged only from the speeds the mover saw of it
+        (:meth:`_gave_way`'s record), as for a crosser slower than :data:`_JUDGED`: one that slowed
+        out of sight has not been seen slowing."""
+        if seen:
+            shown = self._seen_speeds.get(thing) or []
+            if not shown:
+                return False
+            now = shown[-1][0]
+            recent = [v for t, v in shown if now - t <= _SLOWING_WINDOW]
+            return max(recent) - shown[-1][1] > _SLOWING
+        speeds = self._speeds.get(thing)
+        return bool(speeds) and max(v for _, v in speeds) - speeds[-1][1] > _SLOWING
 
     def _gave_way(self, thing: int) -> bool:
         """Whether ``thing`` has been seen slowing for something within the last
@@ -922,15 +937,20 @@ class CautionProbe:
                     shown.append((now, speed))
                     while now - shown[0][0] > _GAVE_WAY_WINDOW:
                         shown.pop(0)
-                else:
-                    # Out of sight: what it does now the mover does not see, and what it saw
-                    # before is no record of a slowing it might see later.
+                    self._last_seen[o] = now
+                elif now - self._last_seen.get(o, -math.inf) > GRACE:
+                    # Out of sight longer than a moment (perception's GRACE, a tick or a leg
+                    # swinging through the line): what it does now the mover does not see, and
+                    # what it saw before is no record of a slowing it might see later. Within
+                    # the moment, the record stands but takes nothing it did not see.
                     self._seen_speeds.pop(o, None)
+                    self._last_seen.pop(o, None)
         for o in list(self._track):
             if o not in velocity:
                 del self._track[o]
                 self._speeds.pop(o, None)
                 self._seen_speeds.pop(o, None)
+                self._last_seen.pop(o, None)
         others, owners = others[counts], owners[counts]
         # Where a thing is in the corridor is where its body is, what can collide: a robot's base,
         # a walker's legs and hips, not its swinging arms. A thing nothing of which collides is

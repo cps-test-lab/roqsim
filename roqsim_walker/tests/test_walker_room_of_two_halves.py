@@ -239,6 +239,73 @@ def test_a_walker_holds_for_a_robot_that_slowed_to_a_creep_out_of_its_sight(tmp_
     assert arrived is not None, "the walker never arrived once the robot had passed"
 
 
+def test_a_walker_does_not_read_a_slowing_it_did_not_see_as_giving_way(tmp_path):
+    """A robot drives north at 0.8 m/s behind a tall wall, slows to 0.19 m/s while hidden, and
+    comes out creeping towards the walker's way, the walker walking east and getting there first.
+    It never saw the robot slow, so the robot is not slowing for it as far as it can tell: soon
+    after the robot is perceived it slows for it, rather than speeding up as if the robot were
+    giving way."""
+    (tmp_path / "mover.py").write_text(MOVER)
+    slowed, y_slow, fast, creep = 3.0, -0.75, 0.8, 0.19
+    keys = [[0.0, 0.0, y_slow - fast * slowed], [slowed, 0.0, y_slow],
+            [slowed + 40.0, 0.0, y_slow + creep * 40.0]]
+    walker = {
+        "walker": {"walker": "MaleVisitorWalk", "pose": {"position": {"x": -4.5, "y": 0.0}}},
+        "name": "w",
+        "components": [
+            {
+                "navigator": {
+                    "output": "walker",
+                    "speed": 1.14,
+                    "route_mode": "exact",
+                    "goals": [[4.0, 0.0]],
+                    "avoidance": {"steer": "none", "stop": True, "sidestep": False},
+                }
+            }
+        ],
+    }
+    hide = {  # 2.2 m high, from x = -2.05 to -0.35 beside the walker's way
+        "box": {
+            "prefix": "hide_",
+            "pose": {"position": {"x": -1.2, "y": -0.6}},
+            "size": [1.7, 0.1, 2.2],
+            "motion": "static",
+        },
+        "name": "hide",
+    }
+    robot = {
+        "spawn_model": {
+            "model": "robot.xml",
+            "prefix": "r_",
+            "motion": "driven",
+            "pose": {"position": {"x": 0.0, "y": keys[0][2]}},
+        },
+        "name": "robot",
+    }
+    engine = _engine(
+        tmp_path, [walker, robot, hide, {"mover.py:Keyframed": {"body": "r_base", "keys": keys}}]
+    )
+    body = _body(engine, "w")
+    xs = {}
+    for k in range(int(4.5 / engine.ctx.dt)):
+        engine.step()
+        if k % 5 == 0:
+            xs[round(float(engine.ctx.sim_time), 2)] = float(engine.ctx.data.xpos[body][0])
+    times = sorted(xs)
+
+    def speed(t):  # over 0.1 s ending at t
+        a = min(times, key=lambda u: abs(u - t + 0.1))
+        b = min(times, key=lambda u: abs(u - t))
+        return (xs[b] - xs[a]) / (b - a)
+
+    # By 3.35 s the robot has been in sight long enough to be perceived. 0.6 s on, the walker is
+    # slowing for it; one that read the robot's unseen slowing as giving way speeds up instead.
+    at, later = speed(3.35), speed(3.95)
+    assert later < at - 0.1, (
+        f"the walker went from {at:.2f} to {later:.2f} m/s for a robot it never saw slow down"
+    )
+
+
 def _person(name, x, y):
     """Someone standing: a walker whose navigator never moves it."""
     return {

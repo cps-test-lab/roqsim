@@ -503,7 +503,8 @@ stack of its own and they carry on around it.
 **Routes.** ``route_mode: plan`` (the default) runs A\* between the given points -- they are goals.
 ``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing that
 routes around anything, for replaying a recorded or scripted trajectory. A mover a model steers
-(``avoidance.steer``) cannot walk one, and a world asking for it is refused at load: the model
+(``avoidance.steer``: ``orca``, ``give_way`` or any other) cannot walk one, and a world asking for
+it is refused at load: the model
 pushes it off the given legs, and with no planner nothing takes it back round a wall or a body it
 was pushed past. Steer it on ``route_mode: plan`` with ``tracker: pure_pursuit``, which plans round
 the walls and passes each point on crossing it. A goal inside the body of something standing is
@@ -663,10 +664,12 @@ the best left, once it has slowed to a crawl it is held, as for what is in its w
 after the settle. A thing crossing slower than 0.2 m/s -- a robot creeping across -- is judged too,
 where it would come into the mover's corridor (nearer than its ``width``), the mover gets there
 first, and it has not been seen slowing for something -- in sight, within 3 s, since it last came
-into sight (as a walker giving way at a tie has; one that slowed behind a wall was not seen to): it
-slows or stands for it as for a faster crosser, rather than meeting it beside its body once it is in
-the corridor. Before a crosser slower than half its own speed, it never goes first by less than
-``margin`` where it can still stop clear of it. A crosser already in the corridor it passes first
+into sight, a moment out of it no longer than perception's ``GRACE`` not ending that (as a walker
+giving way at a tie has; one that slowed behind a wall was not seen to). Where it gets there first,
+such a crosser counts as slowing for it only from a slowing it saw. It slows or stands for it as for
+a faster crosser, rather than meeting it beside its body once it is in the corridor. Before a
+crosser slower than half its own speed, it never goes first by less than ``margin`` where it can
+still stop clear of it. A crosser already in the corridor it passes first
 only with ``margin`` to spare, and otherwise stands ``wait_gap`` short of it. While a model steers
 the mover, the model judges what crosses, and ``margin`` is not read. The ``walker`` output declares
 ``margin: 0.8``. A ``margin`` without ``decel`` would do nothing, and is refused at load; a world
