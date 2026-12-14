@@ -20,6 +20,7 @@ headless node. Hence :func:`select_offscreen_gl` is called from
 from __future__ import annotations
 
 import logging
+import math
 import os
 
 from . import env
@@ -62,6 +63,21 @@ _PYOPENGL_BACKENDS = ("egl", "osmesa")
 #: :func:`render_node`) it describes one specific mistake and nothing else -- see
 #: :func:`gpu_without_render_node`.
 _NVIDIA_CONTROL = "/dev/nvidiactl"
+
+#: llvmpipe's rasteriser threads. Unset, Mesa starts one per CPU the process can see -- every core
+#: of the node -- whatever share of them a CPU limit lets it run on. In a container limited to a few
+#: of a many-core node's CPUs the threads then mostly wait for one another, and a frame costs about
+#: twice the CPU it needs. The count changes no pixel: llvmpipe draws each tile alone.
+_RASTER_THREADS = "LP_NUM_THREADS"
+
+#: Where a cgroup states this process's CPU limit: v2's ``cpu.max`` (``<quota> <period>``, or
+#: ``max <period>`` for none), v1's ``cfs_quota_us`` (``-1`` for none) and ``cfs_period_us``.
+_CGROUP_V2_CPU_MAX = "/sys/fs/cgroup/cpu.max"
+_CGROUP_V1_QUOTA = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"
+_CGROUP_V1_PERIOD = "/sys/fs/cgroup/cpu/cpu.cfs_period_us"
+
+#: The thread count :func:`select_raster_threads` set, or ``None`` when it set none.
+_threads_chosen: int | None = None
 
 #: What :func:`select_offscreen_gl` decided, or ``None`` when it deferred to a value that was
 #: already set. Recorded because the two cannot be told apart afterwards: ``MUJOCO_GL=osmesa``
@@ -192,3 +208,76 @@ def select_offscreen_gl() -> str | None:
             _RENDER_NODE_PREFIX,
         )
     return backend
+
+
+def _read(path: str) -> str | None:
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def cgroup_cpu_limit() -> float | None:
+    """The CPUs this process's cgroup lets it use (quota over period), or ``None`` without a limit.
+
+    A limit that cannot be read is no limit: the CPUs the process can see then stand.
+    """
+    v2 = _read(_CGROUP_V2_CPU_MAX)
+    if v2:
+        quota, _, period = v2.partition(" ")
+        if quota != "max" and period:
+            try:
+                return int(quota) / int(period)
+            except ValueError:
+                return None
+        return None
+    quota, period = _read(_CGROUP_V1_QUOTA), _read(_CGROUP_V1_PERIOD)
+    try:
+        q, p = int(quota or ""), int(period or "")
+    except ValueError:
+        return None
+    return q / p if q > 0 and p > 0 else None
+
+
+def cpu_budget() -> int:
+    """The CPUs this process may use: those it may run on, fewer where a cgroup limit says so.
+
+    A fractional limit rounds up -- half a CPU still runs one thread -- and the budget is at least 1.
+    """
+    try:
+        visible = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        visible = os.cpu_count() or 1
+    limit = cgroup_cpu_limit()
+    if limit is not None:
+        visible = min(visible, math.ceil(limit - 1e-9))
+    return max(1, visible)
+
+
+def select_raster_threads() -> int | None:
+    """Give llvmpipe as many rasteriser threads as this process has CPUs, where nobody chose.
+
+    Sets ``LP_NUM_THREADS`` to :func:`cpu_budget` when it is unset, so that a software-rendered
+    camera in a container limited to a few CPUs does not start a thread per core of the node (see
+    :data:`_RASTER_THREADS`). Mesa reads it when it creates its first context, which is after this
+    runs at ``import roqsim``. An explicit value -- ``0`` included -- is honoured, as is
+    ``ROQSIM_NO_GL_SELECT``. On a GPU the variable is never read. Returns the count it set, or
+    ``None`` when it set none; idempotent.
+    """
+    global _threads_chosen
+    if env.get(_OPT_OUT) or os.environ.get(_RASTER_THREADS, "") != "":
+        return None
+    _threads_chosen = cpu_budget()
+    os.environ[_RASTER_THREADS] = str(_threads_chosen)
+    return _threads_chosen
+
+
+def raster_threads() -> int | None:
+    """The rasteriser thread count in effect for llvmpipe (``LP_NUM_THREADS``), or ``None`` where it
+    is unset and Mesa counts the CPUs itself."""
+    value = os.environ.get(_RASTER_THREADS, "")
+    try:
+        return int(value) if value != "" else None
+    except ValueError:
+        return None
