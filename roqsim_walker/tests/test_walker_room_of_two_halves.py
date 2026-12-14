@@ -196,8 +196,11 @@ def test_a_walker_holds_for_a_robot_that_slowed_to_a_creep_out_of_its_sight(tmp_
     give way: it holds for it as for any slow crosser, rather than going first into it."""
     (tmp_path / "mover.py").write_text(MOVER)
     wait, slowed, x_slow, fast, creep, y = 3.0, 4.3, -1.0, 0.8, 0.19, 0.7
-    keys = [[0.0, x_slow - fast * slowed, y], [slowed, x_slow, y],
-            [slowed + 40.0, x_slow + creep * 40.0, y]]
+    keys = [
+        [0.0, x_slow - fast * slowed, y],
+        [slowed, x_slow, y],
+        [slowed + 40.0, x_slow + creep * 40.0, y],
+    ]
     walker = _walker("w", -0.36, 1.14, {"steer": "none", "stop": True, "sidestep": False})
     nav = walker["components"][0]["navigator"]
     nav["goals"] = [list(START), *nav["goals"]]  # it stands `wait` s at its start first
@@ -247,8 +250,11 @@ def test_a_walker_does_not_read_a_slowing_it_did_not_see_as_giving_way(tmp_path)
     giving way."""
     (tmp_path / "mover.py").write_text(MOVER)
     slowed, y_slow, fast, creep = 3.0, -0.75, 0.8, 0.19
-    keys = [[0.0, 0.0, y_slow - fast * slowed], [slowed, 0.0, y_slow],
-            [slowed + 40.0, 0.0, y_slow + creep * 40.0]]
+    keys = [
+        [0.0, 0.0, y_slow - fast * slowed],
+        [slowed, 0.0, y_slow],
+        [slowed + 40.0, 0.0, y_slow + creep * 40.0],
+    ]
     walker = {
         "walker": {"walker": "MaleVisitorWalk", "pose": {"position": {"x": -4.5, "y": 0.0}}},
         "name": "w",
