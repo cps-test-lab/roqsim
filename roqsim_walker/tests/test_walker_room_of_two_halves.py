@@ -245,9 +245,8 @@ def test_a_walker_holds_for_a_robot_that_slowed_to_a_creep_out_of_its_sight(tmp_
 def test_a_walker_does_not_read_a_slowing_it_did_not_see_as_giving_way(tmp_path):
     """A robot drives north at 0.8 m/s behind a tall wall, slows to 0.19 m/s while hidden, and
     comes out creeping towards the walker's way, the walker walking east and getting there first.
-    It never saw the robot slow, so the robot is not slowing for it as far as it can tell: soon
-    after the robot is perceived it slows for it, rather than speeding up as if the robot were
-    giving way."""
+    The walker judges the robot by the velocity it perceives, and reads no giving way into it:
+    soon after the robot is perceived it slows for it, rather than speeding up to pass ahead."""
     (tmp_path / "mover.py").write_text(MOVER)
     slowed, y_slow, fast, creep = 3.0, -0.75, 0.8, 0.19
     keys = [
