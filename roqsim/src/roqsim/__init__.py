@@ -9,10 +9,12 @@ from __future__ import annotations
 # command line at all), the tools, and pytest. See roqsim.gl for why unset is the dangerous value.
 #
 # Yes, this mutates os.environ at import. It is the only point that can act in time, it never
-# overrides an explicit MUJOCO_GL, it is idempotent, and ROQSIM_NO_GL_SELECT=1 opts out.
-from .gl import select_offscreen_gl
+# overrides an explicit MUJOCO_GL, it is idempotent, and ROQSIM_NO_GL_SELECT=1 opts out. The
+# rasteriser's thread count is chosen with it, before any GL context exists (roqsim.gl).
+from .gl import select_offscreen_gl, select_raster_threads
 
 select_offscreen_gl()
+select_raster_threads()
 
 from .config import (
     SimConfig,

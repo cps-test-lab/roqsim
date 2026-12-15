@@ -525,17 +525,20 @@ def check_gl_backend() -> None:
 _gl_logged = False
 
 #: Every GL context this process's renderers bound, each distinct one once, in the order met:
-#: ``{"backend", "device", "software"}``. What :func:`bound_gl_record` hands out.
+#: ``{"backend", "device", "software", "threads"}``. What :func:`bound_gl_record` hands out.
 _gl_bound: list[dict] = []
 
 
 def bound_gl_record() -> list[dict]:
     """The GL contexts this process's renderers bound, ``[]`` while none has been built.
 
-    Each is ``{"backend": "egl", "device": "llvmpipe (LLVM 20.1.2, 256 bits)", "software": True}``:
-    the backend ``import mujoco`` bound (:func:`bound_gl_backend`), the device string of the context
-    (:func:`bound_gl_device`, ``""`` where it could not be read) and whether that device is a CPU
-    rasteriser (:func:`software_rendered`; ``None`` without a device string).
+    Each is ``{"backend": "egl", "device": "llvmpipe (LLVM 20.1.2, 256 bits)", "software": True,
+    "threads": 4}``: the backend ``import mujoco`` bound (:func:`bound_gl_backend`), the device
+    string of the context (:func:`bound_gl_device`, ``""`` where it could not be read), whether that
+    device is a CPU rasteriser (:func:`software_rendered`; ``None`` without a device string), and for
+    a CPU rasteriser its thread count (:func:`roqsim.gl.raster_threads`; ``None`` where Mesa counted
+    the CPUs itself, and on a GPU). The thread count changes no pixel, so a comparison of devices
+    leaves it out (:func:`roqsim.rebuild.gl_comparison`); it says what the frames cost.
 
     Two sets of frames of the same world and state are pixel-identical only when drawn on the same
     kind of device, so a recording keeps this (``gl`` in its provenance) and ``roqsim rebuild``
@@ -625,15 +628,19 @@ def _log_gl_once() -> None:
     not be met with silence the second time. Every distinct context is also kept for
     :func:`bound_gl_record`.
     """
+    from .gl import raster_threads
+
     global _gl_logged
     device = bound_gl_device()
+    software = (
+        # OSMesa has no GPU path at all; its device string varies by build.
+        True if bound_gl_backend() == "osmesa" else (software_rendered(device) if device else None)
+    )
     row = {
         "backend": bound_gl_backend() or "",
         "device": device,
-        # OSMesa has no GPU path at all; its device string varies by build.
-        "software": True
-        if bound_gl_backend() == "osmesa"
-        else (software_rendered(device) if device else None),
+        "software": software,
+        "threads": raster_threads() if software else None,
     }
     if row not in _gl_bound:
         _gl_bound.append(row)

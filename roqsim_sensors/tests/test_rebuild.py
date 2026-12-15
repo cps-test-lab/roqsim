@@ -339,3 +339,21 @@ def test_the_recording_and_the_rebuild_say_what_they_drew_on(recorded, capsys):
     gl = json.loads(capsys.readouterr().out)["gl"]
     # Drawn in the process that drew the run, so on the same device.
     assert gl["run"] == run_gl and gl["rebuild"] and gl["same_device"] is True
+
+
+def test_a_stream_alone_draws_only_the_pass_it_needs_and_is_the_runs_frame(recorded):
+    """Depth alone draws no colour image and colour alone no depth: the OAK-D renders its depth
+    through the colour camera, so each pass can be left out, and what is drawn is the run's."""
+    path, live = recorded
+    with open_streams(path) as streams:
+        camera = streams._plugins["oakd"]
+        eps = {e.name: e for e in streams._ctx.interface.all() if e.producer == "oakd"}
+        for name, other, skipped in (("depth", "image", "rgb"), ("image", "depth", "depth")):
+            seen = 0
+            for frame in streams.frames(streams.select([f"oakd/{name}"]), rate=25):
+                want = live[round(frame.sim_time, 9)][name]
+                assert frame.payload.data.tobytes() == want.tobytes()
+                assert not camera._frames["color"].drawn(skipped), f"{skipped} drawn for {name}"
+                assert eps[other].read() is None
+                seen += 1
+            assert seen == len(live) > 10

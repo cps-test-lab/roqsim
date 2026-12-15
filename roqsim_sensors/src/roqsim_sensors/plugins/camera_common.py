@@ -292,8 +292,8 @@ class CameraPlugin(Plugin):
     #: Whether this camera's colour stream is worth publishing by default. A device that images
     #: something other than colour -- a label camera, whose colour frame duplicates whatever RGB
     #: sensor already looks through the same MJCF camera -- sets this False, and a world turns the
-    #: stream back on with ``color: true``. The render itself is unconditional (it is one pass and
-    #: every subclass's extra pass runs off it); what this decides is whether anyone is offered it.
+    #: stream back on with ``color: true``. It decides whether anyone is offered the stream, not
+    #: whether the colour view is drawn: that follows what is asked for (``_passes``).
     PUBLISHES_COLOR = True
 
     DEFAULT_CAMERA = "camera"
@@ -472,7 +472,8 @@ class CameraPlugin(Plugin):
     def _passes(self, ctx: SimContext | None) -> dict[str, set[str]]:
         """The images each pass draws at this tick; with no *ctx*, every image it may ever ask for.
 
-        The colour frame is always drawn: every subclass's extra output comes off the same render.
+        The colour view is always drawn, since its frame stamps the tick; a subclass whose extra
+        output comes off that view may leave its colour image out while nobody asks for it.
         """
         return {"color": {"rgb"}}
 
@@ -668,11 +669,26 @@ class CameraPlugin(Plugin):
             view.take()  # consumed here, not by the next post_step
         self._consume(ctx, {k: f for k, f in zip(plan, drawn, strict=True)})
 
+    def _asks_beyond(self, ctx: SimContext, names: frozenset[str]) -> bool:
+        """Whether a consumer asks, now, for a rendered endpoint of this camera outside *names*.
+
+        What decides whether a pass is drawn: a pass is skipped only while every endpoint asked for
+        is one that needs nothing of it. An endpoint a subclass adds is outside every such set, so
+        it keeps every pass drawn until it says otherwise.
+        """
+        return any(self._asked_for(ep) for ep in self._rendered if ep.name not in names)
+
     def _consume(self, ctx: SimContext, frames: dict[str, Frame]) -> None:
         """Turn one snapshot's frames into this camera's streams."""
         colour = frames["color"]
         self._stamp = float(colour.sim_time)
         self._frames = {k: Passes(f) for k, f in frames.items()}
+        if not self._frames["color"].drawn("rgb"):
+            # Nobody asked for colour this tick (a depth camera's _passes): no colour frame, so a
+            # colour endpoint answers "nothing" rather than an earlier tick's pixels.
+            self._color_frame = None
+            self._capture_extra(ctx, self._frames["color"])
+            return
         rgb = self._frames["color"].render(ctx.data)
         if self._dist_map is not None:
             # Here, not in the endpoint's read(): `image` and `image_compressed` are two lazy
@@ -762,6 +778,10 @@ class Passes:
 
     def __init__(self, frame: Frame) -> None:
         self.frame = frame
+
+    def drawn(self, kind: str) -> bool:
+        """Whether the *kind* image was drawn for this tick."""
+        return self.frame.image(kind) is not None
 
     def _image(self, kind: str) -> np.ndarray:
         image = self.frame.image(kind)

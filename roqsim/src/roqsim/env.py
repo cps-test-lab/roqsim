@@ -52,7 +52,7 @@ VARIABLES: dict[str, str] = {
     "ROQSIM_GLTF_VALIDATOR": "'required' makes the glTF tests fail when the Khronos validator is absent",
     "ROQSIM_LOG_FORMAT": "the log line format: plain or stamped",
     "ROQSIM_NO_GL_PRELOAD": "do not preload libGLEW for a viewer window",
-    "ROQSIM_NO_GL_SELECT": "leave the offscreen GL backend to MuJoCo's own default",
+    "ROQSIM_NO_GL_SELECT": "leave the offscreen GL backend and llvmpipe's thread count to their defaults",
     "ROQSIM_RECORD": "record the run to this .mcap file",
     "ROQSIM_RECORD_EXCLUDE": "bodies and joints left out of the recording's decoded channels",
     "ROQSIM_RECORD_TRACKS": "bodies and joints the recording's decoded channels carry",
