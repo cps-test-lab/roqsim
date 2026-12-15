@@ -651,33 +651,36 @@ that of a stop in the gap left, and never stood for. Once the way has cleared an
 has passed, the speed rises to the set speed with the time constant ``tau``.
 
 **A crosser seen coming** is ``margin``. Without it (the default) a mover judges a crosser only once
-it is in its corridor, by who reaches the crossing first. With it, it judges every thing it
-perceives that moves across its way, before it is in the corridor: the mover going along its route
-ahead, round its turns as the corridor follows it, and the thing going on as it goes, the least
-distance, centre to centre, the two would come to within ``horizon`` seconds. Where that is at least
-``margin`` it walks on, going first or letting the other pass well ahead; where it is not, it takes
-the highest speed that keeps ``margin``, the crosser then passing ahead of it, and slows to it at
-``decel`` from the speed it has, rather than at once. Where no speed keeps ``margin`` it takes the
-one that keeps the most, but before a slower crosser (below) the most of those letting the crosser
-get to the crossing first, standing among them. Where only standing keeps ``margin``, or standing is
-the best left, once it has slowed to a crawl it is held, as for what is in its way, and sets off
-after the settle. A thing crossing slower than 0.2 m/s -- a robot creeping across -- is judged too,
-where it would come into the mover's corridor (nearer than its ``width``), the mover gets there
-first, and it has not been seen slowing for something -- in sight, within 3 s, since it last came
-into sight, a moment out of it no longer than perception's ``GRACE`` not ending that (as a walker
-giving way at a tie has; one that slowed behind a wall was not seen to). Where it gets there first,
-such a crosser counts as slowing for it only from a slowing it saw. Only a mover that gives way to
-crossers itself -- one that perceives, stops and has a ``margin``, as a walker does (the navigator's
-``gives_way``) -- can be giving way, or slowing for the mover, at any speed: a robot that slows is
-never taken so, and a robot slowing to a creep is waited for. What was seen is brought up every tick
-the mover looks, standing at a dwell or a goal included, so a gap out of sight while it stood ends
-it. It slows or stands for it as for a faster crosser, rather than meeting it beside its body once
-it is in the corridor. Before a crosser slower than half its own speed, it never goes first by less
-than ``margin`` where it can still stop clear of it. A crosser already in the corridor it passes
-first only with ``margin`` to spare, and otherwise stands ``wait_gap`` short of it. While a model
-steers the mover, the model judges what crosses, and ``margin`` is not read. The ``walker`` output
-declares ``margin: 0.8``. A ``margin`` without ``decel`` would do nothing, and is refused at load; a
-world that sets ``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
+it is in its corridor, by who reaches the crossing first. With it, it judges a crosser before it is
+in the corridor by one model. Both bodies are discs: the mover's of radius r_m, half its ``width``;
+the crosser's of radius r_o, how far its body reaches from its root in the plane, measured when the
+mover first meets it. A crosser is a thing the mover perceives (:mod:`roqsim_nav.perception`, from
+its ``eye_height`` within ``fov``, after ``reaction``, kept in mind ``memory``), moving at least
+v_min = 0.05 m/s, more across the mover's way than half as fast along it, and drawing nearer. With
+p and u the crosser's position and perceived velocity, held constant, and x_v(t) the mover along
+its route from where it is, changing from its pace to the speed v at ``decel`` and holding it, the
+predicted clearance at speed v is the least gap between the discs within the horizon H:
+
+.. math::
+
+   d(v) = \min_{0 \le t \le H} \lVert p + u\,t - x_v(t) \rVert - (r_m + r_o)
+
+The mover walks on where d(v_set) >= s, the safety gap ``margin``; otherwise it takes the highest v
+between standing and v_set with d(v) >= s, and where none keeps it, the v with the greatest d(v),
+easing to it at ``decel``. Standing is judged where the mover would stop, not where it is. At a tie
+-- both would reach where their ways cross within 0.1 s of each other -- the one with the other on
+its left goes first, as people do. A crosser that gives way shows it in its velocity; nothing else
+is read for it, a robot and a walker alike. Its parameters are s (``margin``), H (``horizon``),
+v_min and the stopping rate (``decel``), and what is perceived follows perception's own
+(``reaction``, ``memory``, and ``GRACE``, a moment out of sight that does not restart a sighting).
+Where only standing keeps ``margin``, or standing keeps the most, once it has slowed to a crawl it
+is held, as for what is in its way, and sets off after the settle. A crosser already in the corridor
+it passes first only where d(v_set) >= s by the same function, and otherwise stands ``wait_gap``
+short of it. While a model steers the mover, the model judges what crosses, and ``margin`` is not
+read. The ``walker`` output declares ``margin: 0.4``: 0.8 m centre to centre between a person
+(0.23 m) and a TurtleBot (0.164 m), the predicted distance at which pedestrians keep going first
+before a robot. A ``margin`` without ``decel`` would do nothing, and is refused at load; a world
+that sets ``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
 
 .. code-block:: yaml
 
@@ -688,7 +691,7 @@ world that sets ``decel: 0`` and no ``margin`` takes no ``margin`` from its embo
      wait_gap: 0.85      # m: ...and this short of a mover crossing ahead (default: stop_gap)
      clear_time: 0.39    # s: the way stays clear this long before it walks off
      tau: 0.54           # s: walking off, its speed rises with this time constant (0: at once)
-     margin: 0.8         # m: a crosser passes no nearer, as predicted, or it slows to let it go first
+     margin: 0.4         # m: the predicted gap, edge to edge, it keeps from a crosser, or it slows
 
 While a model steers the mover (``steer``), the probe looks only ``lookahead`` ahead, whatever
 ``horizon`` says, and stands ``stop_gap`` short of a mover crossing as of anything else, not

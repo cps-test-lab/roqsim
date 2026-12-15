@@ -22,7 +22,7 @@ import pytest
 from roqsim.config import load_config_from_dict
 from roqsim.engine import Engine
 from roqsim.plugin import PluginError
-from roqsim_nav.caution import CautionProbe, is_dynamic_body, subtree_geoms
+from roqsim_nav.caution import CautionProbe, _Way, is_dynamic_body, subtree_geoms
 from roqsim_nav.plugins.navigator import AVOIDANCE_SCHEMA
 
 DATA = Path(__file__).parent / "data"
@@ -1274,77 +1274,41 @@ def test_one_going_its_way_as_fast_does_not_hold_it_and_a_slower_one_does(
 
 
 def test_a_slow_crosser_aimed_at_the_mover_itself_is_judged_without_raising():
-    """A robot creeping at 0.16 m/s straight at the mover from beside it, in sight for the last
-    3 s at that pace (so it has not been seen slowing, and a robot gives way to no one): at every
-    speed tried the mover gets there first, standing included, so none lets the robot go first. It
-    takes the speed that keeps the most rather than choosing among none."""
-    probe = CautionProbe({"margin": 0.8, "decel": 1.0, "width": 0.46, "horizon": 3.0})
+    """A robot creeping at 0.16 m/s straight at the mover from beside it: no speed tried keeps the
+    margin, so the mover takes the one with the greatest clearance rather than choosing among
+    none, and reports the crosser."""
+    probe = CautionProbe({"margin": 0.4, "decel": 1.0, "width": 0.46, "horizon": 3.0})
     probe.pace = 1.14
     xy, v = np.array([0.0, 0.1]), np.array([0.0, -0.16])
     probe._tick = (0.0, None, None, None, {1: v})
     probe._track = {1: [(0.0, xy)]}
-    # What `_gave_way` and a slow crosser's `_slowing` read: the speeds seen of it.
-    probe._seen_speeds = {1: [(t, 0.16) for t in np.linspace(-3.0, 0.0, 31)]}
-    probe.yielders = set()
-    assert probe._first({"xy": xy, "v": v}, np.zeros(2), 0.0, 0.0)
     ease, crossers = probe._anticipate(np.zeros(2), 0.0, 1.14, 0.0)
     assert ease is not None and len(crossers) == 1
 
 
-def _crossing_probe():
-    """A mover at the origin going east at 1.14 m/s, perceiving a thing 1.0 m ahead and 1.0 m to
-    its left that crosses its way going south at 0.4 m/s, to pass 0.6 m from it, nearer than its
-    0.8 m ``margin``: the mover gets to the crossing first."""
-    probe = CautionProbe({"margin": 0.8, "decel": 1.0, "width": 0.46, "horizon": 3.0})
-    probe.pace = 1.14
-    xy, v = np.array([1.0, 1.0]), np.array([0.0, -0.4])
-    probe._tick = (0.0, None, None, None, {1: v})
-    probe._track = {1: [(0.0, xy)]}
-    probe.perceived = {1}
-    return probe
+@pytest.mark.parametrize("radius", [0.1, 0.164, 0.3, 0.45])
+@pytest.mark.parametrize("speed", [0.0, 0.5, 1.14])
+def test_the_clearance_is_the_least_gap_between_two_discs(radius, speed):
+    """``clearance``, the model: the mover going east at ``speed`` from the origin, a thing at
+    (2, 1) going south at 0.5 m/s. At constant speeds the least distance of their centres has a
+    closed form; the clearance is that, less both radii, whatever the thing's radius."""
+    probe = CautionProbe({"margin": 0.4, "decel": 0.0, "width": 0.46, "horizon": 6.0})
+    probe._radius_of = {1: radius}
+    xy, v = np.array([2.0, 1.0]), np.array([0.0, -0.5])
+    way = _Way([(np.zeros(2), np.array([1e3, 0.0]))])
+    got = float(probe.clearance(way, xy, v, 1, speed, [speed])[0])
+    w = v - np.array([speed, 0.0])
+    t = max(0.0, min(6.0, -float(xy @ w) / float(w @ w)))
+    want = float(np.linalg.norm(xy + w * t)) - 0.23 - radius
+    assert abs(got - want) < 0.03, (got, want)
 
 
-def test_a_robot_slowing_down_is_never_giving_way():
-    """The crosser has just slowed from 0.8 to 0.4 m/s in the mover's sight. A walker doing so
-    would be giving way, and the mover would walk on; a robot is not -- it is no mover that gives
-    way itself -- so the mover judges it as any crosser, faster than 0.2 m/s as well."""
-    probe = _crossing_probe()
-    slowed = [(t, 0.8 if t < -0.3 else 0.4) for t in np.linspace(-0.6, 0.0, 13)]
-    probe._speeds = {1: list(slowed)}
-    probe._seen_speeds = {1: list(slowed)}
-    probe.yielders = set()
-    ease, _ = probe._anticipate(np.zeros(2), 0.0, 1.14, 0.0)
-    assert ease is not None, "a robot that slowed was taken as giving way"
-    probe.yielders = {1}
-    ease, _ = probe._anticipate(np.zeros(2), 0.0, 1.14, 0.0)
-    assert ease is None, "a walker that slowed for the mover was not taken as giving way"
-
-
-def test_only_what_the_mover_saw_counts_as_a_slow_crosser_slowing():
-    """A walker crossing at 0.16 m/s that slowed from 0.8 m/s out of the mover's sight, and has
-    crept in its sight since: the mover never saw it slow, so it has not been seen giving way and
-    the mover judges it. Were every speed to count, seen or not, it would walk on before it."""
-    probe = _crossing_probe()
-    v = np.array([0.0, -0.16])
-    probe._tick = (0.0, None, None, None, {1: v})
-    probe._track = {1: [(0.0, np.array([1.0, 0.45]))]}
-    probe.yielders = {1}
-    probe._speeds = {1: [(t, 0.8 if t < -0.4 else 0.16) for t in np.linspace(-0.6, 0.0, 13)]}
-    probe._seen_speeds = {1: [(t, 0.16) for t in np.linspace(-0.3, 0.0, 7)]}
-    ease, _ = probe._anticipate(np.zeros(2), 0.0, 1.14, 0.0)
-    assert ease is not None, "a slowing the mover did not see was taken as giving way"
-
-
-def test_a_gap_out_of_sight_while_the_mover_stands_forgets_what_it_saw():
-    """The probe's record of what was seen is brought up every tick the mover looks, standing
-    included: out of sight a moment (within perception's GRACE) keeps it; longer drops it, though
-    the mover never moved and its corridor was never looked along."""
-    probe = CautionProbe({"margin": 0.8, "decel": 1.0})
-    probe._seen_speeds = {1: [(0.0, 0.8)]}
-    probe.in_sight = {1}
-    probe.look(0.0)
-    probe.in_sight = set()
-    probe.look(0.1)
-    assert 1 in probe._seen_speeds, "a moment out of sight dropped what was seen"
-    probe.look(0.5)
-    assert 1 not in probe._seen_speeds, "a gap out of sight while standing kept what was seen"
+def test_standing_is_judged_where_the_mover_stops():
+    """With ``decel``, the speed 0 the model tries is the mover stopping from its pace, not
+    standing where it is: what is 0.3 m ahead of a mover at 1.0 m/s is passed nearer than that."""
+    probe = CautionProbe({"margin": 0.4, "decel": 1.0, "width": 0.46, "horizon": 3.0})
+    probe._radius_of = {1: 0.2}
+    way = _Way([(np.zeros(2), np.array([1e3, 0.0]))])
+    xy, v = np.array([0.9, 0.0]), np.zeros(2) + 1e-9
+    stop = float(probe.clearance(way, xy, v, 1, 1.0, [0.0])[0])
+    assert stop == pytest.approx(0.9 - 0.5 - 0.43, abs=0.03)
