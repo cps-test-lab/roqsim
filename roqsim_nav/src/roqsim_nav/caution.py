@@ -950,14 +950,9 @@ class CautionProbe:
         # Each thing's radius in the plane, the disc the model takes it as (:meth:`clearance`):
         # how far its body reaches from its root, measured the first time it is looked at.
         new = [o for o in set(owners.tolist()) if o not in self._radius_of]
-        if new:
-            c, r = _extents(model, data, others, np.eye(3), np.zeros(3))
-            for o in new:
-                mine = owners == o
-                root = np.asarray(data.xpos[self._owner_body[o]][:2], dtype=float)
-                self._radius_of[o] = float(
-                    (np.linalg.norm(c[mine, :2] - root, axis=1) + r[mine, :2].max(axis=1)).max()
-                )
+        for o in new:
+            root = data.xpos[self._owner_body[o]][:2]
+            self._radius_of[o] = _planar_reach(model, data, others[owners == o], root)
         return body, others, owners, velocity
 
     def _legs(self, start, heading: float, path) -> list:
@@ -1029,7 +1024,6 @@ class CautionProbe:
         return self._others, self._owner
 
 
-#: A thing that has slowed by more than this (m/s) within the window (s) is giving way.
 #: Within this (s) of each other at where their ways cross, a mover and a crosser are at a tie,
 #: which the one with the other on its left goes first at (:meth:`CautionProbe._right_of_way`).
 _TIE = 0.1
@@ -1167,6 +1161,23 @@ def _apart(model, data, geoms, start, axes, lo, hi) -> np.ndarray:
         gap = np.abs(np.einsum("ni,ni->n", centre[:, :2] - box_c, u)) - reach - box_r
         apart |= ok & (gap > -_TOUCH)
     return apart
+
+
+#: The directions in the plane a body's reach is measured along (:func:`_planar_reach`): the reach
+#: found is short of the true one by at most 1 - cos(pi / n) of it, 0.1 % at 64.
+_REACH_DIRECTIONS = np.array(
+    [[math.cos(a), math.sin(a), 0.0] for a in np.linspace(0.0, 2.0 * math.pi, 64, endpoint=False)]
+)
+
+
+def _planar_reach(model, data, geoms, root) -> float:
+    """How far ``geoms`` reach from ``root`` in the plane: the largest of their extents
+    (:func:`_extents`) along :data:`_REACH_DIRECTIONS`, measured from ``root``. For a convex
+    geom the farthest extent along any direction is its farthest point, so a box reaches its
+    corners, whichever way it is turned."""
+    origin = np.array([float(root[0]), float(root[1]), 0.0])
+    c, h = _extents(model, data, geoms, _REACH_DIRECTIONS, origin)
+    return float((c + h).max())
 
 
 def _extents(model, data, geoms, axes, origin):

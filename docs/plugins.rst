@@ -501,20 +501,19 @@ and a robot given a goal beyond an obstacle its planner cannot see. Add a ``spaw
 stack of its own and they carry on around it.
 
 **Routes.** ``route_mode: plan`` (the default) runs A\* between the given points -- they are goals.
-``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing that
-routes around anything, for replaying a recorded or scripted trajectory. A mover a model steers
+``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing
+that routes around anything, for replaying a recorded or scripted trajectory. A mover a model steers
 (``avoidance.steer``: ``orca``, ``give_way`` or any other) cannot walk one, and a world asking for
-it is refused at load: the model
-pushes it off the given legs, and with no planner nothing takes it back round a wall or a body it
-was pushed past. Steer it on ``route_mode: plan`` with ``tracker: pure_pursuit``, which plans round
-the walls and passes each point on crossing it. A goal inside the body of something standing is
-reported, once per run, as a warning and the event ``goal_covered`` (its ``goal`` and what stands
-on it, ``by``), by a mover that looks ahead (``avoidance.stop``, the default; one with ``stop:
-false`` looks at nothing and reports nothing); it is never counted as reached by that, so a route
-is to place its points clear of what stands.
-``autostart: false`` holds the mover at its first point until something starts it, so a world can
-own the trajectory -- identical in every repetition, visible in a campaign's config diff -- while a
-scenario owns only its timing (``entity_navigate_start``).
+it is refused at load: the model pushes it off the given legs, and with no planner nothing takes it
+back round a wall or a body it was pushed past. Steer it on ``route_mode: plan`` with ``tracker:
+pure_pursuit``, which plans round the walls and passes each point on crossing it. A goal inside the
+body of something standing is reported, once per run, as a warning and the event ``goal_covered``
+(its ``goal`` and what stands on it, ``by``), by a mover that looks ahead (``avoidance.stop``, the
+default; one with ``stop: false`` looks at nothing and reports nothing); it is never counted as
+reached by that, so a route is to place its points clear of what stands. ``autostart: false`` holds
+the mover at its first point until something starts it, so a world can own the trajectory --
+identical in every repetition, visible in a campaign's config diff -- while a scenario owns only its
+timing (``entity_navigate_start``).
 
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
 driven along a straight leg through the wall the planner could not get round. A goal given up on
@@ -721,10 +720,10 @@ going straight on), the mover does not slow for the crosser where
 
 h its heading and x_0 its position: at a tie the one with the other on its left goes first, as
 people do. A rule between two binds only where both keep it, so K holds the movers that keep it
-themselves: those whose navigator perceives, looks out for crossers (``stop``) and judges them at a
-``margin`` (``NavigatorPlugin.keeps_tie_rule``). A scripted robot is not in K and is given way to at
-a tie as at any other time. A crosser that gives way shows it only in u; nothing else is read for
-it, a robot and a walker alike.
+themselves: those whose navigator perceives, looks out for crossers (``stop``), judges them at a
+``margin`` and is steered by no model (``NavigatorPlugin.keeps_tie_rule``). A scripted robot is not
+in K and is given way to at a tie as at any other time. A crosser that gives way shows it only in u;
+nothing else is read for it, a robot and a walker alike.
 
 .. list-table::
    :header-rows: 1
@@ -789,7 +788,7 @@ it, a robot and a walker alike.
      - ``keeps_tie_rule``
      - the movers that keep the tie rule themselves
      - --
-     - walkers; no scripted robot
+     - walkers on their route; no steered or scripted mover
    * - v_set, v_0
      - ``speed``, pace
      - the mover's set speed, and the speed it is paced at now

@@ -13,6 +13,7 @@ these run with recovery ENABLED; asserting them with it off would test nothing.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import mujoco
@@ -1312,3 +1313,25 @@ def test_standing_is_judged_where_the_mover_stops():
     xy, v = np.array([0.9, 0.0]), np.zeros(2) + 1e-9
     stop = float(probe.clearance(way, xy, v, 1, 1.0, [0.0])[0])
     assert stop == pytest.approx(0.9 - 0.5 - 0.43, abs=0.03)
+
+
+@pytest.mark.parametrize("yaw", [0.0, 0.5, 1.2])
+def test_a_crossers_disc_reaches_the_corners_of_its_body_whichever_way_it_is_turned(yaw):
+    """The disc the model takes a crosser as reaches as far as its body does in the plane: a square
+    base to its corners, at any heading, and a round one to its rim, offset or not."""
+    from roqsim_nav.caution import _planar_reach
+
+    model = mujoco.MjModel.from_xml_string(
+        f"""<mujoco><worldbody>
+          <body name="square" pos="1 1 0" euler="0 0 {yaw}">
+            <geom type="box" size=".3 .3 .05"/></body>
+          <body name="round" pos="-1 -1 0" euler="0 0 {yaw}">
+            <geom type="cylinder" size=".2 .1" pos=".1 0 0"/></body>
+        </worldbody></mujoco>"""
+    )
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    square = float(_planar_reach(model, data, np.array([0]), data.xpos[1][:2]))
+    round_ = float(_planar_reach(model, data, np.array([1]), data.xpos[2][:2]))
+    assert square == pytest.approx(0.3 * math.sqrt(2.0), abs=1e-3)
+    assert round_ == pytest.approx(0.3, abs=1e-3)

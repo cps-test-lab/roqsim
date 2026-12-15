@@ -157,3 +157,55 @@ def test_a_walker_takes_no_right_of_way_from_a_robot_that_keeps_no_rule(tmp_path
     gap, arrived = _run(tmp_path, 0.164, 0.46, 0.5, side=1.0, late=late, wall=True, exact=False)
     assert gap >= 0.2, f"the walker passed {gap:.3f} m from a robot that goes on at a tie"
     assert arrived is not None, "the walker never arrived once the robot had passed"
+
+
+def test_only_a_walker_on_its_route_keeps_the_tie_rule(tmp_path):
+    """A walker a model steers leaves what crosses to the model and never waits at a tie, so it does
+    not keep the tie rule; a walker on its route does, and a scripted robot does not."""
+
+    def walker(name, y, steer):
+        return {
+            "walker": {"walker": "MaleVisitorWalk", "pose": {"position": {"x": -4.0, "y": y}}},
+            "name": name,
+            "components": [
+                {
+                    "navigator": {
+                        "output": "walker",
+                        "speed": 1.0,
+                        "goals": [[4.0, y]],
+                        "avoidance": {"steer": steer},
+                    }
+                }
+            ],
+        }
+
+    (tmp_path / "robot.xml").write_text(_robot(0.164))
+    robot = {
+        "spawn_model": {"model": "robot.xml", "prefix": "r_", "motion": "driven"},
+        "name": "robot",
+        "components": [
+            {
+                "navigator": {
+                    "output": "mocap",
+                    "speed": 0.5,
+                    "goals": [[0.0, 3.0]],
+                    "avoidance": {"stop": False},
+                }
+            }
+        ],
+    }
+    engine = Engine(
+        load_config_from_dict(
+            {
+                "sim": {"pacing": "asap"},
+                "components": [walker("route", -2.0, "none"), walker("orca", 2.0, "orca"), robot],
+            },
+            base_dir=tmp_path,
+        )
+    )
+    engine.ctx.seed = 1
+    engine.setup()
+    engine.reset()
+    navs = engine.ctx.blackboard
+    keeps = {n: navs.get(f"nav:{n}").keeps_tie_rule for n in ("route", "orca", "robot")}
+    assert keeps == {"route": True, "orca": False, "robot": False}, keeps

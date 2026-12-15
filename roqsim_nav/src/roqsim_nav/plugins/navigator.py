@@ -1750,12 +1750,17 @@ class NavigatorPlugin(Plugin):
     def keeps_tie_rule(self) -> bool:
         """Whether this mover keeps the tie rule of the crosser model (``docs/plugins.rst``, "A
         crosser seen coming"): it perceives (``perception``), looks out for what crosses its way
-        (``avoidance.stop``) and judges a crosser at a ``margin``, so it waits at a tie for one on
-        its right. Another mover takes the right of way at a tie only from such a mover; a walker
-        keeps the rule, a scripted robot does not."""
+        (``avoidance.stop``), judges a crosser at a ``margin`` and is steered by no model, which
+        would judge what crosses in its place, so it waits at a tie for one on its right. Another
+        mover takes the right of way at a tie only from such a mover; a walker on its route keeps
+        the rule, a scripted robot does not."""
         probe = self._caution
         return bool(
-            self._sight is not None and probe is not None and probe.enabled and probe.margin > 0.0
+            self._sight is not None
+            and not self._yields
+            and probe is not None
+            and probe.enabled
+            and probe.margin > 0.0
         )
 
     @property
