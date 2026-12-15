@@ -652,14 +652,147 @@ has passed, the speed rises to the set speed with the time constant ``tau``.
 
 **A crosser seen coming** is ``margin``. Without it (the default) a mover judges a crosser only once
 it is in its corridor, by who reaches the crossing first. With it, it judges a crosser before it is
-in the corridor by one model. Both bodies are discs: the mover's of radius r_m, half its ``width``;
-the crosser's of radius r_o, how far its body reaches from its root in the plane, measured when the
-mover first meets it. A crosser is a thing the mover perceives (:mod:`roqsim_nav.perception`, from
-its ``eye_height`` within ``fov``, after ``reaction``, kept in mind ``memory``), moving at least
-v_min = 0.05 m/s, more across the mover's way than half as fast along it, and drawing nearer. With
-p and u the crosser's position and perceived velocity, held constant, and x_v(t) the mover along
-its route from where it is, changing from its pace to the speed v at ``decel`` and holding it, the
-predicted clearance at speed v is the least gap between the discs within the horizon H:
+in the corridor by one model, the same function wherever a crosser is judged
+(``CautionProbe.clearance``, ``CautionProbe._anticipate``).
+
+*Bodies.* Both are discs: the mover's of radius r_m, half its ``width``; the crosser's of radius
+r_o, the farthest its collidable geoms reach from its root body in the plane, measured the first
+time the mover's probe meets it in a run (a person's 0.23 m until then).
+
+*Motion.* The crosser is at p with velocity u, as the mover perceives it, and is taken to hold u.
+The mover walks along its route ahead, the polyline γ(σ) of arc length σ from where it is, and is
+taken to change from its pace v_0 to a speed v at the rate a = ``decel`` and then hold it:
+
+.. math::
+
+   \sigma_v(t) =
+   \begin{cases}
+     v_0\,t + \tfrac{1}{2}\,\operatorname{sgn}(v - v_0)\,a\,t^2, & t < t_1 = |v - v_0| / a,\\
+     v_0\,t_1 + \tfrac{1}{2}\,\operatorname{sgn}(v - v_0)\,a\,t_1^2 + v\,(t - t_1), & t \ge t_1,
+   \end{cases}
+   \qquad x_v(t) = \gamma\big(\max(\sigma_v(t), 0)\big),
+
+so v = 0 is the mover standing where it would stop, not where it is (with a = 0, σ_v(t) = v t).
+
+*Clearance.* The predicted least gap, edge to edge, within the horizon H, taken on the times
+t_k = k Δt:
+
+.. math::
+
+   d(v) = \min_{0 \le t_k \le H} \big\lVert p + u\,t_k - x_v(t_k) \big\rVert - (r_m + r_o)
+
+*Crosser.* A thing is judged when it is perceived (:mod:`roqsim_nav.perception`: from
+``eye_height``, within ``fov``, after ``reaction``, kept in mind ``memory``) and, with
+t^* = argmin_t ‖p + u t − γ(v_set t)‖ the time of the closest approach of the centres at the
+mover's set speed, e the unit direction of the route there, u_∥ = u·e and u_⊥ = e × u:
+
+.. math::
+
+   \lVert u \rVert \ge v_{min}, \qquad
+   |u_\perp| > \max\!\big(v_{min},\ \tfrac{1}{2}\,|u_\parallel|\big), \qquad
+   0 < t^* < H.
+
+*Decision.* Over the speeds V = {v_set · k / N : k = 0..N},
+
+.. math::
+
+   v^* =
+   \begin{cases}
+     v_{set}, & d(v_{set}) \ge s,\\
+     \max\{v \in V : d(v) \ge s\}, & \text{if that set is not empty},\\
+     \operatorname{argmax}_{v \in V}\, d(v), & \text{otherwise},
+   \end{cases}
+
+the least v* over every crosser, eased to at ``decel``. Where v* ≤ v_hold and the mover has slowed
+to v_hold, it is held, as for what is in its way, and sets off after ``clear_time``. A crosser
+already in the corridor it passes first only where d(v_set) ≥ s, and otherwise stands ``wait_gap``
+short of it.
+
+*Tie.* With σ_c the mover's arc length and τ_c the crosser's time to where their ways cross (both
+going straight on), the mover does not slow for the crosser where
+
+.. math::
+
+   \big|\,\sigma_c / v_0 - \tau_c\,\big| \le \tau_{tie}
+   \quad\text{and}\quad
+   h \times (p - x_0) > 0,
+
+h its heading and x_0 its position: at a tie the one with the other on its left goes first, as
+people do. A crosser that gives way shows it only in u; nothing else is read for it, a robot and a
+walker alike.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 20 44 8 18
+
+   * - Symbol
+     - Name
+     - Meaning
+     - Unit
+     - The ``walker`` declares
+   * - s
+     - ``margin``
+     - the gap, edge to edge, kept from a crosser
+     - m
+     - 0.4
+   * - H
+     - ``horizon``
+     - how far ahead the prediction runs
+     - s
+     - 3.0
+   * - a
+     - ``decel``
+     - the rate the mover changes speed at, in the model and when it slows
+     - m/s²
+     - 1.0
+   * - r_m
+     - ``width`` / 2
+     - the mover's disc
+     - m
+     - 0.23
+   * - r_o
+     - (measured)
+     - the crosser's disc: the farthest its collidable geoms reach from its root, in the plane
+     - m
+     - per body; 0.23 until measured
+   * - v_min
+     - ``_CROSSING``
+     - slower than this, a thing is standing, the corridor's to meet
+     - m/s
+     - 0.05
+   * - Δt
+     - ``_PREDICT_STEP``
+     - the step the prediction is taken at
+     - s
+     - 0.05
+   * - N
+     - ``_EASE_STEPS``
+     - speeds tried between standing and v_set
+     - --
+     - 20
+   * - v_hold
+     - ``_EASE_HOLD``
+     - eased this slow, the mover is held
+     - m/s
+     - 0.05
+   * - τ_tie
+     - ``_TIE``
+     - within this of each other at the crossing, a tie
+     - s
+     - 0.1
+   * - v_set, v_0
+     - ``speed``, pace
+     - the mover's set speed, and the speed it is paced at now
+     - m/s
+     - the world's
+
+What is perceived follows perception's own parameters (``reaction`` 0.4 s, ``memory`` 4 s, ``fov``
+75°, ``eye_height`` 1.64 m for the walker, and ``GRACE``, 0.2 s out of sight that does not restart
+a sighting). While a model steers the mover, the model judges what crosses, and ``margin`` is not
+read. The walker's 0.4 m is 0.8 m centre to centre between a person (0.23 m) and a TurtleBot
+(0.164 m), the predicted distance at which pedestrians keep going first before a robot. A
+``margin`` without ``decel`` would do nothing, and is refused at load; a world that sets
+``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
 
 .. math::
 

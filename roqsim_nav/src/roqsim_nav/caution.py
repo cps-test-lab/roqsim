@@ -546,10 +546,14 @@ class CautionProbe:
         return float(h[0] * rel[1] - h[1] * rel[0]) > 0.0
 
     def _right_of_way(self, t, origin, heading: float, speed: float) -> bool:
-        """Whether the mover has the right of way at a tie: it and the thing get to where their
-        ways cross within :data:`_TIE` seconds of each other, each at the speed it goes, and the
-        thing comes from the mover's left. Two that would wait alike for each other do not: one
-        goes, as people at a tie do, the one with the other on its left."""
+        """Whether the mover has the right of way at a tie: with sigma_c its arc length and tau_c
+        the thing's time to where their ways cross, both going straight on, h its heading and x_0
+        where it is (``origin``),
+
+            |sigma_c / v_0 - tau_c| <= tau_tie (_TIE)   and   h x (p - x_0) > 0,
+
+        the thing coming from its left. Two that would wait alike for each other do not: one goes,
+        as people at a tie do."""
         h = np.array([math.cos(heading), math.sin(heading)])
         v = np.asarray(t["v"], dtype=float)
         sv = float(np.linalg.norm(v))
@@ -576,15 +580,23 @@ class CautionProbe:
         return self.clearance(way, xy, v, thing, speed, [speed])[0] >= self.margin
 
     def clearance(self, way, xy, v, thing, pace: float, speeds) -> np.ndarray:
-        """The model a mover judges a crosser by: for each speed in ``speeds``, the least gap,
-        edge to edge, between the mover's disc and the thing's within ``horizon`` seconds,
+        """The model a mover judges a crosser by (``docs/plugins.rst``, "A crosser seen coming"):
+        for each speed v in ``speeds``, the least gap, edge to edge, between the two discs within
+        the horizon H, on the times t_k = k * _PREDICT_STEP,
 
-            d(v) = min_{0 <= t <= H} | p + u t - x_v(t) | - (r_m + r_o),
+            d(v) = min_{0 <= t_k <= H} | p + u t_k - x_v(t_k) | - (r_m + r_o),
 
-        the thing going on from ``xy`` (p) at its velocity ``v`` (u, as perceived), the mover along
-        its ``way`` from where it is, changing from its pace ``pace`` to ``v`` at ``decel`` and
-        holding it (x_v; at once without ``decel``), r_m half its ``width`` and r_o the thing's
-        radius in the plane. Standing (``v`` = 0) is where it stops, not where it is."""
+        with p = ``xy`` and u = ``v`` the thing's perceived position and velocity, held constant;
+        x_v(t) = gamma(max(sigma_v(t), 0)) the mover along its ``way`` (gamma: the route ahead by
+        arc length from where it is), where with v_0 = ``pace``, a = ``decel`` and
+        t_1 = |v - v_0| / a
+
+            sigma_v(t) = v_0 t + sgn(v - v_0) a t^2 / 2                          for t < t_1,
+            sigma_v(t) = v_0 t_1 + sgn(v - v_0) a t_1^2 / 2 + v (t - t_1)          for t >= t_1,
+
+        (sigma_v(t) = v t without ``decel``); r_m half its ``width``, r_o the thing's radius in the
+        plane as measured, a person's until it is. So v = 0 is the mover standing where it stops,
+        not where it is. Returns d(v) for each v, in m."""
         speeds = np.asarray(speeds, dtype=float)
         t = np.linspace(0.0, self.horizon, int(round(self.horizon / _PREDICT_STEP)) + 1)
         a = self.decel
@@ -602,17 +614,25 @@ class CautionProbe:
         return gap - (self.width / 2.0 + self._radius_of.get(thing, _OTHER_RADIUS))
 
     def _anticipate(self, origin, heading: float, speed: float, now: float, path=None):
-        """``(ease, crossers)``: the speed to slow to for what crosses its way ahead, judged before
-        it is in the corridor (``None`` where nothing asks it to slow), and the xy of each crosser
-        it slows for.
+        """``(ease, crossers)``: the speed v* to slow to for what crosses its way ahead, judged
+        before it is in the corridor (``None`` where nothing asks it to slow), and the xy of each
+        crosser it slows for.
 
-        A crosser is a thing it perceives, moving at :data:`_CROSSING` or faster, more across its
-        way than half as fast along it, and drawing nearer: going on at its velocity and the
-        mover at its speed along its way, the two come nearest after now and within ``horizon``.
-        For each it takes the highest speed ``v`` between standing and its own whose
-        :meth:`clearance` ``d(v)`` keeps ``margin``; where none does, the one with the greatest
-        ``d(v)``. Its way is its route ahead, as the corridor lays it (:meth:`_legs`). What
-        stands, or goes along its way, is the corridor's to meet."""
+        A thing is a crosser where it is perceived and, with u its velocity, t* the time its centre
+        and the mover's at its set speed come nearest, e the route's direction there,
+        u_par = u . e and u_perp = e x u,
+
+            |u| >= v_min (_CROSSING),   |u_perp| > max(v_min, |u_par| / 2),   0 < t* < H.
+
+        It is let be at a tie (:meth:`_right_of_way`). Otherwise, over V = {v_set k / N}
+        (N = _EASE_STEPS) and d(v) = :meth:`clearance`,
+
+            v* = v_set                         if d(v_set) >= s (``margin``),
+            v* = max {v in V : d(v) >= s}      if that set is not empty,
+            v* = argmax_{v in V} d(v)          otherwise,
+
+        and ``ease`` is the least v* over every crosser. What stands, or goes along its way, is the
+        corridor's to meet."""
         o = np.asarray(origin, dtype=float)
         velocity = self._tick[4] if self._tick is not None else {}
         if not velocity:
