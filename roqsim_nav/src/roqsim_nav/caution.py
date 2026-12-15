@@ -575,8 +575,9 @@ class CautionProbe:
 
     def _goes_first(self, t, origin, heading: float, speed: float, path=None) -> bool:
         """Whether the mover goes first before a thing crossing its way: with ``margin``, when the
-        two, going on as they go (the mover at its speed, the thing at its velocity), keep
-        ``margin`` between their discs (:meth:`clearance`); without, when it gets to where their
+        two, going on as they go (the mover at its set speed from that same speed, not from the
+        pace it has slowed to; the thing at its velocity), keep ``margin`` between their discs
+        (:meth:`clearance`); without, when it gets to where their
         ways cross first (:meth:`_first`)."""
         if self.margin <= 0.0:
             return self._first(t, origin, heading, speed)
@@ -1174,7 +1175,8 @@ def _planar_reach(model, data, geoms, root) -> float:
     """How far ``geoms`` reach from ``root`` in the plane: the largest of their extents
     (:func:`_extents`) along :data:`_REACH_DIRECTIONS`, measured from ``root``. For a convex
     geom the farthest extent along any direction is its farthest point, so a box reaches its
-    corners, whichever way it is turned."""
+    corners, whichever way it is turned; a mesh is taken as its own bounding box, which can reach
+    further than it."""
     origin = np.array([float(root[0]), float(root[1]), 0.0])
     c, h = _extents(model, data, geoms, _REACH_DIRECTIONS, origin)
     return float((c + h).max())

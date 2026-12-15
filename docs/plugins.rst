@@ -655,8 +655,9 @@ in the corridor by one model, the same function wherever a crosser is judged
 (``CautionProbe.clearance``, ``CautionProbe._anticipate``).
 
 *Bodies.* Both are discs: the mover's of radius r_m, half its ``width``; the crosser's of radius
-r_o, the farthest its collidable geoms reach from its root body in the plane, measured the first
-time the mover's probe meets it in a run (a person's 0.23 m until then).
+r_o, the farthest its collidable geoms reach from its root body in the plane (a mesh by its own
+bounding box, which can reach further than it), measured the first time the mover's probe meets it
+in a run (a person's 0.23 m until then; the walker measures about 0.33 m as a crosser).
 
 *Motion.* The crosser is at p with velocity u, as the mover perceives it, and is taken to hold u.
 The mover walks along its route ahead, the polyline γ(σ) of arc length σ from where it is, and is
@@ -704,7 +705,8 @@ mover's set speed, e the unit direction of the route there, u_∥ = u·e and u_�
 
 the least v* over every crosser, eased to at ``decel``. Where v* ≤ v_hold and the mover has slowed
 to v_hold, it is held, as for what is in its way, and sets off after ``clear_time``. A crosser
-already in the corridor it passes first only where d(v_set) ≥ s, and otherwise stands ``wait_gap``
+already in the corridor it passes first only where d(v_set) ≥ s, taken with v_0 = v_set (the mover
+going on at its set speed, not at the pace it has slowed to), and otherwise stands ``wait_gap``
 short of it.
 
 *Tie.* With σ_c the mover's arc length and τ_c the crosser's time to where their ways cross (both
