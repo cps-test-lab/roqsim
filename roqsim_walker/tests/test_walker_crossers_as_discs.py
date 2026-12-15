@@ -26,13 +26,31 @@ def _robot(radius):
 </mujoco>"""
 
 
-def _run(tmp_path, radius, robot_speed, walker_speed=1.14):
-    """A walker walking east from (-4, 0) and a robot of ``radius`` crossing its way north at
-    x = 0, timed to reach the walker's line as the walker would reach the robot's; ``(least gap
-    between their bodies, when the walker arrived)``."""
+def _run(
+    tmp_path, radius, robot_speed, walker_speed=1.14, side=-1.0, late=0.0, wall=False, exact=True
+):
+    """A walker walking east from (-4, 0) and a robot of ``radius`` crossing its way at x = 0,
+    from its right (``side`` -1, driving north) or its left (+1, driving south), timed to reach
+    the walker's line as the walker would reach the robot's, or ``late`` seconds after. With
+    ``wall``, a wall 0.6 m beside the walker's way on the robot's side hides the robot until it
+    comes through a 1 m opening at x = 0. ``exact`` sends the walker's route exact, without
+    sidestep, at a 0.01 s step; without it, route, sidestep and step are a world's defaults.
+    ``(least gap between their bodies, when the walker arrived)``."""
     (tmp_path / "robot.xml").write_text(_robot(radius))
     reach = 4.0 / walker_speed
-    start = min(2.0, 0.8 * robot_speed * reach)
+    start = 2.4 if wall else min(2.0, 0.8 * robot_speed * reach)
+    walls = [
+        {
+            "box": {
+                "prefix": f"wall{k}_",
+                "pose": {"position": {"x": x, "y": side * 0.6}},
+                "size": [4.5, 0.1, 2.2],
+                "motion": "static",
+            },
+            "name": f"wall{k}",
+        }
+        for k, x in enumerate((-2.75, 2.75) if wall else ())
+    ]
     walker = {
         "walker": {"walker": "MaleVisitorWalk", "pose": {"position": {"x": -4.0, "y": 0.0}}},
         "name": "w",
@@ -42,8 +60,12 @@ def _run(tmp_path, radius, robot_speed, walker_speed=1.14):
                     "output": "walker",
                     "speed": walker_speed,
                     "goals": [[4.0, 0.0]],
-                    "route_mode": "exact",
-                    "avoidance": {"steer": "none", "stop": True, "sidestep": False},
+                    **({"route_mode": "exact"} if exact else {}),
+                    "avoidance": {
+                        "steer": "none",
+                        "stop": True,
+                        **({"sidestep": False} if exact else {}),
+                    },
                 }
             }
         ],
@@ -53,7 +75,10 @@ def _run(tmp_path, radius, robot_speed, walker_speed=1.14):
             "model": "robot.xml",
             "prefix": "r_",
             "motion": "driven",
-            "pose": {"position": {"x": 0.0, "y": -start}, "orientation": {"yaw": np.pi / 2}},
+            "pose": {
+                "position": {"x": 0.0, "y": side * start},
+                "orientation": {"yaw": -side * np.pi / 2},
+            },
         },
         "name": "robot",
         "components": [
@@ -65,15 +90,18 @@ def _run(tmp_path, radius, robot_speed, walker_speed=1.14):
                     "arrival_radius": 0.01,
                     "avoidance": {"stop": False},
                     "recovery": {"enabled": False},
-                    "goals": [[0.0, -start], [0.0, 3.0]],
-                    "dwell": [0.0, reach - start / robot_speed, 0.0],
+                    "goals": [[0.0, side * start], [0.0, -side * 3.0]],
+                    "dwell": [0.0, reach - start / robot_speed + late, 0.0],
                 }
             }
         ],
     }
     engine = Engine(
         load_config_from_dict(
-            {"sim": {"pacing": "asap", "timestep": 0.01}, "components": [walker, robot]},
+            {
+                "sim": {"pacing": "asap", **({"timestep": 0.01} if exact else {})},
+                "components": [walker, robot, *walls],
+            },
             base_dir=tmp_path,
         )
     )
@@ -117,4 +145,15 @@ def test_a_walker_keeps_its_margin_from_the_edge_of_a_robot_of_any_radius(
     walker arrives once it has passed."""
     gap, arrived = _run(tmp_path, radius, robot_speed)
     assert gap >= 0.35, f"the walker passed {gap:.3f} m from a robot {radius} m in radius"
+    assert arrived is not None, "the walker never arrived once the robot had passed"
+
+
+@pytest.mark.parametrize("late", [0.6, 0.8, 1.0])
+def test_a_walker_takes_no_right_of_way_from_a_robot_that_keeps_no_rule(tmp_path, late):
+    """A scripted robot coming through an opening in a wall on the walker's left, hidden until
+    then, as the walker slows for it: the two reach a tie, at which a walker takes the right of way
+    from one on its left that keeps the tie rule too. The robot keeps none and goes on, so the
+    walker gives way to it as to any crosser and never walks into it."""
+    gap, arrived = _run(tmp_path, 0.164, 0.46, 0.5, side=1.0, late=late, wall=True, exact=False)
+    assert gap >= 0.2, f"the walker passed {gap:.3f} m from a robot that goes on at a tie"
     assert arrived is not None, "the walker never arrived once the robot had passed"

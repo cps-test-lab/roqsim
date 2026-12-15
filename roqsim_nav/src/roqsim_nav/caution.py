@@ -260,6 +260,10 @@ class CautionProbe:
         self.perceived: set | None = None
         #: The entity name of each thing that is an entity, by thing.
         self.owner_names: dict[int, str] = {}
+        #: The things that keep the tie rule themselves (:meth:`_right_of_way`), set by its
+        #: navigator from what each other mover's navigator declares, or ``None`` for a probe that
+        #: takes every thing to keep it.
+        self.tie_keepers: set | None = None
 
     #: What this probe reads out of an ``avoidance:`` block, for the navigator to validate against.
     KEYS = _TUNING
@@ -553,7 +557,9 @@ class CautionProbe:
             |sigma_c / v_0 - tau_c| <= tau_tie (_TIE)   and   h x (p - x_0) > 0,
 
         the thing coming from its left. Two that would wait alike for each other do not: one goes,
-        as people at a tie do."""
+        as people at a tie do. A rule between two binds only where both keep it, so the mover takes
+        it only against a thing in :attr:`tie_keepers`: one that does not, a scripted robot, goes on
+        as it goes whoever is on whose left."""
         h = np.array([math.cos(heading), math.sin(heading)])
         v = np.asarray(t["v"], dtype=float)
         sv = float(np.linalg.norm(v))
@@ -624,7 +630,8 @@ class CautionProbe:
 
             |u| >= v_min (_CROSSING),   |u_perp| > max(v_min, |u_par| / 2),   0 < t* < H.
 
-        It is let be at a tie (:meth:`_right_of_way`). Otherwise, over V = {v_set k / N}
+        It is let be at a tie with a thing that keeps the tie rule itself (:meth:`_right_of_way`,
+        :attr:`tie_keepers`). Otherwise, over V = {v_set k / N}
         (N = _EASE_STEPS) and d(v) = :meth:`clearance`,
 
             v* = v_set                         if d(v_set) >= s (``margin``),
@@ -660,8 +667,9 @@ class CautionProbe:
                 continue
             here = math.atan2(float(d[1]), float(d[0]))
             back = way.at(np.array([speed * t_now]))[0] - d * speed * t_now
-            if self._right_of_way({"xy": xy, "v": v}, back, here, max(pace, 1e-6)):
-                continue  # a tie, and it has the other on its left: the other waits
+            keeps_rule = self.tie_keepers is None or thing in self.tie_keepers
+            if keeps_rule and self._right_of_way({"xy": xy, "v": v}, back, here, max(pace, 1e-6)):
+                continue  # a tie with one that keeps the rule, and on its left: the other waits
             gap = self.clearance(way, xy, v, thing, pace, speeds)
             if gap[0] >= self.margin:
                 continue  # it keeps the margin going on as it goes

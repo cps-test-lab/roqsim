@@ -715,11 +715,16 @@ going straight on), the mover does not slow for the crosser where
 
    \big|\,\sigma_c / v_0 - \tau_c\,\big| \le \tau_{tie}
    \quad\text{and}\quad
-   h \times (p - x_0) > 0,
+   h \times (p - x_0) > 0
+   \quad\text{and}\quad
+   o \in K,
 
 h its heading and x_0 its position: at a tie the one with the other on its left goes first, as
-people do. A crosser that gives way shows it only in u; nothing else is read for it, a robot and a
-walker alike.
+people do. A rule between two binds only where both keep it, so K holds the movers that keep it
+themselves: those whose navigator perceives, looks out for crossers (``stop``) and judges them at a
+``margin`` (``NavigatorPlugin.keeps_tie_rule``). A scripted robot is not in K and is given way to at
+a tie as at any other time. A crosser that gives way shows it only in u; nothing else is read for
+it, a robot and a walker alike.
 
 .. list-table::
    :header-rows: 1
@@ -780,6 +785,11 @@ walker alike.
      - within this of each other at the crossing, a tie
      - s
      - 0.1
+   * - K
+     - ``keeps_tie_rule``
+     - the movers that keep the tie rule themselves
+     - --
+     - walkers; no scripted robot
    * - v_set, v_0
      - ``speed``, pace
      - the mover's set speed, and the speed it is paced at now
@@ -793,27 +803,6 @@ read. The walker's 0.4 m is 0.8 m centre to centre between a person (0.23 m) and
 (0.164 m), the predicted distance at which pedestrians keep going first before a robot. A
 ``margin`` without ``decel`` would do nothing, and is refused at load; a world that sets
 ``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
-
-.. math::
-
-   d(v) = \min_{0 \le t \le H} \lVert p + u\,t - x_v(t) \rVert - (r_m + r_o)
-
-The mover walks on where d(v_set) >= s, the safety gap ``margin``; otherwise it takes the highest v
-between standing and v_set with d(v) >= s, and where none keeps it, the v with the greatest d(v),
-easing to it at ``decel``. Standing is judged where the mover would stop, not where it is. At a tie
--- both would reach where their ways cross within 0.1 s of each other -- the one with the other on
-its left goes first, as people do. A crosser that gives way shows it in its velocity; nothing else
-is read for it, a robot and a walker alike. Its parameters are s (``margin``), H (``horizon``),
-v_min and the stopping rate (``decel``), and what is perceived follows perception's own
-(``reaction``, ``memory``, and ``GRACE``, a moment out of sight that does not restart a sighting).
-Where only standing keeps ``margin``, or standing keeps the most, once it has slowed to a crawl it
-is held, as for what is in its way, and sets off after the settle. A crosser already in the corridor
-it passes first only where d(v_set) >= s by the same function, and otherwise stands ``wait_gap``
-short of it. While a model steers the mover, the model judges what crosses, and ``margin`` is not
-read. The ``walker`` output declares ``margin: 0.4``: 0.8 m centre to centre between a person
-(0.23 m) and a TurtleBot (0.164 m), the predicted distance at which pedestrians keep going first
-before a robot. A ``margin`` without ``decel`` would do nothing, and is refused at load; a world
-that sets ``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
 
 .. code-block:: yaml
 
