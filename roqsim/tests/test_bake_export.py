@@ -329,3 +329,32 @@ def test_a_light_of_the_right_shape_passes():
 
     light = {"type": "area", "pos": [0, 0, 3], "size": [1.0, 0.5], "dir": [0, 0, -1], "power_w": 50}
     assert check_lights([light]) == []
+
+
+def test_two_coincident_opposite_triangles_are_pushed_apart():
+    from roqsim.bake.export import separate_sheets
+
+    t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+    out = separate_sheets(np.stack([t, t[::-1]]))
+    assert out[0, :, 2] == pytest.approx([0.0005] * 3) and out[1, :, 2] == pytest.approx(
+        [-0.0005] * 3
+    )
+
+
+def test_small_triangles_side_by_side_stay_where_they_are():
+    """Their corners round to the same 0.1 mm points; they are not one sheet seen from two sides."""
+    from roqsim.bake.export import separate_sheets
+
+    s = 3e-5  # a fine part's triangles, 30 um across
+    a = np.array([[0, 0, 0], [s, 0, 0], [0, s, 0]], float)
+    b = np.array([[s, 0, 0], [s, s, 0], [0, s, 0]], float)
+    tri = np.stack([a, b[::-1]])  # facing away from each other, as a fold can
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_sheet_drawn_twice_the_same_way_round_stays():
+    from roqsim.bake.export import separate_sheets
+
+    t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+    tri = np.stack([t, t[[1, 2, 0]]])
+    assert np.array_equal(separate_sheets(tri), tri)

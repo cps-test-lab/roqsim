@@ -220,12 +220,38 @@ def sane_normals(tri: np.ndarray, nrm: np.ndarray, max_deg: float = 60.0) -> np.
 
 
 def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
-    """Push each of two coincident, opposite triangles half of *gap* along its own normal."""
+    """Push each of two coincident, opposite triangles half of *gap* along its own normal.
+
+    Coincident: the same three corners, to a thousandth of the pair's longest edge (at least a
+    micrometre); opposite: facing away from each other. Rounding the corners to 0.1 mm only finds
+    the candidates: two small triangles side by side round to the same corners as well, and pushing
+    them apart would move a fine part's surface by half the gap."""
     fn = face_normals(tri)
     a = _areas(tri)
     key = np.sort(np.round(tri, 4), axis=1).reshape(len(tri), -1)
     _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
-    shared = (cnt[inv.ravel()] > 1) & (a > 1e-12)
+    inv = inv.ravel()
+    cand = np.flatnonzero((cnt[inv] > 1) & (a > 1e-12))
+    if not len(cand):
+        return tri
+    # Each candidate's corners in one order (lexicographic), to compare a pair corner by corner.
+    corners = tri[cand]
+    order = np.lexsort((corners[..., 2], corners[..., 1], corners[..., 0]), axis=1)
+    corners = np.take_along_axis(corners, order[..., None], axis=1)
+    edge = np.linalg.norm(corners - corners[:, [1, 2, 0]], axis=2).max(1)
+    by_key = np.argsort(inv[cand], kind="stable")
+    groups = np.split(by_key, np.flatnonzero(np.diff(inv[cand][by_key])) + 1)
+    shared = np.zeros(len(tri), bool)
+    for grp in groups:
+        for i in range(len(grp)):
+            for j in range(i + 1, len(grp)):
+                p, q = grp[i], grp[j]
+                tol = max(1e-6, 1e-3 * max(edge[p], edge[q]))
+                if (
+                    np.abs(corners[p] - corners[q]).max() <= tol
+                    and float(fn[cand[p]] @ fn[cand[q]]) < -0.5
+                ):
+                    shared[cand[p]] = shared[cand[q]] = True
     if not shared.any():
         return tri
     out = tri.copy()
