@@ -557,3 +557,64 @@ def test_a_default_work_of_another_bake_is_baked_afresh(fake_blender, tmp_path, 
     _bake(world, blender=fake_blender(), jobs=1, log=said.append)
     assert any("of another bake" in s and "samples" in s and "baking afresh" in s for s in said)
     assert not any("going on from" in s for s in said)
+
+
+#: Runs blender_bake.py and, as it exits, writes each mesh object's vertices to $BAKE_DUMP.
+_DUMP_AT_EXIT = r"""
+import json, os, runpy
+import bpy
+real_exit = os._exit
+def _exit(code):
+    objs = {o.name: [list(v.co) for v in o.data.vertices] for o in bpy.data.objects if o.type == "MESH"}
+    with open(os.environ["BAKE_DUMP"], "w") as fh:
+        json.dump(objs, fh)
+    real_exit(code)
+os._exit = _exit
+runpy.run_path(os.environ["BAKE_SCRIPT"], run_name="__main__")
+"""
+
+#: A static tetrahedron with a fifth corner 5 um from its first, placed (below) so both lie in one
+#: 10 um cell of the layout's weld.
+_FINE = """
+    <mesh name="fine" vertex="0 0 0  0.2 0 0  0 0.2 0  0 0 0.2  0.000004 0.000003 0  0.1 0.05 0.15"
+          face="0 2 1  0 1 3  0 3 2  1 2 3  4 5 3"/>
+"""
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_the_light_is_baked_on_every_corner_where_it_is(tmp_path):
+    """The layout welds corners to 10 um so a part is islands; the bake itself must not move one."""
+    import os
+    import subprocess
+
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _FINE, 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="fine" type="mesh" mesh="fine" pos="-0.000002 -1.0000015 0.5"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        work = tmp_path / "work"
+        run.write_work(plugin.analysis, work)
+    finally:
+        engine.shutdown()
+    (tmp_path / "driver.py").write_text(_DUMP_AT_EXIT)
+    exe, _version = find_blender()
+    env = dict(os.environ, BAKE_SCRIPT=run.blender_script(), BAKE_DUMP=str(tmp_path / "dump.json"))
+    cmd = [exe, "-b", "--factory-startup", "--python", str(tmp_path / "driver.py"), "--"]
+    cmd += ["--work", str(work), "--out", str(tmp_path / "out"), "--entities", "shell"]
+    proc = subprocess.run(cmd + ["--threads", "2"], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    baked = np.array(json.loads((tmp_path / "dump.json").read_text())["shell"], np.float32)
+    corners = np.load(work / "entities" / "shell.npz")["pos"].reshape(-1, 3).astype(np.float32)
+    distinct = np.unique(corners, axis=0)
+    # The world holds two corners the layout's weld makes one (else this proves nothing) ...
+    assert len(np.unique(np.round(distinct.astype(np.float64), 5), axis=0)) < len(distinct)
+    # ... and the baked mesh has every corner where it is.
+    assert {tuple(c) for c in distinct} <= {tuple(v) for v in baked}

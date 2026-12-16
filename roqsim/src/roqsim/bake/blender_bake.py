@@ -18,7 +18,9 @@ panel), the lights -- and, per entity of ``--entities``:
    shell face nothing in the world sees (a wall's outside) shrunk to a twentieth, Pack Islands by the
    islands' outline with four texels between them, then every island under six texels across or
    three wide scaled up (at most 8 x) and packed again, five rounds at most. Corners of one geom at
-   one place are welded to 10 µm first, so a prop's parts are islands, not its triangles;
+   one place are welded to 10 µm for the layout, so a prop's parts are islands, not its triangles;
+   the light is then baked on the entity's corners at their exact positions, welded only where they
+   coincide, the layout carried over corner by corner;
 2. bakes, at the entity's size: Cycles' DIFFUSE pass with DIRECT and INDIRECT and without COLOR (the
    light alone); the DIRECT pass alone (no bounces: cheap), from which the indirect light is the
    difference; AO (1 m); NORMAL (world space). A two-sided entity (a prop) is baked again from the
@@ -170,16 +172,19 @@ def emission_material(name, colour, strength):
 materials = [make_material(i, s) for i, s in enumerate(man["materials"])]
 
 
-def mesh_object(name, pos, nrm=None, uv1=None, mat=None, part=None, mats=None):
-    """One object from per-corner arrays; corners of one part at one place are welded, normals and
-    UVs stay per corner."""
+def build_mesh(name, pos, nrm=None, uv1=None, mat=None, part=None, mats=None, exact=False):
+    """One mesh from per-corner arrays; corners of one part at one place are welded, normals and
+    UVs stay per corner. The weld is to 10 µm, which a layout needs (a prop turned in the room carries
+    float32 noise past a finer weld, and its parts would fall apart into triangles), or *exact*: only
+    corners at the same position, so every corner keeps its own. The corners are in the arrays'
+    order either way, so a per-corner layer of one fits the other."""
     mats = materials if mats is None else mats
     n = len(pos)
     me = bpy.data.meshes.new(name)
     corners = pos.reshape(-1, 3).astype(np.float64)
     tag = np.repeat(np.asarray(part if part is not None else np.zeros(n), float), 3)[:, None]
-    # To 10 µm: a prop turned in the room carries float32 noise past a finer weld.
-    _, inv = np.unique(np.concatenate([tag, np.round(corners, 5)], 1), axis=0, return_inverse=True)
+    key = corners if exact else np.round(corners, 5)
+    _, inv = np.unique(np.concatenate([tag, key], 1), axis=0, return_inverse=True)
     inv = inv.reshape(n, 3)
     bad = (inv[:, 0] == inv[:, 1]) | (inv[:, 1] == inv[:, 2]) | (inv[:, 0] == inv[:, 2])
     nv = int(inv.max()) + 1 if n else 0
@@ -208,15 +213,36 @@ def mesh_object(name, pos, nrm=None, uv1=None, mat=None, part=None, mats=None):
         if len(me.polygons) != n:
             sys.exit(f"roqsim-bake: {name}: {len(me.polygons)} faces of {n}")
         me.normals_split_custom_set(nrm.reshape(-1, 3).tolist())
-    ob = bpy.data.objects.new(name, me)
+    return me
+
+
+def mesh_object(name, *args, **kw):
+    """An object in the scene holding :func:`build_mesh`'s mesh."""
+    ob = bpy.data.objects.new(name, build_mesh(name, *args, **kw))
     scene.collection.objects.link(ob)
     return ob
 
 
+def entity_arrays(ename):
+    z = np.load(WORK / "entities" / f"{ename}.npz")
+    return z["pos"], z["nrm"], z["uv1"], z["mat"], z["geom"]
+
+
+def exact_geometry(ename, ob, uv):
+    """Give *ob* its entity's corners at their exact positions, with the lightmap layout *uv*.
+
+    The layout is made on the 10 µm weld; the light is baked on the triangles where they are."""
+    me = build_mesh(ename, *entity_arrays(ename), exact=True)
+    lightmap = me.uv_layers.new(name="lightmap")
+    lightmap.data.foreach_set("uv", uv.ravel())
+    me.uv_layers.active = lightmap  # the bake writes through the active map, as layout() left it
+    welded, ob.data = ob.data, me
+    bpy.data.meshes.remove(welded)
+
+
 objects = {}
 for ename in man["entities"]:
-    z = np.load(WORK / "entities" / f"{ename}.npz")
-    objects[ename] = mesh_object(ename, z["pos"], z["nrm"], z["uv1"], z["mat"], z["geom"])
+    objects[ename] = mesh_object(ename, *entity_arrays(ename))
 occ = np.load(WORK / "occluders.npz")["pos"]
 if len(occ):
     grey = make_material(len(materials), {"rgba": [0.6, 0.6, 0.6, 1]})
@@ -630,6 +656,7 @@ def bake_entity(ename):
     t_uv = round(time.time() - t0, 2)
     uv = uv_array(ob.data.uv_layers["lightmap"]).astype(np.float32)
     np.save(OUT / f"{ename}.uv2.npy", uv)
+    exact_geometry(ename, ob, uv)
     t = passes(ename, ob, size)
     if spec["two_sided"]:
         flip_normals(ob)
