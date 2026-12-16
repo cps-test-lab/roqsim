@@ -51,6 +51,8 @@ rate avoids.
 
 **Which streams by default.** Every stream of every rebuildable sensor: an output carrying a sensor's
 payload (:data:`SENSOR_PAYLOADS`). A selection by stream path takes exactly that stream.
+Only the chosen streams report a consumer, so a sensor draws only what they need: a depth camera's
+depth alone costs no colour pass where its depth renders through the colour camera.
 
 **What a recording cannot hold**, and a rebuild therefore cannot reproduce: a sensor fault written
 while the run was in progress (a rebuild casts nominal), and a model change at run time that is not
@@ -344,6 +346,7 @@ class Streams:
         """
         chosen = self.select() if chosen is None else chosen
         plan = self.schedule(chosen, at=at, start=start, stop=stop, rate=rate)
+        self._ask_for(chosen)
         by_sensor: dict[str, list[Stream]] = {}
         for s in chosen:
             by_sensor.setdefault(s.sensor, []).append(s)
@@ -371,6 +374,20 @@ class Streams:
                             f"(sample {index}) after its sensor captured."
                         )
                     yield Frame(stream, sample.sim_time, index, payload)
+
+    def _ask_for(self, chosen: list[Stream]) -> None:
+        """Make the chosen streams the only ones a consumer asks for.
+
+        A rebuilt world has no transport, so every endpoint reads as wanted
+        (:meth:`roqsim.context.Endpoint.wanted`) and a sensor would produce all its streams for any
+        one of them. Each rebuildable stream now reports a subscriber exactly when it is chosen, so a
+        sensor that skips what nobody asks for -- a depth camera's colour pass while only its depth
+        is chosen -- does so here as it does in a run.
+        """
+        wanted = {s.path for s in chosen}
+        for stream in self.streams:
+            if stream.endpoint is not None:
+                stream.endpoint.has_subscribers = lambda path=stream.path: path in wanted
 
     # -- metadata ---------------------------------------------------------------------------------
 
