@@ -712,3 +712,35 @@ def test_many_small_islands_get_the_map_they_need(tmp_path):
     walls &= (np.abs(centre[:, 0]) > 1.9) | (np.abs(centre[:, 1]) > 1.9)
     assert size > asked
     assert islands.reached_density(uv, area, size, walls) >= islands.MIN_REACHED * tpm
+
+
+def test_the_settings_record_shrink_unseen_only_when_it_is_off():
+    """A bake made before the key stays fresh: its settings record is the same."""
+    from roqsim.bake.settings import settings_for
+
+    assert "shrink_unseen" not in settings_for("default").as_record()
+    assert settings_for("default", shrink_unseen=False).as_record()["shrink_unseen"] is False
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+@pytest.mark.parametrize("shrink", [True, False])
+def test_the_faces_laid_out_smaller_are_counted_and_said(tmp_path, shrink):
+    """The room's outer walls face nothing: laid out at a twentieth by default, and said so."""
+    world = write_world(
+        tmp_path,
+        texels_per_m={"shell": 8, "floor": 16, "props": 60},
+        samples=1,
+        shrink_unseen=shrink,
+    )
+    engine, plugin = _plugin(world)
+    said = []
+    try:
+        summary = run.bake(plugin, device="cpu", jobs=1, log=said.append)
+    finally:
+        engine.shutdown()
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    shrunk = summary["faces_shrunk"]["shell"]
+    assert (shrunk > 0) is shrink and meta["faces_shrunk"]["shell"] == shrunk
+    assert meta["entities"]["shell"]["times"]["faces_shrunk"] == shrunk
+    line = next(s for s in said if "twentieth" in s)
+    assert f"{shrunk} shell face" in line and f"shrink_unseen: {str(shrink).lower()}" in line

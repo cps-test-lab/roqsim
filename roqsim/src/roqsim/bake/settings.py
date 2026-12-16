@@ -58,9 +58,16 @@ class BakeSettings:
     bounces: int = 6
     #: Open Image Denoise over each pass, guided by the normal pass.
     denoise: bool = True
+    #: A shell face whose outward ray meets nothing (a wall's outside, the ceiling's top) is laid out
+    #: at a twentieth of the resolution: the cameras of a world seen from inside never see it.
+    shrink_unseen: bool = True
 
     def as_record(self) -> dict:
-        return asdict(self)
+        record = asdict(self)
+        if self.shrink_unseen:
+            # Recorded only when it is not the default, so a bake made before the key stays fresh.
+            del record["shrink_unseen"]
+        return record
 
 
 PRESETS = {
@@ -74,7 +81,11 @@ PRESETS = {
 
 
 def settings_for(
-    quality: str, texels_per_m: dict | None = None, samples=None, denoise=None
+    quality: str,
+    texels_per_m: dict | None = None,
+    samples=None,
+    denoise=None,
+    shrink_unseen=None,
 ) -> BakeSettings:
     """The preset *quality* with any of the overrides a world sets."""
     if quality not in PRESETS:
@@ -91,6 +102,8 @@ def settings_for(
         s = replace(s, samples=int(samples))
     if denoise is not None:
         s = replace(s, denoise=bool(denoise))
+    if shrink_unseen is not None:
+        s = replace(s, shrink_unseen=bool(shrink_unseen))
     return s
 
 

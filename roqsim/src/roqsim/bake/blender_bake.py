@@ -521,7 +521,8 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
     bpy.ops.object.mode_set(mode="OBJECT")
     uv2 = me.uv_layers["lightmap"]  # leaving edit mode reallocates the layers
     check_uv(name, uv2, "smart project")
-    if unseen and len(unseen) < len(me.polygons):
+    shrunk = len(unseen) if unseen and len(unseen) < len(me.polygons) else 0
+    if shrunk:
         data = uv2.data
         for p in me.polygons:
             if p.index in unseen:
@@ -571,6 +572,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
             "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
             "islands_enlarged": enlarged,
             "unseen_faces": len(unseen),
+            "faces_shrunk": shrunk,
         }
     )
     return info
@@ -663,7 +665,11 @@ def bake_entity(ename):
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
     info = layout(
-        ename, ob, size, spec["class"] == "shell", float(SET["texels_per_m"][spec["class"]])
+        ename,
+        ob,
+        size,
+        spec["class"] == "shell" and SET.get("shrink_unseen", True),
+        float(SET["texels_per_m"][spec["class"]]),
     )
     size = info["size"]
     t_uv = round(time.time() - t0, 2)
