@@ -8,6 +8,7 @@ for Blender, and -- where Blender is installed -- a small world bakes on the CPU
 from __future__ import annotations
 
 import json
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -85,6 +86,10 @@ for k, e in enumerate(opts["--entities"].split(",")):
 def _cache(tmp_path, monkeypatch):
     """A bake without --work keeps its passes in the user's cache: here, the test's own."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+
+#: The island arithmetic the bake script loads from beside itself (a copy of the script needs it).
+_ISLANDS = Path(run.blender_script()).with_name("islands.py")
 
 
 @pytest.fixture
@@ -352,6 +357,8 @@ def test_blender_raising_in_the_bake_script_fails_the_bake(tmp_path, monkeypatch
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(script.replace(marker, 'raise RuntimeError("injected fault")\n' + marker, 1))
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    # The script loads the island arithmetic from beside itself.
+    shutil.copy(_ISLANDS, faulty.parent)
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     with pytest.raises(BakeRunError, match=r"(?s)stopped on .*exit 2.*injected fault"):
         _bake(world, device="cpu", jobs=1)
@@ -445,6 +452,8 @@ def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, mon
         )
     )
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    # The script loads the island arithmetic from beside itself.
+    shutil.copy(_ISLANDS, faulty.parent)
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     work = tmp_path / "work"
     with pytest.raises(
@@ -471,6 +480,8 @@ def test_an_entity_failing_in_its_direct_pass_leaves_the_others_their_bounced_li
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(script.replace(marker, fault + marker))
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    # The script loads the island arithmetic from beside itself.
+    shutil.copy(_ISLANDS, faulty.parent)
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     work = tmp_path / "work"
     with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\)"):

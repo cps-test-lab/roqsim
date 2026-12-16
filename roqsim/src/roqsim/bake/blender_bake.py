@@ -52,6 +52,21 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+
+def _load_islands():
+    """:mod:`roqsim.bake.islands`, by its path: Blender's Python cannot import roqsim."""
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "roqsim_bake_islands", Path(__file__).with_name("islands.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+islands = _load_islands()
+
 argv = sys.argv[sys.argv.index("--") + 1 :]
 opts = dict(zip(argv[0::2], argv[1::2], strict=True))
 WORK, OUT = Path(opts["--work"]), Path(opts["--out"])
@@ -436,54 +451,6 @@ def pack(margin):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def uv_islands(vid, uv):
-    """Per triangle, its island: triangles joined where they share a vertex at one UV."""
-    key, parent = {}, list(range(len(vid)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    q = np.round(uv * 2**20).astype(np.int64)
-    for t in range(len(vid)):
-        for k in range(3):
-            kk = (int(vid[t, k]), int(q[t, k, 0]), int(q[t, k, 1]))
-            o = key.setdefault(kk, t)
-            if o != t:
-                ra, rb = find(o), find(t)
-                if ra != rb:
-                    parent[ra] = rb
-    roots = np.array([find(t) for t in range(len(vid))])
-    _, lab = np.unique(roots, return_inverse=True)
-    return lab.ravel()
-
-
-def small_islands(lab, uv, size, skip):
-    area = (
-        np.abs(
-            (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
-            - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
-        )
-        / 2
-        * size
-        * size
-    )
-    out = {}
-    for isl in np.unique(lab):
-        t = lab == isl
-        if skip[t].all():
-            continue
-        p = uv[t].reshape(-1, 2)
-        span = max(float((p.max(0) - p.min(0)).max()) * size, 1e-3)
-        width = float(area[t].sum()) / span
-        need = max(MIN_ISLAND / span, MIN_WIDTH / max(width, 1e-3))
-        if need > 1.0:
-            out[int(isl)] = need * 1.5
-    return out
-
-
 def layout(name, ob, size, shrink_unseen):
     me = ob.data
     uv2 = me.uv_layers.new(name="lightmap")
@@ -532,16 +499,14 @@ def layout(name, ob, size, shrink_unseen):
     for _ in range(ISLAND_ROUNDS):
         uv2 = me.uv_layers["lightmap"]
         a = uv_array(uv2)
-        lab = uv_islands(vid, a)
-        small = small_islands(lab, a, size, skip)
+        lab = islands.uv_islands(vid, a)
+        small = islands.small_islands(lab, a, size, skip, MIN_ISLAND, MIN_WIDTH)
         small = {i: min(f, MAX_GROWTH / grown.get(i, 1.0)) for i, f in small.items()}
         small = {i: f for i, f in small.items() if f > 1.01}
         if not small:
             break
+        a = islands.grow(lab, a, small)
         for isl, factor in small.items():
-            t = lab == isl
-            c = a[t].reshape(-1, 2).mean(0)
-            a[t] = c + (a[t] - c) * factor
             grown[isl] = grown.get(isl, 1.0) * factor
         enlarged += len(small)
         uv2.data.foreach_set("uv", a.ravel())
@@ -558,7 +523,7 @@ def layout(name, ob, size, shrink_unseen):
     check_uv(name, me.uv_layers["lightmap"], "packing")
     info.update(
         {
-            "islands": int(uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
+            "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
             "islands_enlarged": enlarged,
             "unseen_faces": len(unseen),
         }

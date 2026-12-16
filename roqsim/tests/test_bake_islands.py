@@ -1,0 +1,81 @@
+# Copyright (C) 2026 Frederik Pasch
+#
+# SPDX-License-Identifier: Apache-2.0
+"""The layout's island arithmetic (roqsim.bake.islands) gives what an island-by-island loop gives."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from roqsim.bake import islands
+
+
+def _small_one_by_one(lab, uv, size, skip, min_island, min_width):
+    area = (
+        np.abs(
+            (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
+            - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
+        )
+        / 2
+        * size
+        * size
+    )
+    out = {}
+    for isl in np.unique(lab):
+        t = lab == isl
+        if skip[t].all():
+            continue
+        p = uv[t].reshape(-1, 2)
+        span = max(float((p.max(0) - p.min(0)).max()) * size, 1e-3)
+        width = float(area[t].sum()) / span
+        need = max(min_island / span, min_width / max(width, 1e-3))
+        if need > 1.0:
+            out[int(isl)] = need * 1.5
+    return out
+
+
+def _grow_one_by_one(lab, uv, factors):
+    a = uv.copy()
+    for isl, factor in factors.items():
+        t = lab == isl
+        c = a[t].reshape(-1, 2).mean(0)
+        a[t] = c + (a[t] - c) * factor
+    return a
+
+
+@pytest.fixture
+def layout():
+    rng = np.random.default_rng(3)
+    n, k = 4000, 300
+    lab = rng.integers(0, k, n)
+    centre = rng.random((k, 2))
+    scale = 10.0 ** rng.uniform(-4, -1, k)
+    uv = centre[lab][:, None, :] + rng.normal(size=(n, 3, 2)) * scale[lab][:, None, None]
+    skip = rng.random(n) < 0.3
+    skip[lab == 7] = True  # one island skipped whole
+    return lab, uv, skip
+
+
+def test_small_islands_are_those_a_loop_finds(layout):
+    lab, uv, skip = layout
+    got = islands.small_islands(lab, uv, 1024, skip, 6.0, 3.0)
+    want = _small_one_by_one(lab, uv, 1024, skip, 6.0, 3.0)
+    assert got.keys() == want.keys() and 7 not in got
+    assert [got[i] for i in want] == pytest.approx(list(want.values()), rel=1e-9)
+
+
+def test_islands_grow_about_their_centres_as_a_loop_grows_them(layout):
+    lab, uv, _ = layout
+    factors = {1: 2.0, 5: 1.5, 299: 8.0}
+    assert np.allclose(islands.grow(lab, uv, factors), _grow_one_by_one(lab, uv, factors))
+    assert islands.grow(lab, uv, {}) is uv
+
+
+def test_triangles_sharing_a_vertex_at_one_uv_are_one_island():
+    vid = np.array([[0, 1, 2], [1, 2, 3], [4, 5, 6]])
+    uv = np.array(
+        [[[0, 0], [1, 0], [0, 1]], [[1, 0], [0, 1], [1, 1]], [[5, 5], [6, 5], [5, 6]]], float
+    )
+    lab = islands.uv_islands(vid, uv)
+    assert lab[0] == lab[1] != lab[2]
