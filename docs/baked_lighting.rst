@@ -56,12 +56,19 @@ Each Blender process's own log (one line per light map, its passes' times) is in
 ``bake.json`` records every run that made the bake (``runs``) and Blender's time summed over them
 (``times.blender_s``).
 
-``--work DIR`` keeps what Blender made, so a bake that failed or was stopped goes on from there:
+A bake keeps what Blender made in a work directory, so a bake that failed or was stopped goes on
+from there when the same command runs again:
 
 .. code-block:: bash
 
-   roqsim bake worlds/building.yaml --work /scratch/building-bake   # stops after 40 minutes
-   roqsim bake worlds/building.yaml --work /scratch/building-bake   # bakes only what is missing
+   roqsim bake worlds/building.yaml     # fails after 40 minutes: one light map cannot be baked
+   roqsim bake worlds/building.yaml     # bakes only what is missing, then writes the bake
+
+Without ``--work`` the directory is in the user's cache (``~/.cache/roqsim/bake/<hash of the bake's
+path>``, or under ``$XDG_CACHE_HOME``), one per bake, said on the first line; it is removed once the
+bake is written and kept after a failure. Delete it to give a failed bake up. ``--work DIR`` puts it
+where you say, and keeps it after a success too. The passes are float16 images of every light map:
+a large world's can take gigabytes until the bake succeeds.
 
 The directory holds ``work.json`` (what the passes depend on: the world's fingerprint, the bake's
 settings, every light map's size, Blender's major and minor version), ``passes/`` (per light map its
@@ -71,8 +78,9 @@ passes in float16 and, written last, ``<entity>.done.json``) and every run's Ble
 A second run compares ``work.json`` with the world as it loads now. When it fits, the light maps that
 are done stay and only the rest go to Blender (``going on from DIR: 369 of 420 light maps there,
 baking 51``). When it does not (a geom moved, a light or a setting changed, a light map's size
-differs, another Blender), the bake is refused saying what differs, and nothing is mixed: give
-another directory, or delete it to bake afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
+differs, another Blender), nothing is mixed: a ``--work`` is refused saying what differs (give
+another directory, or delete it to bake afresh), and the cache's directory is cleared, saying what
+differed, and baked afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
 ``work.json``, so a run may change them.
 
 ``max_mb`` is judged twice. Before Blender starts, the bake's size is estimated from the light maps'

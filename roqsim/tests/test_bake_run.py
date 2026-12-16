@@ -81,6 +81,12 @@ for k, e in enumerate(opts["--entities"].split(",")):
 """
 
 
+@pytest.fixture(autouse=True)
+def _cache(tmp_path, monkeypatch):
+    """A bake without --work keeps its passes in the user's cache: here, the test's own."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+
 @pytest.fixture
 def fake_blender(tmp_path):
     def make(version="4.2.0"):
@@ -173,8 +179,8 @@ def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp
     monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
     with pytest.raises(
         BakeRunError,
-        match=r"over max_mb 0\.5.*light\.png.*texels_per_m.*kept in .*raise max_mb and run the "
-        r"same command again",
+        match=r"over max_mb 0\.5.*light\.png.*texels_per_m.*kept in .*work: the same command "
+        r"again goes on from them; with max_mb raised it only encodes them",
     ):
         _bake(world, blender=fake_blender(), work=work)
     assert not (tmp_path / "room.bake").exists()
@@ -398,7 +404,7 @@ def test_an_entity_blender_cannot_bake_is_named_after_the_rest_are_baked(
     with pytest.raises(
         BakeRunError,
         match=r"could not bake 1 light map\(s\): P: RuntimeError: P will not bake\. The other 2 are "
-        r"done in .*run the same command again",
+        r"done\. The passes are kept in .*work: the same command again goes on from them",
     ):
         _bake(world, blender=fake_blender(), jobs=1, work=work)
     assert {p.name for p in (work / "passes").glob("*.done.json")} == {
@@ -478,3 +484,35 @@ def test_progress_says_done_of_all_time_so_far_and_what_is_left(tmp_path):
         "roqsim bake: 2 of 4 light maps, 1:00 so far, about 2:00 left",
         "roqsim bake: 2 of 4 light maps, 1:05 so far, 1 Blender cannot bake, about 0:32 left",
     ]
+
+
+def test_a_bake_without_work_goes_on_from_the_cache_and_clears_it(
+    fake_blender, tmp_path, monkeypatch
+):
+    world = write_world(tmp_path)
+    calls = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    work = run.default_work(tmp_path / "room.bake")
+    assert work.parent == tmp_path / "cache" / "roqsim" / "bake"
+    with pytest.raises(BakeRunError, match=rf"(?s)stopped on.*kept in {work}: the same command"):
+        _bake(world, blender=fake_blender(), jobs=1)
+    assert len(list((work / "passes").glob("*.done.json"))) == 1
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    _bake(world, blender=fake_blender(), jobs=1)
+    assert [len(c) for c in _calls(calls)] == [3, 2]
+    assert not work.exists()
+
+
+def test_a_default_work_of_another_bake_is_baked_afresh(fake_blender, tmp_path, monkeypatch):
+    """The cache is the bake's own: what no longer fits is cleared, saying why, not refused."""
+    world = write_world(tmp_path)
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError):
+        _bake(world, blender=fake_blender(), jobs=1)
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    world = write_world(tmp_path, samples=16)
+    said = []
+    _bake(world, blender=fake_blender(), jobs=1, log=said.append)
+    assert any("of another bake" in s and "samples" in s and "baking afresh" in s for s in said)
+    assert not any("going on from" in s for s in said)

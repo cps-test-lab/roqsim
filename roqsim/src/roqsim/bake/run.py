@@ -25,12 +25,15 @@ encoded, the passes then kept so that a second run with ``max_mb`` raised only e
 whose geometry and size are unchanged since the last bake reuses its lightmap UVs (the slowest step),
 so a bake after a light or a setting changed path-traces again without laying out again.
 
-``--work DIR`` keeps what Blender made: ``work.json`` (what the passes depend on: the world's
+Blender's passes are made in a work directory: ``--work DIR``, kept, or without it one in the user's
+cache (``$XDG_CACHE_HOME/roqsim/bake/<hash of the bake's path>``, :func:`default_work`), kept until the
+bake succeeds, so running the same command again after a failure goes on from it. It holds: ``work.json`` (what the passes depend on: the world's
 fingerprint, the settings, every light map's size, Blender's version), ``passes/`` (per light map its
 passes and, once all are written, ``<entity>.done.json``) and the logs of every run
 (``run<k>.blender<i>.log``). A bake given the same directory again bakes only the light maps not done
-there, when ``work.json`` still fits the world; when it does not, it is refused saying what differs
-(give another directory, or delete it to bake afresh). A directory with no ``work.json`` is refused too. A light map Blender cannot bake is said with its
+there, when ``work.json`` still fits the world; when it does not, a ``--work`` is refused saying what
+differs (give another directory, or delete it to bake afresh), and the cache's is cleared, saying so.
+A ``--work`` with no ``work.json`` is refused too. A light map Blender cannot bake is said with its
 reason and the rest are baked; the bake then fails listing them, and the same command again bakes
 only those.
 
@@ -52,7 +55,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from importlib import resources
 from pathlib import Path
@@ -297,6 +299,16 @@ def save_work(work: Path, state: dict) -> None:
     tmp = work / (WORK_JSON + ".tmp")
     tmp.write_text(json.dumps(state, indent=1))
     tmp.replace(work / WORK_JSON)
+
+
+def default_work(root: Path) -> Path:
+    """Where a bake given no ``--work`` keeps its passes until it succeeds: one directory per bake
+    (by its path) in the user's cache, so running the same command again goes on from there."""
+    import hashlib
+
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    key = hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16]
+    return cache / "roqsim" / "bake" / key
 
 
 def plan_jobs(analysis: Analysis, jobs: int, names=None) -> list[list[str]]:
@@ -602,6 +614,11 @@ MAX_MB_NEXT = (
 )
 
 
+def _mb(b: float) -> str:
+    """*b* bytes in MB, to a tenth from 1 MB up and to three digits below."""
+    return f"{b / 1e6:.1f}" if b >= 1e6 else f"{b / 1e6:.3g}"
+
+
 def estimate_bytes(analysis: Analysis, root: Path) -> tuple[float, float, dict[str, float]]:
     """The bake's size on disk, at the least and at the most, from the light maps' sizes alone,
     and the least per entity: per class of surface at the bytes per texel the world's last bake
@@ -672,7 +689,11 @@ def bake(
     log=None,
 ) -> dict:
     """Bake the world *plugin* (a set-up :class:`~roqsim.plugins.baked_lighting.BakedLightingPlugin`)
-    was loaded into; returns the summary ``roqsim bake`` prints."""
+    was loaded into; returns the summary ``roqsim bake`` prints.
+
+    The passes are made in *work*, or without it in :func:`default_work`, which is removed once the
+    bake is written unless *keep_work*; after a failure either is kept, and a second call goes on
+    from it (:func:`open_work`)."""
     log = log or (lambda msg: print(msg, file=sys.stderr, flush=True))
     analysis: Analysis = plugin.analysis
     root: Path = plugin.root
@@ -691,118 +712,111 @@ def bake(
     cap = float(plugin.config.get("max_mb", 5.0)) * 1e6
     low, high, per = estimate_bytes(analysis, root)
     owned = work is None
-    work = Path(tempfile.mkdtemp(prefix="roqsim-bake-")) if work is None else Path(work)
-    try:
-        state = open_work(work, work_record(analysis, version), named=not owned, log=log)
-        passes = work / PASSES
-        names = list(analysis.export.entities)
-        todo = [n for n in names if not _done(passes, n)]
-        if todo and low > cap:
-            # Certainly over: refused before anything is path-traced. A bake only perhaps over is
-            # judged exactly once encoded, its passes kept for a second try with max_mb raised.
-            largest = sorted(((b, n) for n, b in per.items()), reverse=True)[:5]
-            raise BakeRunError(
-                f"the bake would take at least {low / 1e6:.2f} MB (from its light maps' sizes, "
-                f"before baking), over max_mb {cap / 1e6:g}: largest "
-                + ", ".join(
-                    f"{n} {analysis.export.entities[n].size} px ~{b / 1e6:.2f} MB"
-                    for b, n in largest
-                )
-                + f". {MAX_MB_NEXT}"
+    work = default_work(root) if work is None else Path(work)
+    # Kept until the bake succeeds, so a failed one goes on from there.
+    again = f"The passes are kept in {work}: the same command again goes on from them" + (
+        " (delete the directory to give up)" if owned else ""
+    )
+    state = open_work(work, work_record(analysis, version), named=not owned, log=log)
+    if owned:
+        log(f"roqsim bake: working in {work}, kept until the bake succeeds")
+    passes = work / PASSES
+    names = list(analysis.export.entities)
+    todo = [n for n in names if not _done(passes, n)]
+    if todo and low > cap:
+        # Certainly over: refused before anything is path-traced. A bake only perhaps over is
+        # judged exactly once encoded, its passes kept for a second try with max_mb raised.
+        largest = sorted(((b, n) for n, b in per.items()), reverse=True)[:5]
+        if owned and not state["runs"]:
+            shutil.rmtree(work, ignore_errors=True)  # nothing made: nothing to keep
+        raise BakeRunError(
+            f"the bake would take at least {_mb(low)} MB (from its light maps' sizes, "
+            f"before baking), over max_mb {cap / 1e6:g}: largest "
+            + ", ".join(
+                f"{n} {analysis.export.entities[n].size} px ~{_mb(b)} MB" for b, n in largest
             )
+            + f". {MAX_MB_NEXT}"
+        )
+    t0 = time.perf_counter()
+    write_work(analysis, work)
+    reused = reusable_uvs(analysis, root, work / "uv_from")
+    times["export_s"] = round(time.perf_counter() - t0, 2)
+    if len(todo) < len(names):
+        log(
+            f"roqsim bake: going on from {work}: {len(names) - len(todo)} of {len(names)} light "
+            f"maps there, baking {len(todo)}"
+        )
+    for n in todo:  # tried again
+        (passes / f"{n}.failed.json").unlink(missing_ok=True)
+    parts = plan_jobs(analysis, jobs, todo) if todo else []
+    if parts:
+        threads = max(1, (os.cpu_count() or 1) // len(parts))
+        log(
+            f"roqsim bake: {len(todo)} light maps in {len(parts)} Blender process(es) "
+            f"on the {device.upper()}, {analysis.settings.samples} samples; about "
+            f"{_mb(low)} to {_mb(high)} MB, max_mb {cap / 1e6:g}"
+            + (f"; reusing the UV layout of {len(reused)}" if reused else "")
+        )
+        this_run = {
+            "started": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+            "device": device,
+            "jobs": len(parts),
+            "light_maps": 0,
+            "blender_s": 0.0,
+        }
+        state["runs"].append(this_run)
+        save_work(work, state)
+        progress = Progress(analysis, passes, todo, log)
         t0 = time.perf_counter()
-        write_work(analysis, work)
-        reused = reusable_uvs(analysis, root, work / "uv_from")
-        times["export_s"] = round(time.perf_counter() - t0, 2)
-        if len(todo) < len(names):
-            log(
-                f"roqsim bake: going on from {work}: {len(names) - len(todo)} of {len(names)} light "
-                f"maps there, baking {len(todo)}"
+        try:
+            run_blender(
+                exe,
+                work,
+                parts,
+                device,
+                threads,
+                work / "uv_from" if reused else None,
+                log,
+                run_no=len(state["runs"]),
+                on_tick=progress.tick,
             )
-        for n in todo:  # tried again
-            (passes / f"{n}.failed.json").unlink(missing_ok=True)
-        parts = plan_jobs(analysis, jobs, todo) if todo else []
-        if parts:
-            threads = max(1, (os.cpu_count() or 1) // len(parts))
-            log(
-                f"roqsim bake: {len(todo)} light maps in {len(parts)} Blender process(es) "
-                f"on the {device.upper()}, {analysis.settings.samples} samples; about "
-                f"{low / 1e6:.1f} to {high / 1e6:.1f} MB, max_mb {cap / 1e6:g}"
-                + (f"; reusing the UV layout of {len(reused)}" if reused else "")
-            )
-            this_run = {
-                "started": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-                "device": device,
-                "jobs": len(parts),
-                "light_maps": 0,
-                "blender_s": 0.0,
-            }
-            state["runs"].append(this_run)
+            progress.tick(final=True)
+        except BakeRunError as err:
+            raise BakeRunError(f"{err}\n{again}.") from None
+        finally:
+            # A run that failed made what it finished: its time counts too.
+            this_run["blender_s"] = round(time.perf_counter() - t0, 2)
+            this_run["light_maps"] = sum(_done(passes, n) for n in todo)
             save_work(work, state)
-            progress = Progress(analysis, passes, todo, log)
-            t0 = time.perf_counter()
-            try:
-                run_blender(
-                    exe,
-                    work,
-                    parts,
-                    device,
-                    threads,
-                    work / "uv_from" if reused else None,
-                    log,
-                    run_no=len(state["runs"]),
-                    on_tick=progress.tick,
-                )
-                progress.tick(final=True)
-            finally:
-                # A run that failed made what it finished: its time counts too.
-                this_run["blender_s"] = round(time.perf_counter() - t0, 2)
-                this_run["light_maps"] = sum(_done(passes, n) for n in todo)
-                save_work(work, state)
-        else:
-            log(f"roqsim bake: every light map is in {work}; encoding only")
-        # Every run that made the passes this bake is encoded from, this one included.
-        times["blender_s"] = round(sum(r.get("blender_s", 0.0) for r in state["runs"]), 2)
-        failed = {
-            n: json.loads((passes / f"{n}.failed.json").read_text()).get("reason", "")
-            for n in todo
-            if _failed(passes, n)
-        }
-        if failed:
-            where = (
-                f" in {work}: run the same command again with --work {work} to bake only these"
-                if not owned or keep_work
-                else ""
-            )
-            raise BakeRunError(
-                f"Blender could not bake {len(failed)} light map(s): "
-                + "; ".join(f"{n}: {r}" for n, r in failed.items())
-                + f". The other {len(names) - len(failed)} are done{where}"
-            )
-        per_entity = {
-            f.name[: -len(".done.json")]: json.loads(f.read_text())
-            for f in passes.glob("*.done.json")
-        }
-        t0 = time.perf_counter()
-        files, entries, info = finish(analysis, passes)
-        times["encode_s"] = round(time.perf_counter() - t0, 2)
-        total = sum(len(b) for b in files.values())
-        if total > cap:
-            largest = sorted(((len(b), n) for n, b in files.items()), reverse=True)[:5]
-            kept = (
-                f" The passes are kept in {work}: raise max_mb and run the same command again "
-                f"with --work {work} to encode them without baking."
-                if not owned or keep_work
-                else ""
-            )
-            raise BakeRunError(
-                f"the bake would take {total / 1e6:.1f} MB, over max_mb {cap / 1e6:g}: largest "
-                + ", ".join(f"{n} {b / 1e6:.2f} MB" for b, n in largest)
-                + f". {MAX_MB_NEXT}.{kept}"
-            )
-    finally:
-        if owned and not keep_work:
-            shutil.rmtree(work, ignore_errors=True)
+    else:
+        log(f"roqsim bake: every light map is in {work}; encoding only")
+    # Every run that made the passes this bake is encoded from, this one included.
+    times["blender_s"] = round(sum(r.get("blender_s", 0.0) for r in state["runs"]), 2)
+    failed = {
+        n: json.loads((passes / f"{n}.failed.json").read_text()).get("reason", "")
+        for n in todo
+        if _failed(passes, n)
+    }
+    if failed:
+        raise BakeRunError(
+            f"Blender could not bake {len(failed)} light map(s): "
+            + "; ".join(f"{n}: {r}" for n, r in failed.items())
+            + f". The other {len(names) - len(failed)} are done. {again}, baking only these."
+        )
+    per_entity = {
+        f.name[: -len(".done.json")]: json.loads(f.read_text()) for f in passes.glob("*.done.json")
+    }
+    t0 = time.perf_counter()
+    files, entries, info = finish(analysis, passes)
+    times["encode_s"] = round(time.perf_counter() - t0, 2)
+    total = sum(len(b) for b in files.values())
+    if total > cap:
+        largest = sorted(((len(b), n) for n, b in files.items()), reverse=True)[:5]
+        raise BakeRunError(
+            f"the bake would take {total / 1e6:.1f} MB, over max_mb {cap / 1e6:g}: largest "
+            + ", ".join(f"{n} {b / 1e6:.2f} MB" for b, n in largest)
+            + f". {MAX_MB_NEXT}. {again}; with max_mb raised it only encodes them, without baking."
+        )
     for name, entry in entries.items():
         entry["times"] = per_entity.get(name, {})
     last = state["runs"][-1] if state["runs"] else {"device": device, "jobs": len(parts)}
@@ -820,6 +834,8 @@ def bake(
         },
     )
     write_bake(root, meta, files)
+    if owned and not keep_work:
+        shutil.rmtree(work, ignore_errors=True)
     return {
         "path": str(root),
         "bytes": size_on_disk(root),
@@ -844,11 +860,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="roqsim bake",
         description="Bake a world's lighting with Blender's Cycles into its baked_lighting component's "
-        "bake (lighting, shadows, global illumination, ambient occlusion; once, by hand).",
+        "bake (lighting, shadows, global illumination, ambient occlusion; once, by hand). A room "
+        "takes minutes on the CPU, a building of some 400 light maps 30 to 60 minutes (7 processes, "
+        "64 samples). A bake that fails "
+        "keeps what Blender finished, and the same command again bakes only the rest.",
         epilog=exit_status.epilog(
             exit_status.BAD_INPUT,
             note="1: the bake failed (no Blender, no such "
-            "GPU, over max_mb, Blender's own error), with the next step.",
+            "GPU, over max_mb, Blender's own error, a light map it cannot bake), with the next "
+            "step.",
         ),
     )
     parser.add_argument("world", help="world YAML, or a package ref such as roqsim_scenes:depot")
@@ -868,8 +888,11 @@ def main(argv=None) -> int:
         "--work",
         type=Path,
         default=None,
+        metavar="DIR",
         help="keep Blender's passes here; a bake given the same DIR again bakes only the light maps "
-        "missing there (refused when the world, its settings or a light map's size changed)",
+        "missing there (refused when the world, its settings or a light map's size changed). "
+        "Default: a directory in the user's cache, kept until the bake succeeds, so the same "
+        "command again goes on after a failure",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="say what would be baked, bake nothing"
