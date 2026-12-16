@@ -1,0 +1,171 @@
+"""usd-to-scene against small stages written here: units, per-face materials, MDL, hidden prims."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(shutil.which("blender") is None, reason="needs Blender on PATH")
+
+_QUAD = """
+    def Mesh "{name}" ({api})
+    {{
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        point3f[] points = [(0, 0, 0), (100, 0, 0), (100, 50, 0), (0, 50, 0)]
+        {extra}
+    }}"""
+
+_MATERIALS = """
+    def Scope "Looks"
+    {
+        def Material "Red"
+        {
+            token outputs:surface.connect = </W/Looks/Red/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.8, 0.1, 0.1)
+                token outputs:surface
+            }
+        }
+        def Material "Sheet"
+        {
+            token outputs:mdl:surface.connect = </W/Looks/Sheet/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniSurface.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "OmniSurface"
+                color3f inputs:diffuse_reflection_color = (0.2, 0.4, 0.6)
+                token outputs:out
+            }
+        }
+        def Material "Chrome"
+        {
+            token outputs:mdl:surface.connect = </W/Looks/Chrome/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @https://example.com/Chrome.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "Chrome"
+                token outputs:out
+            }
+        }
+    }"""
+
+
+def _stage(path: Path, meters_per_unit: float | None, body: str) -> Path:
+    unit = f"    metersPerUnit = {meters_per_unit}\n" if meters_per_unit is not None else ""
+    path.write_text(f'#usda 1.0\n(\n{unit}    upAxis = "Z"\n)\n\ndef Xform "W"\n{{{body}\n}}\n')
+    return path
+
+
+def _subset(name: str, faces: str, material: str) -> str:
+    return f"""
+        def GeomSubset "{name}" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {{
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [{faces}]
+            rel material:binding = </W/Looks/{material}>
+        }}"""
+
+
+def _bind(material: str) -> str:
+    return f"rel material:binding = </W/Looks/{material}>"
+
+
+def _import(tmp_path: Path, usd: Path, *extra: str) -> dict:
+    out = tmp_path / "scene"
+    cmd = [
+        shutil.which("roqsim") or "roqsim",
+        "scenes",
+        "usd-to-scene",
+        str(usd),
+        str(out),
+        "t",
+        *extra,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    manifest = json.loads((out / "scene.json").read_text())
+    manifest["_log"] = proc.stdout
+    manifest["_dir"] = out
+    return manifest
+
+
+def _verts(scene_dir: Path, entry: dict) -> list[list[float]]:
+    lines = (scene_dir / entry["mesh"]).read_text().splitlines()
+    return [[float(v) for v in ln.split()[1:]] for ln in lines if ln.startswith("v ")]
+
+
+def test_the_stage_unit_scales_the_scene(tmp_path):
+    """A stage in metres stays in metres; one that authors no unit is centimetres, USD's fallback."""
+    body = _QUAD.format(name="Q", api="", extra="")
+    metres = _import(tmp_path / "m", _stage(tmp_path / "m.usda", 1.0, body))
+    assert metres["unit_scale"] == 1.0 and metres["unit_scale_from"] == "metersPerUnit"
+    assert metres["bounds_max"][:2] == [100.0, 50.0]
+    (tmp_path / "c").mkdir()
+    cm = _import(tmp_path / "c", _stage(tmp_path / "c.usda", None, body))
+    assert cm["unit_scale"] == 0.01 and cm["bounds_max"][:2] == [1.0, 0.5]
+
+
+def test_unit_scale_overrides_the_stage(tmp_path):
+    usd = _stage(tmp_path / "m.usda", 1.0, _QUAD.format(name="Q", api="", extra=""))
+    scene = _import(tmp_path, usd, "--unit-scale", "0.001")
+    assert scene["unit_scale_from"] == "--unit-scale" and scene["bounds_max"][:2] == [0.1, 0.05]
+
+
+def test_positions_keep_single_precision(tmp_path):
+    """A coordinate below a micrometre survives: the OBJ is not rounded to six decimals."""
+    body = _QUAD.format(name="Q", api="", extra="").replace("100,", "0.12345678,")
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    xs = sorted(v[0] for v in _verts(scene["_dir"], scene["objects"][0]))
+    assert xs[-1] == pytest.approx(0.12345678, abs=1e-8)
+
+
+def test_each_material_of_a_mesh_is_an_object_of_its_own(tmp_path):
+    """Two face subsets bound to two materials: two objects, one triangle each, each its colour."""
+    extra = _subset("a", "0", "Red") + _subset("b", "1", "Sheet")
+    api = 'prepend apiSchemas = ["MaterialBindingAPI"]'
+    scene = _import(
+        tmp_path,
+        _stage(tmp_path / "m.usda", 1.0, _MATERIALS + _QUAD.format(name="Q", api=api, extra=extra)),
+    )
+    by_mat = {o["material"]: o for o in scene["objects"]}
+    assert set(by_mat) == {"Red", "Sheet"}
+    assert all(o["triangles"] == 1 for o in scene["objects"])
+    assert by_mat["Red"]["rgba_from"] == "preview" and by_mat["Red"]["rgba"][:3] == pytest.approx(
+        [0.8, 0.1, 0.1], abs=1e-3
+    )
+    sheet = by_mat["Sheet"]
+    assert sheet["mdl"] == "OmniSurface.mdl" and sheet["rgba_from"] == "mdl-input"
+    assert sheet["rgba"] == pytest.approx([0.2, 0.4, 0.6, 1.0], abs=1e-4)
+    assert "'Sheet' (OmniSurface.mdl) cannot be carried" in scene["_log"]
+
+
+def test_an_mdl_material_without_a_colour_takes_the_stated_stand_in(tmp_path):
+    api = 'prepend apiSchemas = ["MaterialBindingAPI"]'
+    usd = _stage(
+        tmp_path / "m.usda",
+        1.0,
+        _MATERIALS + _QUAD.format(name="Q", api=api, extra=_bind("Chrome")),
+    )
+    plain = _import(tmp_path / "a", usd)["objects"][0]
+    assert plain["mdl"] == "Chrome.mdl" and plain["rgba_from"] == "default"
+    stated = _import(tmp_path / "b", usd, "--material-rgba", "Chrome=0.5,0.5,0.55")["objects"][0]
+    assert stated["rgba_from"] == "--material-rgba" and stated["rgba"] == [0.5, 0.5, 0.55, 1.0]
+
+
+def test_a_hidden_mesh_is_listed_not_drawn(tmp_path):
+    body = _QUAD.format(name="Q", api="", extra="") + _QUAD.format(
+        name="Lid", api="", extra='token visibility = "invisible"'
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    assert [o["name"] for o in scene["objects"]] == ["Q"]
+    assert scene["hidden"] == [{"prim": "/W/Lid", "triangles": 2}]

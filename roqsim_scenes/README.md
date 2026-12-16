@@ -231,11 +231,17 @@ Stage 1 runs inside a **Blender 4.x** that ships a USD importer. The command fin
 and runs the tool inside it, so the incantation is not yours to remember:
 
 ```
-roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name> [--unit-scale 0.01]
+roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name>
 ```
 
-IsaacSim authors in centimetres, so `--unit-scale 0.01` converts to metres. Then bake with
-`roqsim scenes scene-to-mjcf --scene <name>`. See `THIRD_PARTY.md` for the depot import's provenance.
+The stage's `metersPerUnit` scales it to metres; a stage that does not author one is in centimetres,
+USD's fallback. `--unit-scale` overrides the stage. A mesh whose faces are
+bound to several materials becomes one object per material. A material that only an MDL shader
+describes cannot be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given, else the
+shader's own diffuse colour input, else grey, and the import names each such material and its
+stand-in. Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under
+`hidden` in `scene.json`. Then bake with `roqsim scenes scene-to-mjcf --scene <name>`.
+See `THIRD_PARTY.md` for the depot import's provenance.
 
 ### The cluttered variant
 
