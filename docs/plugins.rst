@@ -501,8 +501,16 @@ and a robot given a goal beyond an obstacle its planner cannot see. Add a ``spaw
 stack of its own and they carry on around it.
 
 **Routes.** ``route_mode: plan`` (the default) runs A\* between the given points -- they are goals.
-``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing that
-routes around anything, for replaying a recorded or scripted trajectory. ``autostart: false`` holds
+``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing
+that routes around anything, for replaying a recorded or scripted trajectory. A mover a model steers
+(``avoidance.steer``: ``orca``, ``give_way`` or any other) cannot walk one, and a world asking for
+it is refused at load: the model pushes it off the given legs, and with no planner nothing takes it
+back round a wall or a body it was pushed past. Steer it on ``route_mode: plan`` with ``tracker:
+pure_pursuit``, which plans round the walls and passes each point on crossing it. A goal inside the
+body of something standing is reported, once per run, as a warning and the event ``goal_covered``
+(its ``goal`` and what stands on it, ``by``), by a mover that looks ahead (``avoidance.stop``, the
+default; one with ``stop: false`` looks at nothing and reports nothing); it is never counted as
+reached by that, so a route is to place its points clear of what stands. ``autostart: false`` holds
 the mover at its first point until something starts it, so a world can own the trajectory --
 identical in every repetition, visible in a campaign's config diff -- while a scenario owns only its
 timing (``entity_navigate_start``).
@@ -642,19 +650,160 @@ that of a stop in the gap left, and never stood for. Once the way has cleared an
 has passed, the speed rises to the set speed with the time constant ``tau``.
 
 **A crosser seen coming** is ``margin``. Without it (the default) a mover judges a crosser only once
-it is in its corridor, by who reaches the crossing first. With it, it judges every thing it
-perceives that moves across its way, before it is in the corridor: the mover going along its route
-ahead, round its turns as the corridor follows it, and the thing going on as it goes, the least
-distance, centre to centre, the two would come to within ``horizon`` seconds. Where that is at least
-``margin`` it walks on, going first or letting the other pass well ahead; where it is not, it takes
-the highest speed that keeps ``margin``, the crosser then passing ahead of it, and slows to it at
-``decel`` from the speed it has, rather than at once. Where only standing keeps ``margin``, once it
-has slowed to a crawl it is held, as for what is in its way, and sets off after the settle. A
-crosser already in the corridor it passes first only with ``margin`` to spare, and otherwise stands
-``wait_gap`` short of it. While a model steers the mover, the model judges what crosses, and
-``margin`` is not read. The ``walker`` output declares ``margin: 0.8``. A ``margin`` without
-``decel`` would do nothing, and is refused at load; a world that sets ``decel: 0`` and no ``margin``
-takes no ``margin`` from its embodiment.
+it is in its corridor, by who reaches the crossing first. With it, it judges a crosser before it is
+in the corridor by one model, the same function wherever a crosser is judged
+(``CautionProbe.clearance``, ``CautionProbe._anticipate``).
+
+*Bodies.* Both are discs: the mover's of radius r_m, half its ``width``; the crosser's of radius
+r_o, the farthest its collidable geoms reach from its root body in the plane (a mesh by its own
+bounding box, which can reach further than it), measured the first time the mover's probe meets it
+in a run (a person's 0.23 m until then; the walker measures about 0.33 m as a crosser).
+
+*Motion.* The crosser is at p with velocity u, as the mover perceives it, and is taken to hold u.
+The mover walks along its route ahead, the polyline γ(σ) of arc length σ from where it is, and is
+taken to change from its pace v_0 to a speed v at the rate a = ``decel`` and then hold it:
+
+.. math::
+
+   \sigma_v(t) =
+   \begin{cases}
+     v_0\,t + \tfrac{1}{2}\,\operatorname{sgn}(v - v_0)\,a\,t^2, & t < t_1 = |v - v_0| / a,\\
+     v_0\,t_1 + \tfrac{1}{2}\,\operatorname{sgn}(v - v_0)\,a\,t_1^2 + v\,(t - t_1), & t \ge t_1,
+   \end{cases}
+   \qquad x_v(t) = \gamma\big(\max(\sigma_v(t), 0)\big),
+
+so v = 0 is the mover standing where it would stop, not where it is (with a = 0, σ_v(t) = v t).
+
+*Clearance.* The predicted least gap, edge to edge, within the horizon H, taken on the times
+t_k = k Δt:
+
+.. math::
+
+   d(v) = \min_{0 \le t_k \le H} \big\lVert p + u\,t_k - x_v(t_k) \big\rVert - (r_m + r_o)
+
+*Crosser.* A thing is judged when it is perceived (:mod:`roqsim_nav.perception`: from
+``eye_height``, within ``fov``, after ``reaction``, kept in mind ``memory``) and, with
+t^* = argmin_t ‖p + u t − γ(v_set t)‖ the time of the closest approach of the centres at the
+mover's set speed, e the unit direction of the route there, u_∥ = u·e and u_⊥ = e × u:
+
+.. math::
+
+   \lVert u \rVert \ge v_{min}, \qquad
+   |u_\perp| > \max\!\big(v_{min},\ \tfrac{1}{2}\,|u_\parallel|\big), \qquad
+   0 < t^* < H.
+
+*Decision.* Over the speeds V = {v_set · k / N : k = 0..N},
+
+.. math::
+
+   v^* =
+   \begin{cases}
+     v_{set}, & d(v_{set}) \ge s,\\
+     \max\{v \in V : d(v) \ge s\}, & \text{if that set is not empty},\\
+     \operatorname{argmax}_{v \in V}\, d(v), & \text{otherwise},
+   \end{cases}
+
+the least v* over every crosser, eased to at ``decel``. Where v* ≤ v_hold and the mover has slowed
+to v_hold, it is held, as for what is in its way, and sets off after ``clear_time``. A crosser
+already in the corridor it passes first only where d(v_set) ≥ s, taken with v_0 = v_set (the mover
+going on at its set speed, not at the pace it has slowed to), and otherwise stands ``wait_gap``
+short of it.
+
+*Tie.* With σ_c the mover's arc length and τ_c the crosser's time to where their ways cross (both
+going straight on), the mover does not slow for the crosser where
+
+.. math::
+
+   \big|\,\sigma_c / v_0 - \tau_c\,\big| \le \tau_{tie}
+   \quad\text{and}\quad
+   h \times (p - x_0) > 0
+   \quad\text{and}\quad
+   o \in K,
+
+h its heading and x_0 its position: at a tie the one with the other on its left goes first, as
+people do. A rule between two binds only where both keep it, so K holds the movers that keep it
+themselves: those whose navigator perceives, looks out for crossers (``stop``), judges them at a
+``margin`` and is steered by no model (``NavigatorPlugin.keeps_tie_rule``). A scripted robot is not
+in K and is given way to at a tie as at any other time. A crosser that gives way shows it only in u;
+nothing else is read for it, a robot and a walker alike.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 20 44 8 18
+
+   * - Symbol
+     - Name
+     - Meaning
+     - Unit
+     - The ``walker`` declares
+   * - s
+     - ``margin``
+     - the gap, edge to edge, kept from a crosser
+     - m
+     - 0.4
+   * - H
+     - ``horizon``
+     - how far ahead the prediction runs
+     - s
+     - 3.0
+   * - a
+     - ``decel``
+     - the rate the mover changes speed at, in the model and when it slows
+     - m/s²
+     - 1.0
+   * - r_m
+     - ``width`` / 2
+     - the mover's disc
+     - m
+     - 0.23
+   * - r_o
+     - (measured)
+     - the crosser's disc: the farthest its collidable geoms reach from its root, in the plane
+     - m
+     - per body; 0.23 until measured
+   * - v_min
+     - ``_CROSSING``
+     - slower than this, a thing is standing, the corridor's to meet
+     - m/s
+     - 0.05
+   * - Δt
+     - ``_PREDICT_STEP``
+     - the step the prediction is taken at
+     - s
+     - 0.05
+   * - N
+     - ``_EASE_STEPS``
+     - speeds tried between standing and v_set
+     - --
+     - 20
+   * - v_hold
+     - ``_EASE_HOLD``
+     - eased this slow, the mover is held
+     - m/s
+     - 0.05
+   * - τ_tie
+     - ``_TIE``
+     - within this of each other at the crossing, a tie
+     - s
+     - 0.1
+   * - K
+     - ``keeps_tie_rule``
+     - the movers that keep the tie rule themselves
+     - --
+     - walkers on their route; no steered or scripted mover
+   * - v_set, v_0
+     - ``speed``, pace
+     - the mover's set speed, and the speed it is paced at now
+     - m/s
+     - the world's
+
+What is perceived follows perception's own parameters (``reaction`` 0.4 s, ``memory`` 4 s, ``fov``
+75°, ``eye_height`` 1.64 m for the walker, and ``GRACE``, 0.2 s out of sight that does not restart
+a sighting). While a model steers the mover, the model judges what crosses, and ``margin`` is not
+read. The walker's 0.4 m is 0.8 m centre to centre between a person (0.23 m) and a TurtleBot
+(0.164 m), the predicted distance at which pedestrians keep going first before a robot. A
+``margin`` without ``decel`` would do nothing, and is refused at load; a world that sets
+``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
 
 .. code-block:: yaml
 
@@ -665,7 +814,7 @@ takes no ``margin`` from its embodiment.
      wait_gap: 0.85      # m: ...and this short of a mover crossing ahead (default: stop_gap)
      clear_time: 0.39    # s: the way stays clear this long before it walks off
      tau: 0.54           # s: walking off, its speed rises with this time constant (0: at once)
-     margin: 0.8         # m: a crosser passes no nearer, as predicted, or it slows to let it go first
+     margin: 0.4         # m: the predicted gap, edge to edge, it keeps from a crosser, or it slows
 
 While a model steers the mover (``steer``), the probe looks only ``lookahead`` ahead, whatever
 ``horizon`` says, and stands ``stop_gap`` short of a mover crossing as of anything else, not
@@ -795,7 +944,8 @@ In process, the handle's ``send_goals(goals, exact=True)`` sends one route that 
 -- straight legs between its points, the planner not asked and the avoidance model's steering not
 applied, its forward probe still stopping the mover; no recovery, no corner cut by the tracker, and
 its last point stopped at within 1 cm rather than at ``arrival_radius`` -- for a caller that has checked the legs
-itself, as a way of :mod:`roqsim_nav.lattice` is checked. The next route is planned again.
+itself, as a way of :mod:`roqsim_nav.lattice` is checked. The next route is planned again. A mover
+a model steers says once, as a warning, that the model does not steer it on such a route.
 
 Carrying the route in their names, the navigator's commands stay apart from a machine's ``start`` and
 ``cancel`` on an entity that has both -- a walker with hands, moved by its navigator and running its

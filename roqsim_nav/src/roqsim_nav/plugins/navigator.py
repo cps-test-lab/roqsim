@@ -29,7 +29,8 @@ grouped by what reads them::
                               #   for a random pause, or a list of either -- one per route point,
                               #   the mover's own start included, so it lines up with `goals`
                               #   preceded by where the mover began
-      route_mode: plan        # plan -> A* between the points; exact -> the points ARE the path
+      route_mode: plan        # plan -> A* between the points; exact -> the points ARE the path,
+                              #   and no `avoidance.steer` model may push the mover off it
       tracker: waypoint       # waypoint -> steer at the goal, advance within `arrival_radius`
                               # pure_pursuit -> steer at a carrot `lookahead` along the route and
                               #   advance on crossing a goal; bounds cross-track error by the
@@ -156,6 +157,9 @@ _MARGIN_NEEDS_DECEL = (
 #: person's free walking speed, 1.34 m/s, rounded up.
 _PACE = 1.5
 
+#: How often (s) a mover looks whether its goal lies inside the body of something standing.
+_COVER_EVERY = 0.5
+
 #: How the planned path is turned into motion.
 #:
 #: ``waypoint`` steers at the active goal and advances when within ``arrival_radius`` -- the
@@ -216,7 +220,7 @@ _PROBE_FIELDS = {
         float,
         default=0.0,
         unit="m",
-        doc="with decel: a crosser passes no nearer, as predicted, or it slows to let it go first",
+        doc="with decel: the predicted gap, edge to edge, kept from a crosser, or it slows for it",
     ),
 }
 
@@ -611,6 +615,11 @@ class NavigatorPlugin(Plugin):
         #: Since when its avoidance model has held it back for traffic, or ``None``.
         self._held_since: float | None = None
         self._sight: Sight | None = None
+        #: Whether it has said that a route sent exact is not steered by its model.
+        self._warned_exact = False
+        #: The goals it has said lie inside something standing this run (:meth:`_report_covered`).
+        self._covered: set = set()
+        self._cover_looked = -math.inf
         self._bid = -1
         self._seq = Sequencer()
         self._plan_pending = True
@@ -692,6 +701,18 @@ class NavigatorPlugin(Plugin):
                 "'avoidance.reroute' cannot be used with 'route_mode: exact'. An exact route IS the "
                 "given polyline, so planning around something means not walking it; stopping is the "
                 "only response that keeps that promise."
+            )
+
+        steer = avoid_spec.get("steer", "none")
+        if exact and isinstance(steer, str) and steer != "none":
+            # A model steers a mover off its legs, and an exact route has no planner to bring it
+            # back round what stands between it and its next point -- a wall it was pushed past,
+            # a body standing on the point -- so it would steer straight into it.
+            errors.append(
+                f"'avoidance.steer: {steer}' cannot be used with 'route_mode: exact': the model "
+                f"pushes the mover off the given polyline, and an exact route has no planner to "
+                f"take it round a wall or a body back to it. Use 'route_mode: plan' (with "
+                f"'tracker: pure_pursuit' to pass each point on crossing it), or 'steer: none'."
             )
 
         recovery = config.get("recovery")
@@ -1060,6 +1081,8 @@ class NavigatorPlugin(Plugin):
         self._state.pos = np.array([x, y], dtype=float)
         self._state.yaw = yaw
         self._last_pose = None
+        self._covered = set()  # the goals reported as covered this run (_report_covered)
+        self._cover_looked = -math.inf
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
         self._aside, self._side, self._chosen = 0.0, 0, None
         self._boxed = None
@@ -1070,6 +1093,13 @@ class NavigatorPlugin(Plugin):
         # First point at which every entity in the document has registered, so `caution.ignore` can
         # name one declared after this mover.
         self._caution.resolve_ignored(ctx)
+        # Which things keep the tie rule themselves, by what each mover's navigator declares:
+        # every navigator has configured by now.
+        self._caution.tie_keepers = {
+            thing
+            for thing, name in self._caution.owner_names.items()
+            if getattr(ctx.blackboard.get(f"nav:{name}"), "keeps_tie_rule", False)
+        }
         self._caution.reset()
         self._held_since = None
         if self._sight is not None:
@@ -1191,6 +1221,7 @@ class NavigatorPlugin(Plugin):
         # once at a crawl, as for a crosser no speed keeps the margin for, the settle after.
         self._caution.stand = self._boxed
         held = self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering)
+        self._report_covered(ctx)
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
         self._wait(ctx, model_holds or (not held and self._caution.ease is not None))
@@ -1218,6 +1249,37 @@ class NavigatorPlugin(Plugin):
             return
 
         self._output.emit(ctx, self._paced(wanted, step_dt), yaw, step_dt)
+
+    def _report_covered(self, ctx) -> None:
+        """Say, once per goal and run, that its goal lies inside the body of something standing:
+        a warning, and the event ``goal_covered`` with the goal and what covers it. Nothing is
+        changed: the goal counts as reached only as any goal does (within its radius, or crossed
+        under ``tracker: pure_pursuit``), which a body standing on it may never let it -- a route
+        is to place its points clear of what stands.
+        Looked at every :data:`_COVER_EVERY` seconds, from what the probe saw; a mover with
+        ``avoidance.stop: false`` has a probe that looks at nothing, and reports nothing."""
+        now = float(ctx.sim_time)
+        st = self._state
+        if st.done or not len(st.waypoints) or now - self._cover_looked < _COVER_EVERY:
+            return
+        self._cover_looked = now
+        key = (int(st.goal_idx), tuple(float(v) for v in st.waypoints[st.goal_idx][:2]))
+        if key in self._covered:
+            return
+        by = self._caution.standing_on(ctx, key[1])
+        if not by:
+            return
+        self._covered.add(key)
+        logger.warning(
+            "navigator %s: goal %d at (%.2f, %.2f) lies inside %s, standing; it counts as reached "
+            "only as any goal does, which a body standing on it may never let it",
+            self.entity,
+            key[0],
+            key[1][0],
+            key[1][1],
+            ", ".join(by),
+        )
+        ctx.events.emit(self.entity, "goal_covered", goal=list(key[1]), by=by)
 
     def _wait(self, ctx, waiting: bool) -> None:
         """Rebase the progress clock while the mover waits for traffic its probe does not hold it
@@ -1685,6 +1747,23 @@ class NavigatorPlugin(Plugin):
     # stamp a sequence number and marshal the actual change onto the physics thread with `ctx.post`,
     # which is the substrate's single-writer rule.
     @property
+    def keeps_tie_rule(self) -> bool:
+        """Whether this mover keeps the tie rule of the crosser model (``docs/plugins.rst``, "A
+        crosser seen coming"): it perceives (``perception``), looks out for what crosses its way
+        (``avoidance.stop``), judges a crosser at a ``margin`` and is steered by no model, which
+        would judge what crosses in its place, so it waits at a tie for one on its right. Another
+        mover takes the right of way at a tie only from such a mover; a walker on its route keeps
+        the rule, a scripted robot does not."""
+        probe = self._caution
+        return bool(
+            self._sight is not None
+            and not self._yields
+            and probe is not None
+            and probe.enabled
+            and probe.margin > 0.0
+        )
+
+    @property
     def started(self) -> bool:
         """Whether the configured route is running. ``autostart: false`` holds it until started."""
         return self._started
@@ -1715,7 +1794,8 @@ class NavigatorPlugin(Plugin):
         stopped at within 1 cm rather than at ``arrival_radius``
         (:meth:`~roqsim_nav.behavior.NavCore.follow_exact`). For a caller that has checked the
         legs itself, as a footprint way (:mod:`roqsim_nav.lattice`) is checked: a planned, steered
-        or cut leg would leave the way that was checked. It holds for this route only."""
+        or cut leg would leave the way that was checked. It holds for this route only. A mover a
+        model steers says once, as a warning, that the model does not steer it on such a route."""
         route = [tuple(float(v) for v in g)[:2] for g in goals]
         if not route:
             raise ValueError(_NO_GOALS.format(entity=self.entity))
@@ -1766,6 +1846,16 @@ class NavigatorPlugin(Plugin):
         self._commanded = True
         self._core.reset()
         self._core.exact = exact
+        if exact and self._yields and not self._warned_exact:
+            # Once: a route sent exact is walked as given, so the model the world asks to steer
+            # this mover is not applied to it for that route.
+            self._warned_exact = True
+            logger.warning(
+                "navigator %s: a route sent exact is walked as given, so its avoidance model "
+                "%r does not steer it on that route; only its probe stops it",
+                self.entity,
+                (self.config.get("avoidance") or {}).get("steer"),
+            )
         self._caution.reset()
         self._paced_speed = None  # a new route starts as one never held, as its probe does
         self._started = True

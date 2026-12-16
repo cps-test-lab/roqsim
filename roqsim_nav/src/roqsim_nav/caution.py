@@ -95,7 +95,9 @@ _MAX_LEGS = 4
 #: Where across the corridor, as fractions of its half width, a thing in it reports points.
 _ACROSS = np.linspace(-1.0, 1.0, 5)
 
-#: Slower than this across the corridor, a thing in it is standing or moving along it, not crossing.
+#: Slower than this across the corridor, a thing in it is standing or moving along it, not crossing;
+#: slower than this at all, a thing is standing, and not judged as a crosser ahead: the model's
+#: limit speed (:meth:`CautionProbe._anticipate`).
 _CROSSING = 0.05
 
 #: How far back a thing's velocity is measured: its own parts move as it walks (a walker's legs),
@@ -171,10 +173,11 @@ class CautionProbe:
         self.tau = float(cfg.get("tau", 0.0))
         #: With ``decel``: the speed the gap ahead allows this tick (m/s), or ``None`` for any.
         self.limit: float | None = None
-        #: With ``decel``: the least distance (m, centre to centre) it lets a thing crossing its way
-        #: come, as predicted from both their motions: it goes first only with that much to spare,
-        #: and otherwise slows, at ``decel``, to let the other go first by as much. 0 judges a
-        #: crosser only once it is in the corridor, and goes first by who reaches the crossing first.
+        #: With ``decel``: the least gap (m, edge to edge, both bodies as discs) it lets a thing
+        #: crossing its way come, as predicted from both their motions (:meth:`clearance`): it goes
+        #: first only with that much to spare, and otherwise slows, at ``decel``, to keep it. 0
+        #: judges a crosser only once it is in the corridor, and goes first by who reaches the
+        #: crossing first.
         self.margin = float(cfg.get("margin", 0.0))
         #: With ``margin``: the speed it slows to, at ``decel``, for a crosser it lets go first, this
         #: tick (m/s), or ``None`` for any. Read by the navigator, which paces the speed.
@@ -189,8 +192,10 @@ class CautionProbe:
         #: held once at a crawl, as for a crosser no speed keeps the margin for; held at once
         #: without ``decel``.
         self.stand: list | None = None
-        #: How fast each thing moved, over the last :data:`_SLOWING_WINDOW`: thing -> [(t, speed)].
-        self._speeds: dict[int, list] = {}
+        #: Each thing's radius in the plane, measured the first time it is looked at in a run.
+        self._radius_of: dict[int, float] = {}
+        #: The path of the last :meth:`check`, which the model lays the mover's way along.
+        self._path = None
         #: ``(sim time, *_moving())`` of the tick last looked at.
         self._tick: tuple | None = None
         #: How long a blockage is treated as traffic that will clear. While the mover is inside
@@ -255,6 +260,10 @@ class CautionProbe:
         self.perceived: set | None = None
         #: The entity name of each thing that is an entity, by thing.
         self.owner_names: dict[int, str] = {}
+        #: The things that keep the tie rule themselves (:meth:`_right_of_way`), set by its
+        #: navigator from what each other mover's navigator declares, or ``None`` for a probe that
+        #: takes every thing to keep it.
+        self.tie_keepers: set | None = None
 
     #: What this probe reads out of an ``avoidance:`` block, for the navigator to validate against.
     KEYS = _TUNING
@@ -351,7 +360,7 @@ class CautionProbe:
         self.blocker_points = []
         self._front = None  # measured again at the run's first look
         self._track = {}
-        self._speeds = {}
+        self._radius_of = {}
 
     def leg_ended(self) -> None:
         """The mover stands with nowhere to go -- a dwell, a goal reached -- so what a hold left is
@@ -400,6 +409,7 @@ class CautionProbe:
 
         heading = math.atan2(float(pref_vel[1]), float(pref_vel[0]))
         now = float(ctx.sim_time)
+        self._path = path
         graded = self.decel > 0.0
         reach = self.lookahead if steering else max(self.lookahead, self.horizon * speed)
         # Without `decel`, what goes along the way as fast as the mover comes is left out of the
@@ -479,6 +489,24 @@ class CautionProbe:
             self._blocked_since = None
         return self.blocked
 
+    def standing_on(self, ctx, point) -> list[str]:
+        """The things standing (slower than :data:`_CROSSING`) whose body covers ``point`` in the
+        plane, by name: their collidable geoms, each by its extent along the world's axes. What
+        the probe has not looked at yet covers nothing. Read from the last :meth:`check`."""
+        if self._tick is None:
+            return []
+        _, _, others, owners, velocity = self._tick
+        if others.size == 0:
+            return []
+        c, r = _extents(ctx.model, ctx.data, others, np.eye(3), np.zeros(3))
+        p = np.asarray(point, dtype=float)[:2]
+        inside = np.all(np.abs(c[:, :2] - p) <= r[:, :2], axis=1)
+        out = []
+        for o in sorted({int(x) for x in owners[inside].tolist()}):
+            if float(np.linalg.norm(velocity.get(o, np.zeros(2)))) < _CROSSING:
+                out.append(self.owner_names.get(o, f"body {self._owner_body.get(o, o)}"))
+        return out
+
     def footprint_radius(self, ctx, origin_xy) -> float:
         """The mover's own circumscribed xy radius, measured once from its geoms.
 
@@ -521,48 +549,116 @@ class CautionProbe:
         # a tie: it goes first if it comes from the mover's right
         return float(h[0] * rel[1] - h[1] * rel[0]) > 0.0
 
-    def _goes_first(self, t, origin, heading: float, speed: float) -> bool:
-        """Whether the mover goes first before a thing crossing its way: with ``margin``, when it
-        gets to where their ways cross first and passes it no nearer than ``margin``; without, when
-        it gets there first (:meth:`_first`)."""
+    def _right_of_way(self, t, origin, heading: float, speed: float) -> bool:
+        """Whether the mover has the right of way at a tie: with sigma_c its arc length and tau_c
+        the thing's time to where their ways cross, both going straight on, h its heading and x_0
+        where it is (``origin``),
+
+            |sigma_c / v_0 - tau_c| <= tau_tie (_TIE)   and   h x (p - x_0) > 0,
+
+        the thing coming from its left. Two that would wait alike for each other do not: one goes,
+        as people at a tie do. A rule between two binds only where both keep it, so the mover takes
+        it only against a thing in :attr:`tie_keepers`: one that does not, a scripted robot, goes on
+        as it goes whoever is on whose left."""
+        h = np.array([math.cos(heading), math.sin(heading)])
+        v = np.asarray(t["v"], dtype=float)
+        sv = float(np.linalg.norm(v))
+        rel = np.asarray(t["xy"], dtype=float) - np.asarray(origin, dtype=float)
+        cross = h[0] * v[1] - h[1] * v[0]
+        if sv < 1e-6 or abs(cross) < 1e-6 * sv:
+            return False
+        s = (rel[0] * v[1] - rel[1] * v[0]) / cross  # origin + s h = xy + u v
+        u = (rel[0] * h[1] - rel[1] * h[0]) / cross
+        if s < 0.0 or u < 0.0 or abs(s / speed - u) > _TIE:
+            return False
+        return float(h[0] * rel[1] - h[1] * rel[0]) > 0.0
+
+    def _goes_first(self, t, origin, heading: float, speed: float, path=None) -> bool:
+        """Whether the mover goes first before a thing crossing its way: with ``margin``, when the
+        two, going on as they go (the mover at its set speed from that same speed, not from the
+        pace it has slowed to; the thing at its velocity), keep ``margin`` between their discs
+        (:meth:`clearance`); without, when it gets to where their
+        ways cross first (:meth:`_first`)."""
         if self.margin <= 0.0:
             return self._first(t, origin, heading, speed)
-        h = np.array([math.cos(heading), math.sin(heading)])
-        rel = np.asarray(t["xy"], dtype=float) - np.asarray(origin, dtype=float)
-        v = np.asarray(t["v"], dtype=float)
-        return self._first(t, origin, heading, speed) and _miss(rel, v, h, speed) >= self.margin
+        thing = t.get("owner")
+        xy, v = self._motion(thing) if thing is not None else (t["xy"], t["v"])
+        way = _Way(self._legs(np.asarray(origin, dtype=float), heading, path))
+        return self.clearance(way, xy, v, thing, speed, [speed])[0] >= self.margin
+
+    def clearance(self, way, xy, v, thing, pace: float, speeds) -> np.ndarray:
+        """The model a mover judges a crosser by (``docs/plugins.rst``, "A crosser seen coming"):
+        for each speed v in ``speeds``, the least gap, edge to edge, between the two discs within
+        the horizon H, on the times t_k = k * _PREDICT_STEP,
+
+            d(v) = min_{0 <= t_k <= H} | p + u t_k - x_v(t_k) | - (r_m + r_o),
+
+        with p = ``xy`` and u = ``v`` the thing's perceived position and velocity, held constant;
+        x_v(t) = gamma(max(sigma_v(t), 0)) the mover along its ``way`` (gamma: the route ahead by
+        arc length from where it is), where with v_0 = ``pace``, a = ``decel`` and
+        t_1 = |v - v_0| / a
+
+            sigma_v(t) = v_0 t + sgn(v - v_0) a t^2 / 2                          for t < t_1,
+            sigma_v(t) = v_0 t_1 + sgn(v - v_0) a t_1^2 / 2 + v (t - t_1)          for t >= t_1,
+
+        (sigma_v(t) = v t without ``decel``); r_m half its ``width``, r_o the thing's radius in the
+        plane as measured, a person's until it is. So v = 0 is the mover standing where it stops,
+        not where it is. Returns d(v) for each v, in m."""
+        speeds = np.asarray(speeds, dtype=float)
+        t = np.linspace(0.0, self.horizon, int(round(self.horizon / _PREDICT_STEP)) + 1)
+        a = self.decel
+        if a > 0.0:
+            t1 = np.abs(speeds - pace)[:, None] / a  # how long the change takes
+            sign = np.sign(speeds - pace)[:, None]
+            during = pace * t + 0.5 * sign * a * t * t
+            after = pace * t1 + 0.5 * sign * a * t1 * t1 + speeds[:, None] * (t - t1)
+            s = np.where(t[None, :] < t1, during, after)
+        else:
+            s = speeds[:, None] * t[None, :]
+        mover = way.at(np.maximum(s, 0.0))  # (speeds, times, 2)
+        other = np.asarray(xy, dtype=float) + np.outer(t, np.asarray(v, dtype=float))
+        gap = np.linalg.norm(mover - other[None, :, :], axis=2).min(axis=1)
+        return gap - (self.width / 2.0 + self._radius_of.get(thing, _OTHER_RADIUS))
 
     def _anticipate(self, origin, heading: float, speed: float, now: float, path=None):
-        """``(ease, crossers)``: the speed to slow to for what crosses its way ahead, judged from
-        its motion before it is in the corridor (``None`` where nothing asks it to slow), and the xy
-        of each crosser it slows for.
+        """``(ease, crossers)``: the speed v* to slow to for what crosses its way ahead, judged
+        before it is in the corridor (``None`` where nothing asks it to slow), and the xy of each
+        crosser it slows for.
 
-        Its way is its route ahead, as the corridor lays it (:meth:`_legs`): along the path round
-        its turns, not straight on along its heading. Each perceived thing moving at
-        :data:`_JUDGED` or faster is judged against the mover going along that way by the least
-        distance, centre to centre, the two come to within ``horizon`` seconds (exact, leg by leg);
-        it counts when it comes nearest within the horizon, moving across the way there (more across
-        it than half as fast along it). Where that distance is at least ``margin`` at the mover's
-        speed, it walks on: it goes first, or the other passes well ahead. Where it is not, it takes
-        the highest speed that keeps ``margin`` -- slower, the other passes ahead of it -- or, where
-        none does, the one that keeps the most. Where it gets to the crossing first (:meth:`_first`)
-        and the other is slowing, it walks on. What stands, or goes along its way, is the
+        A thing is a crosser where it is perceived and, with u its velocity, t* the time its centre
+        and the mover's at its set speed come nearest, e the route's direction there,
+        u_par = u . e and u_perp = e x u,
+
+            |u| >= v_min (_CROSSING),   |u_perp| > max(v_min, |u_par| / 2),   0 < t* < H.
+
+        It is let be at a tie with a thing that keeps the tie rule itself (:meth:`_right_of_way`,
+        :attr:`tie_keepers`). Otherwise, over V = {v_set k / N}
+        (N = _EASE_STEPS) and d(v) = :meth:`clearance`,
+
+            v* = v_set                         if d(v_set) >= s (``margin``),
+            v* = max {v in V : d(v) >= s}      if that set is not empty,
+            v* = argmax_{v in V} d(v)          otherwise,
+
+        and ``ease`` is the least v* over every crosser. What stands, or goes along its way, is the
         corridor's to meet."""
         o = np.asarray(origin, dtype=float)
         velocity = self._tick[4] if self._tick is not None else {}
         if not velocity:
             return None, []
         way = _Way(self._legs(o, heading, path))
+        pace = speed if self.pace is None else float(self.pace)
         speeds = speed * np.arange(_EASE_STEPS, -1, -1) / _EASE_STEPS  # fastest first
         ease, crossers = None, []
-        for thing, v in velocity.items():
+        for thing in velocity:
             if self.perceived is not None and thing not in self.perceived:
                 continue
-            v = np.asarray(v, dtype=float)
-            if float(np.linalg.norm(v)) < _JUDGED:
+            seen = self._motion(thing)
+            if seen is None:
                 continue
-            xy = np.asarray(self._track[thing][-1][1], dtype=float)
-            d_now, t_now = way.closest(xy, v, speed, self.horizon)
+            xy, v = seen
+            if float(np.linalg.norm(v)) < _CROSSING:
+                continue
+            _, t_now = way.closest(xy, v, speed, self.horizon)
             if t_now <= 1e-6 or t_now >= self.horizon - 1e-6:
                 continue  # drawing apart already, or nearest beyond the horizon
             d = way.direction(speed * t_now)
@@ -570,27 +666,30 @@ class CautionProbe:
             v_lat = float(d[0] * v[1] - d[1] * v[0])
             if abs(v_lat) <= max(_CROSSING, 0.5 * abs(v_along)):
                 continue
-            if d_now >= self.margin:
-                continue
             here = math.atan2(float(d[1]), float(d[0]))
             back = way.at(np.array([speed * t_now]))[0] - d * speed * t_now
-            first = self._first({"xy": xy, "v": v}, back, here, speed)
-            if first and self._slowing(thing):
-                # It gets there first and the other is giving way to it: it keeps going first,
-                # as the one ahead does between two people, rather than both giving way alike.
-                continue
-            least = np.array([way.closest(xy, v, vw, self.horizon)[0] for vw in speeds])
-            keeps = np.flatnonzero(least >= self.margin)
-            best = float(speeds[keeps[0]]) if keeps.size else float(speeds[int(np.argmax(least))])
+            keeps_rule = self.tie_keepers is None or thing in self.tie_keepers
+            if keeps_rule and self._right_of_way({"xy": xy, "v": v}, back, here, max(pace, 1e-6)):
+                continue  # a tie with one that keeps the rule, and on its left: the other waits
+            gap = self.clearance(way, xy, v, thing, pace, speeds)
+            if gap[0] >= self.margin:
+                continue  # it keeps the margin going on as it goes
+            keeps = np.flatnonzero(gap >= self.margin)
+            best = float(speeds[keeps[0]]) if keeps.size else float(speeds[int(np.argmax(gap))])
             ease = best if ease is None else min(ease, best)
             crossers.append(xy)
         return ease, crossers
 
-    def _slowing(self, thing: int) -> bool:
-        """Whether ``thing`` has slowed by more than :data:`_SLOWING` within the last
-        :data:`_SLOWING_WINDOW`."""
-        seen = self._speeds.get(thing)
-        return bool(seen) and max(v for _, v in seen) - seen[-1][1] > _SLOWING
+    def _motion(self, thing):
+        """``(xy, v)`` of a thing as the mover perceives it: where it is and the velocity it moves
+        at, measured over the last :data:`_VELOCITY_WINDOW` (:mod:`roqsim_nav.perception` decides
+        whether it is perceived at all, and keeps it in mind where it really is). ``None`` for one
+        not tracked."""
+        track = self._track.get(thing)
+        velocity = (self._tick[4] if self._tick is not None else {}).get(thing)
+        if not track or velocity is None:
+            return None
+        return np.asarray(track[-1][1], dtype=float), np.asarray(velocity, dtype=float)
 
     def _grade(self, things, speed: float, steering: bool = False, origin=None, heading=0.0):
         """``(gap, points, hold)`` for a speed that follows the gap ahead, and :attr:`limit`.
@@ -617,7 +716,7 @@ class CautionProbe:
                 out = (half - t["lat_lo"]) / v_lat if v_lat > 0 else (t["lat_hi"] + half) / -v_lat
                 if out < t["dist"] / max(speed, 1e-6):
                     continue
-                if not steering and self._goes_first(t, origin, heading, speed):
+                if not steering and self._goes_first(t, origin, heading, speed, self._path):
                     # It will cross where the mover is going after the mover has: the mover passes
                     # first, and it is for the one crossing to wait.
                     continue
@@ -749,6 +848,7 @@ class CautionProbe:
                 t = things.get(o)
                 if t is None or dist < t["dist"]:
                     things[o] = {
+                        "owner": o,
                         "dist": dist,
                         "lat_lo": lat_lo if t is None else min(lat_lo, t["lat_lo"]),
                         "lat_hi": lat_hi if t is None else max(lat_hi, t["lat_hi"]),
@@ -837,15 +937,9 @@ class CautionProbe:
         velocity = {}
         for o in set(owners[counts].tolist()):
             velocity[o] = self._velocity(o, data.xpos[self._owner_body[o]][:2], now)
-            if self.margin > 0.0:
-                seen = self._speeds.setdefault(o, [])
-                seen.append((now, float(np.linalg.norm(velocity[o]))))
-                while now - seen[0][0] > _SLOWING_WINDOW:
-                    seen.pop(0)
         for o in list(self._track):
             if o not in velocity:
                 del self._track[o]
-                self._speeds.pop(o, None)
         others, owners = others[counts], owners[counts]
         # Where a thing is in the corridor is where its body is, what can collide: a robot's base,
         # a walker's legs and hips, not its swinging arms. A thing nothing of which collides is
@@ -854,6 +948,12 @@ class CautionProbe:
         has_solid = {o for o, sd in zip(owners.tolist(), solid.tolist(), strict=True) if sd}
         keep = solid | ~np.isin(owners, list(has_solid))
         others, owners = others[keep], owners[keep]
+        # Each thing's radius in the plane, the disc the model takes it as (:meth:`clearance`):
+        # how far its body reaches from its root, measured the first time it is looked at.
+        new = [o for o in set(owners.tolist()) if o not in self._radius_of]
+        for o in new:
+            root = data.xpos[self._owner_body[o]][:2]
+            self._radius_of[o] = _planar_reach(model, data, others[owners == o], root)
         return body, others, owners, velocity
 
     def _legs(self, start, heading: float, path) -> list:
@@ -925,13 +1025,16 @@ class CautionProbe:
         return self._others, self._owner
 
 
-#: A thing that has slowed by more than this (m/s) within the window (s) is giving way.
-_SLOWING = 0.1
-_SLOWING_WINDOW = 0.6
+#: Within this (s) of each other at where their ways cross, a mover and a crosser are at a tie,
+#: which the one with the other on its left goes first at (:meth:`CautionProbe._right_of_way`).
+_TIE = 0.1
 
-#: Slower than this (m/s), a thing is not judged from its motion but met where it is: a walker
-#: shuffling aside in a crowd is not a crosser.
-_JUDGED = 0.2
+#: The step (s) the model's prediction is taken at over its horizon
+#: (:meth:`CautionProbe.clearance`).
+_PREDICT_STEP = 0.05
+
+#: The radius (m) taken for a thing not yet measured: a person's half width.
+_OTHER_RADIUS = 0.23
 
 #: Speeds tried, between standing and the mover's own, for the highest that lets a crosser go first.
 _EASE_STEPS = 20
@@ -987,15 +1090,6 @@ class _Way:
     def direction(self, s: float):
         i = int(np.clip(np.searchsorted(self.cum, s, side="right") - 1, 0, len(self.len) - 1))
         return self.dir[i]
-
-
-def _miss(rel, v, heading, speed: float) -> float:
-    """The least distance between a mover going ``speed`` along ``heading`` and a thing ``rel``
-    from it going ``v``, from now on."""
-    w = np.asarray(v, dtype=float) - speed * np.asarray(heading, dtype=float)
-    ww = float(w @ w)
-    t = 0.0 if ww < 1e-12 else max(0.0, -float(np.asarray(rel) @ w) / ww)
-    return float(np.linalg.norm(np.asarray(rel) + w * t))
 
 
 #: How far two extents must overlap to meet: a millimetre, so that what rests flush on a mover's top
@@ -1068,6 +1162,24 @@ def _apart(model, data, geoms, start, axes, lo, hi) -> np.ndarray:
         gap = np.abs(np.einsum("ni,ni->n", centre[:, :2] - box_c, u)) - reach - box_r
         apart |= ok & (gap > -_TOUCH)
     return apart
+
+
+#: The directions in the plane a body's reach is measured along (:func:`_planar_reach`): the reach
+#: found is short of the true one by at most 1 - cos(pi / n) of it, 0.1 % at 64.
+_REACH_DIRECTIONS = np.array(
+    [[math.cos(a), math.sin(a), 0.0] for a in np.linspace(0.0, 2.0 * math.pi, 64, endpoint=False)]
+)
+
+
+def _planar_reach(model, data, geoms, root) -> float:
+    """How far ``geoms`` reach from ``root`` in the plane: the largest of their extents
+    (:func:`_extents`) along :data:`_REACH_DIRECTIONS`, measured from ``root``. For a convex
+    geom the farthest extent along any direction is its farthest point, so a box reaches its
+    corners, whichever way it is turned; a mesh is taken as its own bounding box, which can reach
+    further than it."""
+    origin = np.array([float(root[0]), float(root[1]), 0.0])
+    c, h = _extents(model, data, geoms, _REACH_DIRECTIONS, origin)
+    return float((c + h).max())
 
 
 def _extents(model, data, geoms, axes, origin):

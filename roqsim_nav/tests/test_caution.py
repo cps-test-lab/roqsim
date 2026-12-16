@@ -13,6 +13,7 @@ these run with recovery ENABLED; asserting them with it off would test nothing.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import mujoco
@@ -22,7 +23,7 @@ import pytest
 from roqsim.config import load_config_from_dict
 from roqsim.engine import Engine
 from roqsim.plugin import PluginError
-from roqsim_nav.caution import CautionProbe, is_dynamic_body, subtree_geoms
+from roqsim_nav.caution import CautionProbe, _Way, is_dynamic_body, subtree_geoms
 from roqsim_nav.plugins.navigator import AVOIDANCE_SCHEMA
 
 DATA = Path(__file__).parent / "data"
@@ -1271,3 +1272,66 @@ def test_one_going_its_way_as_fast_does_not_hold_it_and_a_slower_one_does(
         assert walked < 0.8 * 1.5 * 0.5, f"it walked {walked:.2f} m behind a slower one"
     else:
         assert walked > 0.8 * 1.5 * 0.8, f"it walked only {walked:.2f} m behind one as fast"
+
+
+def test_a_slow_crosser_aimed_at_the_mover_itself_is_judged_without_raising():
+    """A robot creeping at 0.16 m/s straight at the mover from beside it: no speed tried keeps the
+    margin, so the mover takes the one with the greatest clearance rather than choosing among
+    none, and reports the crosser."""
+    probe = CautionProbe({"margin": 0.4, "decel": 1.0, "width": 0.46, "horizon": 3.0})
+    probe.pace = 1.14
+    xy, v = np.array([0.0, 0.1]), np.array([0.0, -0.16])
+    probe._tick = (0.0, None, None, None, {1: v})
+    probe._track = {1: [(0.0, xy)]}
+    ease, crossers = probe._anticipate(np.zeros(2), 0.0, 1.14, 0.0)
+    assert ease is not None and len(crossers) == 1
+
+
+@pytest.mark.parametrize("radius", [0.1, 0.164, 0.3, 0.45])
+@pytest.mark.parametrize("speed", [0.0, 0.5, 1.14])
+def test_the_clearance_is_the_least_gap_between_two_discs(radius, speed):
+    """``clearance``, the model: the mover going east at ``speed`` from the origin, a thing at
+    (2, 1) going south at 0.5 m/s. At constant speeds the least distance of their centres has a
+    closed form; the clearance is that, less both radii, whatever the thing's radius."""
+    probe = CautionProbe({"margin": 0.4, "decel": 0.0, "width": 0.46, "horizon": 6.0})
+    probe._radius_of = {1: radius}
+    xy, v = np.array([2.0, 1.0]), np.array([0.0, -0.5])
+    way = _Way([(np.zeros(2), np.array([1e3, 0.0]))])
+    got = float(probe.clearance(way, xy, v, 1, speed, [speed])[0])
+    w = v - np.array([speed, 0.0])
+    t = max(0.0, min(6.0, -float(xy @ w) / float(w @ w)))
+    want = float(np.linalg.norm(xy + w * t)) - 0.23 - radius
+    assert abs(got - want) < 0.03, (got, want)
+
+
+def test_standing_is_judged_where_the_mover_stops():
+    """With ``decel``, the speed 0 the model tries is the mover stopping from its pace, not
+    standing where it is: what is 0.3 m ahead of a mover at 1.0 m/s is passed nearer than that."""
+    probe = CautionProbe({"margin": 0.4, "decel": 1.0, "width": 0.46, "horizon": 3.0})
+    probe._radius_of = {1: 0.2}
+    way = _Way([(np.zeros(2), np.array([1e3, 0.0]))])
+    xy, v = np.array([0.9, 0.0]), np.zeros(2) + 1e-9
+    stop = float(probe.clearance(way, xy, v, 1, 1.0, [0.0])[0])
+    assert stop == pytest.approx(0.9 - 0.5 - 0.43, abs=0.03)
+
+
+@pytest.mark.parametrize("yaw", [0.0, 0.5, 1.2])
+def test_a_crossers_disc_reaches_the_corners_of_its_body_whichever_way_it_is_turned(yaw):
+    """The disc the model takes a crosser as reaches as far as its body does in the plane: a square
+    base to its corners, at any heading, and a round one to its rim, offset or not."""
+    from roqsim_nav.caution import _planar_reach
+
+    model = mujoco.MjModel.from_xml_string(
+        f"""<mujoco><worldbody>
+          <body name="square" pos="1 1 0" euler="0 0 {yaw}">
+            <geom type="box" size=".3 .3 .05"/></body>
+          <body name="round" pos="-1 -1 0" euler="0 0 {yaw}">
+            <geom type="cylinder" size=".2 .1" pos=".1 0 0"/></body>
+        </worldbody></mujoco>"""
+    )
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    square = float(_planar_reach(model, data, np.array([0]), data.xpos[1][:2]))
+    round_ = float(_planar_reach(model, data, np.array([1]), data.xpos[2][:2]))
+    assert square == pytest.approx(0.3 * math.sqrt(2.0), abs=1e-3)
+    assert round_ == pytest.approx(0.3, abs=1e-3)
