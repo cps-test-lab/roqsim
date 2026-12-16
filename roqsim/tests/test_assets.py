@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import mujoco
 import numpy as np
+import pytest
 
 from roqsim.assets import deduplicate_assets
 
@@ -90,3 +91,182 @@ def test_dedup_noop_when_unique(tmp_path):
     removed = deduplicate_assets(parent)
     assert removed["meshes_removed"] == 0
     assert parent.compile().nmesh == 2
+
+
+# -- the model a world compiles to, against the pass as it was first written --------------------------
+
+
+def _reference_dedup(spec):
+    """De-duplication as it was first written, one ``spec.delete`` per duplicate: the oracle for what
+    the model compiles to."""
+    from roqsim.assets import _dedup, _material_key, _mesh_key, _retarget, _texture_content
+
+    geoms, sites, meshes = list(spec.geoms), list(spec.sites), list(spec.meshes)
+    referrers = (geoms, sites, meshes, list(spec.skins))
+    mesh_rename, mesh_drops = _dedup([m for m in meshes if m.file], _mesh_key)
+    _retarget(geoms, "meshname", mesh_rename)
+    for mesh in mesh_drops:
+        spec.delete(mesh)
+    tex_content = {t.name: _texture_content(t) for t in spec.textures}
+    mat_rename, mat_drops = _dedup(list(spec.materials), lambda m: _material_key(m, tex_content))
+    for refs in referrers:
+        _retarget(refs, "material", mat_rename)
+    for mat in mat_drops:
+        spec.delete(mat)
+    referenced = {name for mat in spec.materials for name in mat.textures if name}
+    for tex in [
+        t
+        for t in spec.textures
+        if t.file and t.type == mujoco.mjtTexture.mjTEXTURE_2D and t.name not in referenced
+    ]:
+        spec.delete(tex)
+
+
+def _name(model, kind, i):
+    return mujoco.mj_id2name(model, kind, int(i)) if i >= 0 else None
+
+
+def model_signature(model):
+    """What a model draws and simulates with, by name and value: every geom (in order) with its mesh's
+    vertices and its material's values and texture bytes, every mesh and texture by name, and the
+    materials some geom uses. Materials nothing uses are left out: they draw nothing."""
+    T = mujoco.mjtObj
+
+    def texture(t):
+        if t < 0:
+            return None
+        a, n = (
+            int(model.tex_adr[t]),
+            int(model.tex_width[t] * model.tex_height[t] * model.tex_nchannel[t]),
+        )
+        return (_name(model, T.mjOBJ_TEXTURE, t), bytes(model.tex_data[a : a + n]))
+
+    def material(m):
+        if m < 0:
+            return None
+        values = [
+            model.mat_rgba[m],
+            model.mat_specular[m],
+            model.mat_shininess[m],
+            model.mat_reflectance[m],
+            model.mat_emission[m],
+            model.mat_texrepeat[m],
+            model.mat_texuniform[m],
+        ]
+        textures = tuple(texture(int(t)) for t in model.mat_texid[m])
+        return (
+            _name(model, T.mjOBJ_MATERIAL, m),
+            tuple(np.ravel(v).tolist() for v in values),
+            textures,
+        )
+
+    def mesh(g):
+        i = int(model.geom_dataid[g])
+        if i < 0 or model.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH:
+            return None
+        a, n = int(model.mesh_vertadr[i]), int(model.mesh_vertnum[i])
+        return (_name(model, T.mjOBJ_MESH, i), model.mesh_vert[a : a + n].round(9).tobytes())
+
+    geoms = []
+    for g in range(model.ngeom):
+        geoms.append(
+            (
+                _name(model, T.mjOBJ_GEOM, g),
+                int(model.geom_type[g]),
+                model.geom_size[g].round(9).tolist(),
+                model.geom_pos[g].round(9).tolist(),
+                model.geom_quat[g].round(9).tolist(),
+                mesh(g),
+                material(int(model.geom_matid[g])),
+            )
+        )
+    used = sorted({int(m) for m in model.geom_matid if m >= 0})
+    return {
+        "geoms": geoms,
+        "meshes": sorted(_name(model, T.mjOBJ_MESH, i) for i in range(model.nmesh)),
+        "textures": sorted(texture(t) for t in range(model.ntex)),
+        "materials_used": sorted(material(m) for m in used),
+    }
+
+
+def _png(path, rgba):
+    import struct
+    import zlib
+
+    raw = b"\x00" + bytes(rgba)
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+    return path
+
+
+def _mixed_world(n, tmp_path, kinds=("a", "b")):
+    """``n`` copies of each kind of prop attached under distinct prefixes, beside a skybox: ``a`` the
+    textured mesh prop, ``b`` the same scaled and with a texture of its own, ``c`` a box on a builtin
+    checker texture."""
+    _prop(tmp_path)  # writes box.obj and tex.png
+    other = _png(tmp_path / "other.png", (0, 0, 255, 255))
+    checker = (
+        "<mujoco><asset>"
+        '<texture name="chk" type="2d" builtin="checker" width="8" height="8" rgb1="1 1 1" rgb2="0 0 0"/>'
+        '<material name="cm" texture="chk"/></asset><worldbody><body name="b">'
+        '<geom type="box" size="0.1 0.1 0.1" material="cm"/></body></worldbody></mujoco>'
+    )
+    parent = mujoco.MjSpec.from_string(
+        '<mujoco><asset><texture name="sky" type="skybox" builtin="gradient" width="8" height="8" '
+        'rgb1="1 1 1" rgb2="0 0 0"/></asset></mujoco>'
+    )
+    for i in range(n):
+        for kind in kinds:
+            if kind == "c":
+                child = mujoco.MjSpec.from_string(checker)
+            else:
+                child = mujoco.MjSpec.from_string(_prop(tmp_path))
+                if kind == "b":
+                    child.meshes[0].scale = [2.0, 2.0, 2.0]
+                    child.textures[0].file = str(other)
+            parent.attach(
+                child, prefix=f"{kind}{i}_", frame=parent.worldbody.add_frame(pos=[i, 0, 0])
+            )
+    return parent
+
+
+def test_dedup_compiles_the_same_model(tmp_path):
+    want = _mixed_world(4, tmp_path)
+    _reference_dedup(want)
+    got = _mixed_world(4, tmp_path)
+    deduplicate_assets(got)
+    assert model_signature(got.compile()) == model_signature(want.compile())
+
+
+def _count_deletes(monkeypatch):
+    calls = []
+    original = mujoco.MjSpec.delete
+
+    def counting(self, element):
+        calls.append(type(element).__name__)
+        return original(self, element)
+
+    monkeypatch.setattr(mujoco.MjSpec, "delete", counting)
+    return calls
+
+
+@pytest.mark.xfail(
+    strict=True, reason="each spec.delete copies the whole model: N deletes cost N specs"
+)
+def test_dedup_deletes_nothing_one_by_one(tmp_path, monkeypatch):
+    """Every ``spec.delete`` copies the whole model, so a pass that deletes duplicates one at a time
+    costs their number times the world's size. The pass deletes none of them that way, at any size."""
+    for n in (3, 12):
+        spec = _world_of(n, tmp_path)
+        calls = _count_deletes(monkeypatch)
+        deduplicate_assets(spec)
+        assert calls == []
+        assert spec.compile().nmesh == 1

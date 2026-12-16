@@ -420,3 +420,121 @@ def test_to_srgb_is_safe_when_a_second_thread_meets_the_tables_being_built(monke
     out = compose.to_srgb(np.array([0.0, 0.5, 1.0], np.float32))
     assert not errors, errors
     assert out[0] == pytest.approx(0.0) and out[2] == pytest.approx(1.0) and 0.7 < out[1] < 0.8
+
+
+def _room_with_duplicates(tmp_path, n=3):
+    """The room, with ``n`` copies of a prop as attaching them leaves them: each with its own mesh,
+    texture and material, read from the same files."""
+    from test_assets import _prop
+
+    _prop(tmp_path)  # box.obj, tex.png
+    assets, bodies = [], []
+    for i in range(n):
+        assets += [
+            f'<mesh name="m{i}" file="{tmp_path / "box.obj"}" scale="0.3 0.3 0.3"/>',
+            f'<texture name="t{i}" type="2d" file="{tmp_path / "tex.png"}"/>',
+            f'<material name="mat{i}" texture="t{i}" rgba="0.9 0.8 0.7 1"/>',
+        ]
+        bodies.append(
+            f'<body name="prop{i}" pos="{-1.2 + 0.8 * i} 1.2 0">'
+            f'<geom name="prop{i}_mesh" type="mesh" mesh="m{i}" material="mat{i}"/>'
+            f'<geom name="prop{i}_box" type="box" size="0.15 0.15 0.15" pos="0 0 0.6" material="mat{i}"/>'
+            "</body>"
+        )
+    return room(extra="".join(bodies)).replace("<asset>", "<asset>" + "".join(assets), 1)
+
+
+def _frame(engine):
+    from roqsim.rendering import FrameRenderer
+
+    m, d = engine.ctx.model, engine.ctx.data
+    cam = mujoco.MjvCamera()
+    cam.lookat[:] = [0, 1.2, 0.4]  # inside the room, the props ahead
+    cam.distance, cam.elevation, cam.azimuth = 2.0, -20.0, 90.0
+    mujoco.mj_forward(m, d)
+    return FrameRenderer(m, 160, 120, camera=cam).render(d)
+
+
+def test_a_baked_world_draws_the_same_frame_with_its_duplicates_merged(tmp_path):
+    """Merging a world's duplicate assets changes nothing drawn, baked: the frame is byte for byte
+    the one drawn with every duplicate kept."""
+    world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
+    synthetic_bake(world, light=0.8)
+    frames, counts = [], []
+    for dedup in (False, True):
+        engine = loaded(world, sim={"dedup_assets": dedup})
+        try:
+            assert codes(engine) == ["bake_used"]
+            counts.append(engine.ctx.model.nmesh)
+            frames.append(_frame(engine))
+        finally:
+            engine.shutdown()
+    assert counts[1] < counts[0]  # the duplicates were merged
+    assert np.array_equal(frames[0], frames[1])
+
+
+def _uneven_bake(world, seed=7):
+    """A bake of *world* whose light varies texel by texel (seeded), so every step of the composition
+    shows in its bytes."""
+    rng = np.random.default_rng(seed)
+    spec = mujoco.MjSpec.from_file(str(world.parent / "room.xml"))
+    analysis, _ = analyse_spec(spec, PRESETS["default"])
+    files, entries = {}, {}
+    for name, ent in analysis.export.entities.items():
+        s = ent.size
+        maps = EntityMaps(
+            light=rng.uniform(0.05, 1.5, (s, s, 3)).astype(np.float32),
+            indirect=rng.uniform(0.0, 0.5, (s // 4, s // 4)).astype(np.float32),
+            ao=np.ones((s // 4, s // 4), np.float32),
+            uv=grid_uv(len(ent.pos)),
+            geom=ent.geom,
+            flip=np.arange(len(ent.pos)) % 5 == 0,
+        )
+        f, entry = encode_entity(name, maps)
+        entry["class"] = ent.cls
+        files.update(f)
+        entries[name] = entry
+    meta = bake_meta(analysis, entries, 1.3, {"baked_at": "test", "device": "none"})
+    write(world.parent / "room.bake", meta, files)
+    return world.parent / "room.bake"
+
+
+def _composed_with(compose_fn, world, root):
+    spec = mujoco.MjSpec.from_file(str(world.parent / "room.xml"))
+    analysis, m = analyse_spec(spec, PRESETS["default"])
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    stats = compose_fn(spec, analysis, d, root, read_meta(root))
+    model = spec.compile()
+    textures = {}
+    for t in range(model.ntex):
+        a = int(model.tex_adr[t])
+        n = int(model.tex_width[t] * model.tex_height[t] * model.tex_nchannel[t])
+        textures[mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_TEXTURE, t)] = bytes(
+            model.tex_data[a : a + n]
+        )
+    entities = {
+        k: {x: v[x] for x in ("size", "upscale", "clipped_share", "emission")}
+        for k, v in stats["entities"].items()
+    }
+    return model, textures, entities, stats["geoms"]
+
+
+def test_composition_is_unchanged(tmp_path):
+    """The composed textures, their materials and every visual mesh, texel for texel what the
+    composition as first written makes of the same bake."""
+    from compose_reference import compose as reference
+    from test_assets import model_signature
+
+    from roqsim.bake.compose import compose
+
+    world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
+    root = _uneven_bake(world)
+    want = _composed_with(reference, world, root)
+    got = _composed_with(compose, world, root)
+    assert got[1].keys() == want[1].keys() and len(got[1]) > 5
+    for name in want[1]:
+        assert got[1][name] == want[1][name], name
+    assert got[2] == want[2]
+    assert got[3] == want[3]
+    assert model_signature(got[0]) == model_signature(want[0])
