@@ -84,8 +84,9 @@ differed, and baked afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
 ``work.json``, so a run may change them.
 
 ``max_mb`` is judged twice. Before Blender starts, the bake's size is estimated from the light maps'
-sizes, at the bytes per texel the world's last bake took (within a quarter either way), or at 0.08
-to 0.25 bytes per texel for a world never baked; a bake over ``max_mb`` even at the low end is refused
+sizes, at the bytes per texel the world's last bake took (within a quarter either way) when it was
+baked with the same settings, or else at 0.08 to 0.25 bytes per texel (the samples, the bounces and
+the denoiser change the rate several times over); a bake over ``max_mb`` even at the low end is refused
 then, naming its largest light maps, before anything is path-traced. The start line says the
 estimate (``about 9.1 to 14.2 MB, max_mb 12``). A bake only perhaps over is judged exactly once
 encoded: refused then, its passes stay in the work directory, and the same command with ``max_mb``

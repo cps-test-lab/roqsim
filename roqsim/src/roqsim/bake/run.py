@@ -20,10 +20,10 @@ high`` wants a GPU (``--device optix`` on NVIDIA RTX, ``cuda``, ``hip`` on AMD, 
 GPU type that is not there fails and names ``--device cpu``. A bake over the component's ``max_mb``
 fails and names its largest maps: lower ``texels_per_m``, or raise ``max_mb`` on purpose. It is
 judged twice: before Blender starts, from the light maps' sizes at the bytes per texel the world's
-last bake took (else at a low default), refusing only a bake certainly over; and exactly once
-encoded, the passes then kept so that a second run with ``max_mb`` raised only encodes them. An entity
-whose geometry and size are unchanged since the last bake reuses its lightmap UVs (the slowest step),
-so a bake after a light or a setting changed path-traces again without laying out again.
+last bake took with the same settings (else at a low default), refusing only a bake certainly over;
+and exactly once encoded, the passes then kept so that a second run with ``max_mb`` raised only
+encodes them. An entity whose geometry and size are unchanged since the last bake reuses its
+lightmap UVs (the slowest step), so a bake after a light or a setting changed path-traces again without laying out again.
 
 Blender's passes are made in a work directory: ``--work DIR``, kept, or without it one in the user's
 cache (``$XDG_CACHE_HOME/roqsim/bake/<hash of the bake's path>``, :func:`default_work`), kept until the
@@ -622,10 +622,16 @@ def _mb(b: float) -> str:
 def estimate_bytes(analysis: Analysis, root: Path) -> tuple[float, float, dict[str, float]]:
     """The bake's size on disk, at the least and at the most, from the light maps' sizes alone,
     and the least per entity: per class of surface at the bytes per texel the world's last bake
-    took (within :data:`RATE_SLACK`), else at :data:`BYTES_PER_TEXEL`."""
+    took (within :data:`RATE_SLACK`) when it was baked with the same settings, else at
+    :data:`BYTES_PER_TEXEL` (the samples, the bounces and the denoiser change the rate several times
+    over)."""
     rates: dict[str, tuple[float, float]] = {}
     meta = read_meta(root) if Path(root).is_dir() else None
-    if meta and meta.get("format") == FORMAT_VERSION:
+    if (
+        meta
+        and meta.get("format") == FORMAT_VERSION
+        and meta.get("settings") == analysis.settings.as_record()
+    ):
         by_class: dict[str, list[float]] = {}
         for entry in meta.get("entities", {}).values():
             files = [Path(root) / f for f in entry.get("files", [])]

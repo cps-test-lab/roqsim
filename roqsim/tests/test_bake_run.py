@@ -210,19 +210,31 @@ def test_a_bake_surely_over_max_mb_is_refused_before_blender(fake_blender, tmp_p
 def test_the_size_estimate_takes_the_worlds_last_bake(tmp_path):
     from types import SimpleNamespace
 
+    from roqsim.bake.settings import BakeSettings
     from roqsim.bake.store import write as write_bake
 
     ent = SimpleNamespace(size=100, cls="props")
-    analysis = SimpleNamespace(export=SimpleNamespace(entities={"a": ent, "b": ent}))
+    analysis = SimpleNamespace(
+        export=SimpleNamespace(entities={"a": ent, "b": ent}), settings=BakeSettings()
+    )
     low, high, _ = run.estimate_bytes(analysis, tmp_path / "none.bake")
     assert (low, high) == pytest.approx((0.08 * 2e4, 0.25 * 2e4))
     meta = {
         "format": run.FORMAT_VERSION,
+        "settings": BakeSettings().as_record(),
         "entities": {"a": {"size": 100, "class": "props", "files": ["a.light.png"]}},
     }
     write_bake(tmp_path / "w.bake", meta, {"a.light.png": b"x" * 5000})  # 0.5 B per texel
     low, high, _ = run.estimate_bytes(analysis, tmp_path / "w.bake")
     assert (low, high) == pytest.approx((0.4 * 2e4, 0.625 * 2e4))
+    # A last bake with other settings (no denoiser: several times the bytes) says nothing of this one.
+    write_bake(
+        tmp_path / "w.bake",
+        {**meta, "settings": BakeSettings(denoise=False).as_record()},
+        {"a.light.png": b"x" * 50000},
+    )
+    low, high, _ = run.estimate_bytes(analysis, tmp_path / "w.bake")
+    assert (low, high) == pytest.approx((0.08 * 2e4, 0.25 * 2e4))
 
 
 def test_a_world_without_the_component_is_told_how_to_add_it(tmp_path, capsys, fake_blender):
