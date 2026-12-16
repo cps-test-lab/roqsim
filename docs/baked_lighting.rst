@@ -28,9 +28,8 @@ then, once, by hand:
 The bake lands beside the world's MJCF (``<mjcf stem>.bake/``, a few MB) and is committed with the world,
 so every checkout and every container loads it as it is: loading a world never bakes. ``roqsim bake
 --dry-run`` says what it would bake. It needs Blender 4.2 or later on ``PATH`` (or ``--blender PATH``);
-the world itself loads without Blender. A Blender process that stops before it has baked all its
-light maps fails the bake at once, whatever its exit code, naming the light map it stopped on and the
-end of its log.
+the world itself loads without Blender. A bake that fails says which light maps and why; how it goes
+on is in `A long bake: going on`_.
 
 **A missing or stale bake does not stop the world.** It loads unbaked, drawn as without the component,
 with a warning that says which -- missing, or stale and what changed (a geom moved, the lights or the
@@ -62,6 +61,13 @@ baking 51``). When it does not (a geom moved, a light or a setting changed, a li
 differs, another Blender), the bake is refused saying what differs, and nothing is mixed: give
 another directory, or delete it to bake afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
 ``work.json``, so a run may change them.
+
+A light map Blender cannot bake (an error while laying it out or baking it) is said in its log with
+the light map's name and the reason (``roqsim-bake: cannot bake desk_3: RuntimeError: ...``), and
+Blender goes on with the rest. Once all are through, the bake fails listing each such light map and
+its reason; the others are done, so the same command again bakes only those. A Blender process that
+stops without saying so (it crashed, or failed outside any one light map) fails the bake at once,
+naming the light map it stopped on and the end of its log.
 
 What it costs, measured on a furnished room
 -------------------------------------------

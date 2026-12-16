@@ -26,6 +26,7 @@ from roqsim.engine import Engine
 #: the given code, or (``FAKE_BLENDER_STOP_AFTER=k``) stops after k entities and exits 0, as Blender
 #: does without ``--python-exit-code`` when the script raises. ``FAKE_BLENDER_CALLS=file`` appends
 #: the entities each bake process is given to *file*, one line per process.
+#: ``FAKE_BLENDER_FAIL=a,b`` says it cannot bake those (``<e>.failed.json``) and goes on.
 FAKE = r"""#!{python}
 import json, math, os, sys
 from pathlib import Path
@@ -52,6 +53,10 @@ for k, e in enumerate(opts["--entities"].split(",")):
     if k == stop_after:
         print("Traceback (most recent call last):\nRuntimeError: fake fault")
         sys.exit(0)  # as Blender does without --python-exit-code
+    if e in os.environ.get("FAKE_BLENDER_FAIL", "").split(","):
+        (out / f"{{e}}.failed.json").write_text(json.dumps({{"reason": f"RuntimeError: {{e}} will not bake"}}))
+        print(f"roqsim-bake: cannot bake {{e}}: RuntimeError: {{e}} will not bake")
+        continue
     spec = man["entities"][e]
     s, n = spec["size"], spec["triangles"]
     g = math.ceil(math.sqrt(n))
@@ -271,19 +276,20 @@ def test_passes_an_earlier_run_left_are_never_mixed_in(fake_blender, tmp_path, m
     monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
     with pytest.raises(BakeRunError, match=r"holds the passes of another bake.*samples"):
         _bake(world, blender=fake_blender(), jobs=1, work=tmp_path / "work", keep_work=True)
-    assert json.loads((tmp_path / "room.bake" / "bake.json").read_text())["settings"]["samples"] == 64
+    assert (
+        json.loads((tmp_path / "room.bake" / "bake.json").read_text())["settings"]["samples"] == 64
+    )
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
 def test_blender_raising_in_the_bake_script_fails_the_bake(tmp_path, monkeypatch):
-    """The real Blender, the real script with an error injected into its entity loop."""
+    """The real Blender, the real script with an error injected before its entity loop: one no
+    entity's own, so the process ends (exit 2) without a word for any entity."""
     script = Path(run.blender_script()).read_text()
-    marker = "    t = passes(ename, ob, size)\n"
+    marker = "for ename in ENTITIES:\n"
     assert marker in script
     faulty = tmp_path / "faulty_bake.py"
-    faulty.write_text(
-        script.replace(marker, '    raise RuntimeError("injected fault")\n' + marker, 1)
-    )
+    faulty.write_text(script.replace(marker, 'raise RuntimeError("injected fault")\n' + marker, 1))
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     with pytest.raises(BakeRunError, match=r"(?s)stopped on .*exit 2.*injected fault"):
@@ -338,3 +344,50 @@ def test_a_work_without_a_record_is_refused_and_left_alone(fake_blender, tmp_pat
     with pytest.raises(BakeRunError, match="has no work.json"):
         _bake(world, blender=fake_blender(), work=work)
     assert (work / "out0" / "P.light.npy").read_bytes() == b"old"
+
+
+def test_an_entity_blender_cannot_bake_is_named_after_the_rest_are_baked(
+    fake_blender, tmp_path, monkeypatch
+):
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    monkeypatch.setenv("FAKE_BLENDER_FAIL", "P")
+    with pytest.raises(
+        BakeRunError,
+        match=r"could not bake 1 light map\(s\): P: RuntimeError: P will not bake\. The other 2 are "
+        r"done in .*run the same command again",
+    ):
+        _bake(world, blender=fake_blender(), jobs=1, work=work)
+    assert {p.name for p in (work / "passes").glob("*.done.json")} == {
+        "shell.done.json",
+        "floor.done.json",
+    }
+    calls = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    monkeypatch.delenv("FAKE_BLENDER_FAIL")
+    _bake(world, blender=fake_blender(), work=work)
+    assert _calls(calls) == [{"P"}]
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, monkeypatch):
+    """The real Blender, the real script, an error raised while one entity's passes are baked."""
+    script = Path(run.blender_script()).read_text()
+    marker = "    t = passes(ename, ob, size)\n"
+    assert marker in script
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(
+        script.replace(
+            marker,
+            '    if ename == "P":\n        raise RuntimeError("injected fault")\n' + marker,
+            1,
+        )
+    )
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    work = tmp_path / "work"
+    with pytest.raises(
+        BakeRunError, match=r"could not bake 1 light map\(s\): P: RuntimeError: injected"
+    ):
+        _bake(world, device="cpu", jobs=1, work=work)
+    assert len(list((work / "passes").glob("*.done.json"))) == 2

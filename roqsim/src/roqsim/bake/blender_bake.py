@@ -26,7 +26,9 @@ panel), the lights -- and, per entity of ``--entities``:
    guided by the normal pass, unless the manifest says not to;
 3. writes ``OUT/<e>.<pass>.npy`` (float16, rows bottom first), ``OUT/<e>.uv2.npy`` (per triangle
    corner, in the export's order) and, last, ``OUT/<e>.done.json`` (its times, the device, Blender's
-   version): an entity without it is not whole, whatever passes of it are there.
+   version): an entity without it is not whole, whatever passes of it are there. An entity that
+   cannot be baked (an error while laying it out or baking it) gets ``OUT/<e>.failed.json`` with the
+   reason instead, and the process goes on with the next.
 
 A GPU type that is not there exits 3 naming ``--device cpu``; OIDN not found exits 4 naming
 ``denoise: false``. ``roqsim bake`` runs it with ``--python-exit-code 2``: an uncaught exception
@@ -40,6 +42,7 @@ import math
 import os
 import sys
 import time
+import traceback
 from pathlib import Path
 
 import bpy
@@ -372,12 +375,16 @@ def uv_array(layer):
     return a.reshape(-1, 3, 2)
 
 
+class EntityError(Exception):
+    """One entity cannot be baked; the others can."""
+
+
 def check_uv(name, layer, step):
     a = uv_array(layer)
     if not (
         np.isfinite(a).all() and a.min() > -1e-4 and a.max() < 1 + 1e-4 and a.max() - a.min() > 0.05
     ):
-        sys.exit(f"roqsim-bake: {name}: the lightmap UVs after {step} span {a.min()}..{a.max()}")
+        raise EntityError(f"the lightmap UVs after {step} span {a.min()}..{a.max()}")
 
 
 def pack(margin):
@@ -601,7 +608,10 @@ def passes(name, ob, size, suffix=""):
     return t
 
 
-for ename in ENTITIES:
+def bake_entity(ename):
+    """Lay out and bake one entity; its ``done.json`` is written last, once every pass is on disk: the
+    one proof that the entity is whole."""
+    global flipped
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
@@ -612,8 +622,10 @@ for ename in ENTITIES:
     t = passes(ename, ob, size)
     if spec["two_sided"]:
         flip_normals(ob)
+        flipped = ob
         t.update(passes(ename, ob, size, "_back"))
         flip_normals(ob)
+        flipped = None
     timing["entities"][ename] = {
         "size": size,
         "uv_s": t_uv,
@@ -621,9 +633,42 @@ for ename in ENTITIES:
         "faces": len(ob.data.polygons),
         **info,
     }
-    # Written last, once every pass of the entity is on disk: the one proof that the entity is whole.
     record = {"device": DEVICE, "blender": bpy.app.version_string, **timing["entities"][ename]}
     (OUT / f"{ename}.done.json").write_text(json.dumps(record, indent=1))
     print(f"roqsim-bake: baked {ename}: {size}px, uv {t_uv}s, passes {t}", flush=True)
+
+
+def recover():
+    """Leave the scene as the next entity expects it after one failed: object mode, normals as
+    they were (an entity's faces light the others)."""
+    global flipped
+    try:
+        if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        if flipped is not None:
+            bpy.ops.object.select_all(action="DESELECT")
+            flipped.select_set(True)
+            bpy.context.view_layer.objects.active = flipped
+            flip_normals(flipped)
+    finally:
+        flipped = None
+
+
+# An entity that cannot be baked is said, with its reason, in ``<e>.failed.json`` and the log, and the
+# process goes on with the rest. What concerns every entity (no such device, no OIDN) still ends the
+# process: those are ``sys.exit``, which ``except Exception`` lets through.
+flipped = None
+for ename in ENTITIES:
+    try:
+        bake_entity(ename)
+    except Exception as err:  # noqa: BLE001 - said per entity, the rest are baked
+        reason = f"{type(err).__name__}: {err}".strip()
+        (OUT / f"{ename}.failed.json").write_text(
+            json.dumps({"reason": reason, "traceback": traceback.format_exc()}, indent=1)
+        )
+        print(f"roqsim-bake: cannot bake {ename}: {reason}", flush=True)
+        traceback.print_exc()
+        sys.stdout.flush()
+        recover()
 
 os._exit(0)

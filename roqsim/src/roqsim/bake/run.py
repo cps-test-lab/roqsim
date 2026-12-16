@@ -27,7 +27,9 @@ fingerprint, the settings, every light map's size, Blender's version), ``passes/
 passes and, once all are written, ``<entity>.done.json``) and the logs of every run
 (``run<k>.blender<i>.log``). A bake given the same directory again bakes only the light maps not done
 there, when ``work.json`` still fits the world; when it does not, it is refused saying what differs
-(give another directory, or delete it to bake afresh). A directory with no ``work.json`` is refused too.
+(give another directory, or delete it to bake afresh). A directory with no ``work.json`` is refused too. A light map Blender cannot bake is said with its
+reason and the rest are baked; the bake then fails listing them, and the same command again bakes
+only those.
 
 Prints one line of JSON on stdout: the bake's path, its size, the times per step, the device.
 """
@@ -321,6 +323,15 @@ def _done(out: Path, name: str) -> bool:
     return (out / f"{name}.done.json").is_file()
 
 
+def _failed(out: Path, name: str) -> bool:
+    return (out / f"{name}.failed.json").is_file()
+
+
+def _settled(out: Path, name: str) -> bool:
+    """Blender is through with *name*: done, or said why it cannot bake it."""
+    return _done(out, name) or _failed(out, name)
+
+
 def _stopped(code: int, part: list[str], out: Path, log_path: Path, device: str) -> BakeRunError:
     """The error of a Blender process that exited *code* without every entity of *part* done."""
     text = log_path.read_text(errors="replace") if log_path.exists() else ""
@@ -331,7 +342,7 @@ def _stopped(code: int, part: list[str], out: Path, log_path: Path, device: str)
         )
     if code == 4:
         return BakeRunError(said[-1] if said else "Open Image Denoise not found; `denoise: false`")
-    left = [n for n in part if not _done(out, n)]
+    left = [n for n in part if not _settled(out, n)]
     tail = "\n".join(text.splitlines()[-15:])
     stopped = f"stopped on {left[0]}" if left else "failed"
     return BakeRunError(
@@ -353,9 +364,10 @@ def run_blender(
     """Run the Blender processes side by side, each writing its entities' passes into
     ``work/passes`` (:data:`PASSES`); their logs are ``work/run<run_no>.blender<i>.log``.
 
-    A process that exits with any of its entities not done (no ``<e>.done.json``) fails the bake at
-    once, whatever its exit code: the others are stopped and the error names the entity it stopped
-    on and the end of its log."""
+    A process that exits with any of its entities neither done (``<e>.done.json``) nor failed
+    (``<e>.failed.json``, an entity Blender cannot bake: the process goes on with the rest) fails
+    the bake at once, whatever its exit code: the others are stopped and the error names the entity
+    it stopped on and the end of its log."""
     script = blender_script()
     procs = []
     try:
@@ -398,7 +410,7 @@ def run_blender(
                     continue
                 running.remove(item)
                 logf.close()
-                if code != 0 or not all(_done(out, n) for n in part):
+                if code != 0 or not all(_settled(out, n) for n in part):
                     raise _stopped(code, part, out, log_path, device)
     finally:
         for proc, logf, *_ in procs:
@@ -594,6 +606,8 @@ def bake(
                 f"roqsim bake: going on from {work}: {len(names) - len(todo)} of {len(names)} light "
                 f"maps there, baking {len(todo)}"
             )
+        for n in todo:  # tried again
+            (passes / f"{n}.failed.json").unlink(missing_ok=True)
         parts = plan_jobs(analysis, jobs, todo) if todo else []
         if parts:
             threads = max(1, (os.cpu_count() or 1) // len(parts))
@@ -621,6 +635,22 @@ def bake(
         else:
             log(f"roqsim bake: every light map is in {work}; encoding only")
             times["blender_s"] = 0.0
+        failed = {
+            n: json.loads((passes / f"{n}.failed.json").read_text()).get("reason", "")
+            for n in todo
+            if _failed(passes, n)
+        }
+        if failed:
+            where = (
+                f" in {work}: run the same command again with --work {work} to bake only these"
+                if not owned or keep_work
+                else ""
+            )
+            raise BakeRunError(
+                f"Blender could not bake {len(failed)} light map(s): "
+                + "; ".join(f"{n}: {r}" for n, r in failed.items())
+                + f". The other {len(names) - len(failed)} are done{where}"
+            )
         per_entity = {
             f.name[: -len(".done.json")]: json.loads(f.read_text())
             for f in passes.glob("*.done.json")
