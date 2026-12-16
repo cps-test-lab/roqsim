@@ -189,7 +189,40 @@ def check_lights(lights: list) -> list[str]:
         missing = [k for k in need if k not in light]
         if missing:
             errors.append(f"lights[{i}] ({t}): missing {missing}")
+        for key, shape in _LIGHT_SHAPES.items():
+            if key in light and not shape[0](light[key]):
+                errors.append(f"lights[{i}].{key}: {shape[1]}, not {light[key]!r}")
     return errors
+
+
+def _number(v) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _numbers(n: int, positive: bool = False):
+    def ok(v) -> bool:
+        return (
+            isinstance(v, list | tuple)
+            and len(v) == n
+            and all(_number(x) and (x > 0 or not positive) for x in v)
+        )
+
+    return ok
+
+
+#: What each key of a light holds, checked when the world loads: Blender reads them a minute later.
+_LIGHT_SHAPES = {
+    "pos": (_numbers(3), "three numbers, metres"),
+    "dir": (
+        lambda v: _numbers(3)(v) and any(x != 0 for x in v),
+        "three numbers, not all zero",
+    ),
+    "size": (_numbers(2, positive=True), "two positive numbers, metres (an area light's sides)"),
+    "colour": (_numbers(3), "three numbers, linear RGB"),
+    "power_w": (lambda v: _number(v) and v > 0, "a positive number, watts"),
+    "strength": (lambda v: _number(v) and v > 0, "a positive number"),
+    "spot_deg": (lambda v: _number(v) and 0 < v <= 180, "a number of degrees above 0, at most 180"),
+}
 
 
 def resolve(m: mujoco.MjModel, d: mujoco.MjData, lights, sources: list[dict], bounds) -> dict:

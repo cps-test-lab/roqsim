@@ -6,6 +6,8 @@ and a fingerprint that changes with what the bake depends on and nothing else. N
 
 from __future__ import annotations
 
+import re
+
 import mujoco
 import numpy as np
 import pytest
@@ -290,3 +292,40 @@ def test_a_robot_with_a_lamp_keeps_the_bake_and_its_lamp():
     without = room(panel=False)  # the MJCF lights are the bake's (rule 2)
     v = verdict(analysed(without), analysed(room(panel=False, extra=robot)))
     assert v["status"] == "fresh", v
+
+
+@pytest.mark.parametrize(
+    ("light", "says"),
+    [
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": 1.0, "power_w": 100},
+            r"lights\[0\]\.size: two",
+        ),
+        (
+            {"type": "area", "pos": [0, 0], "size": [1, 1], "power_w": 100},
+            r"lights\[0\]\.pos: three",
+        ),
+        ({"type": "point", "pos": [0, 0, 3], "power_w": "10"}, r"lights\[0\]\.power_w: a positive"),
+        (
+            {"type": "sun", "dir": [0, 0, 0], "strength": 1.0},
+            r"lights\[0\]\.dir: three numbers, not",
+        ),
+        (
+            {"type": "spot", "pos": [0, 0, 3], "dir": [0, 0, -1], "spot_deg": 200, "power_w": 5},
+            r"lights\[0\]\.spot_deg",
+        ),
+    ],
+)
+def test_a_light_of_the_wrong_shape_is_refused_when_the_world_loads(light, says):
+    """Blender reads the list a minute into the bake; a wrong shape is said before that."""
+    from roqsim.bake.lights import check_lights
+
+    errors = check_lights([light])
+    assert len(errors) == 1 and re.search(says, errors[0])
+
+
+def test_a_light_of_the_right_shape_passes():
+    from roqsim.bake.lights import check_lights
+
+    light = {"type": "area", "pos": [0, 0, 3], "size": [1.0, 0.5], "dir": [0, 0, -1], "power_w": 50}
+    assert check_lights([light]) == []
