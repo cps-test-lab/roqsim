@@ -50,7 +50,12 @@ A room of about 45 m² with 30 props: 32 light maps.
 - **On disk**: about 4 MB (3.8). The default cap is 5 MB per world (``max_mb``): every rebake adds its size to
   the history of the repository the world lives in.
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
-  the GPU, against 16 unbaked).
+  the GPU, against 16 unbaked). The light maps are composed side by side, a large one in bands of rows
+  (``BAND_TEXELS`` in ``roqsim.bake.compose``), so the time grows with the texels over the CPU's
+  cores rather than with the largest map; the maps of an entity none of whose geoms is in the world
+  (a ceiling the world removes) are not read. The compiled copy of the world the bake is checked
+  against is let go once the world is drawn. A furnished building of a few thousand geoms and about
+  240 light maps composes in about 8 s on a desktop CPU.
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's
   frame rate; most of that is the key light's shadow pass. In software GL (no GPU) set ``moving_shadows: false``
   and the baked world draws at the unbaked world's rate; only what moves loses its shadow.

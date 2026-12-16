@@ -520,13 +520,18 @@ def _composed_with(compose_fn, world, root):
     return model, textures, entities, stats["geoms"]
 
 
-def test_composition_is_unchanged(tmp_path):
+@pytest.mark.parametrize("band_texels", [None, 1000])
+def test_composition_is_unchanged(tmp_path, monkeypatch, band_texels):
     """The composed textures, their materials and every visual mesh, texel for texel what the
-    composition as first written makes of the same bake."""
+    composition as first written makes of the same bake; also with every entity in many bands."""
     from compose_reference import compose as reference
     from test_assets import model_signature
 
+    from roqsim.bake import compose as compose_module
     from roqsim.bake.compose import compose
+
+    if band_texels:
+        monkeypatch.setattr(compose_module, "BAND_TEXELS", band_texels)
 
     world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
     root = _uneven_bake(world)
@@ -574,5 +579,46 @@ def test_duplicates_are_merged_before_build_late(tmp_path, monkeypatch):
         ]
         assert len(baked) == len(read_meta(tmp_path / "room.bake")["entities"])
         assert len(passes) == 1  # the bake's own textures need no second pass
+    finally:
+        engine.shutdown()
+
+
+def test_an_entity_not_in_the_world_is_not_decoded(tmp_path, monkeypatch):
+    """Only the layout of every entity is read; the light maps of one none of whose geoms is in the
+    world (the table, here) are never decoded."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    synthetic_bake(world)
+    xml = room()
+    table = xml[xml.index('<body name="P/table"') : xml.index('<body name="door"')]
+    (tmp_path / "room.xml").write_text(xml.replace(table, ""))
+    decoded = []
+    read_light = compose_module.read_light
+    monkeypatch.setattr(
+        compose_module,
+        "read_light",
+        lambda root, name, entry: decoded.append(name) or read_light(root, name, entry),
+    )
+    engine = loaded(world)
+    try:
+        assert codes(engine) == ["bake_partial", "bake_used"]
+        assert sorted(decoded) == ["floor", "shell"]
+    finally:
+        engine.shutdown()
+
+
+def test_a_drawn_world_lets_go_of_the_analysis(tmp_path):
+    """The compiled copy of the world and its export, what a bake is made from, are released once the
+    world is drawn; its fingerprint is kept."""
+    from roqsim.plugins.baked_lighting import BakedLightingPlugin
+
+    world = write_world(tmp_path)
+    synthetic_bake(world)
+    engine = loaded(world)
+    try:
+        (plugin,) = [p for p in engine.plugins if isinstance(p, BakedLightingPlugin)]
+        assert plugin.analysis.model is None and plugin.analysis.export is None
+        assert plugin.analysis.fingerprint["geoms"]
     finally:
         engine.shutdown()

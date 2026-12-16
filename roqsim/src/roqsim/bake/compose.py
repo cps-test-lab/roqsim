@@ -39,10 +39,21 @@ from PIL import Image, ImageDraw
 from .. import presence
 from .analysis import Analysis
 from .settings import RIG, fill_direction, rig_light
-from .store import BakeError, EntityMaps, linear_to_srgb, read_entity, resize, srgb_to_linear
+from .store import (
+    BakeError,
+    EntityMaps,
+    Layout,
+    linear_to_srgb,
+    read_layout,
+    read_light,
+    resize,
+    srgb_to_linear,
+)
 
-#: Entities composed at once.
+#: Entities composed at once, and bands of a large entity's texture composed at once.
 COMPOSE_THREADS = 8
+#: Texels in a band: an entity's texture larger than this is composed in bands of rows, side by side.
+BAND_TEXELS = 1 << 20
 #: The most a composed texture is finer than its light map, and the largest it may be.
 MAX_UPSCALE = 8
 MAX_TEXTURE = 4096
@@ -268,8 +279,14 @@ def _material_tables(materials):
     return rgb, textured
 
 
+def _bands(rows: int, width: int) -> list[tuple[int, int]]:
+    """The bands of rows a ``rows x width`` image is composed in: about :data:`BAND_TEXELS` each."""
+    step = max(1, BAND_TEXELS // max(width, 1))
+    return [(r, min(r + step, rows)) for r in range(0, rows, step)]
+
+
 def compose_entity(
-    maps: EntityMaps, pos, nrm, uv1, mat, materials, textures, exposure: float
+    maps: EntityMaps, pos, nrm, uv1, mat, materials, textures, exposure: float, map_bands=map
 ) -> tuple[np.ndarray, float, dict]:
     """The composed texture of one entity (``(C, C, 3)`` uint8, rows bottom first), its material's
     emission and what it cost. *pos*, *nrm*, *uv1*, *mat* are aligned to ``maps.uv``'s triangles.
@@ -278,78 +295,110 @@ def compose_entity(
     the rig's light for each texel's normal (whose 99.5th percentile sets the material's emission, so
     a surface facing down does not clip). At the composed resolution, finer where the entity is
     textured, each texel takes the two by bilinear interpolation and its own surface colour: its
-    material's, times its texture read through the geom's own UVs where it has one."""
+    material's, times its texture read through the geom's own UVs where it has one.
+
+    Every texel is computed on its own, so the image is composed in bands of rows (:func:`_bands`),
+    each a call of *map_bands* (``map`` by default; an executor's ``map`` composes them side by side).
+    The bands change nothing in the result."""
     t0 = time.perf_counter()
     S = maps.light.shape[0]
     rgb_table, textured_table = _material_tables(materials)
-    # -- at the light map's resolution: the light and the rig's light for the normal.
+    # -- at the light map's resolution: each texel's normal and the rig's light for it.
     ids = rasterize(maps.uv, S)
-    yy, xx = np.nonzero(ids >= 0)
-    tri = ids[yy, xx]
-    p = np.stack([(xx + 0.5) / S, (yy + 0.5) / S], 1)
-    w = barycentric(maps.uv[tri].astype(np.float64), p).astype(np.float32)
-    n = (nrm[tri].astype(np.float32) * w[..., None]).sum(1)
-    n = np.where(maps.flip[tri][:, None], -n, n)
-    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
-    lit = rig_light(n)
+
+    def normals(band):
+        r0, r1 = band
+        yy, xx = np.nonzero(ids[r0:r1] >= 0)
+        yy += r0
+        tri = ids[yy, xx]
+        p = np.stack([(xx + 0.5) / S, (yy + 0.5) / S], 1)
+        w = barycentric(maps.uv[tri].astype(np.float64), p).astype(np.float32)
+        n = (nrm[tri].astype(np.float32) * w[..., None]).sum(1)
+        n = np.where(maps.flip[tri][:, None], -n, n)
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        return yy, xx, n, rig_light(n)
+
+    parts = list(map_bands(normals, _bands(S, S)))
+    lit = np.concatenate([part[3] for part in parts])
     emission = float(max(0.0, 1.0 - np.percentile(lit, 99.5))) if len(lit) else 0.0
+    del lit
     rig_map = np.ones((S, S), np.float32)
-    rig_map[yy, xx] = rig_light(n, emission)
+
+    def rig(part):
+        yy, xx, n, _ = part
+        rig_map[yy, xx] = rig_light(n, emission)
+
+    list(map_bands(rig, parts))
+    del parts
     q = (exposure * maps.light).astype(np.float32)
     # -- at the composed resolution.
     k = detail_upscale(pos, uv1, mat, materials, textures, S)
     C = S * k
-    if k == 1:
-        idc = ids
-        q_c, rig_c = q, rig_map
-    else:
-        idc = rasterize(maps.uv, C, pad=0)
-        empty = idc < 0
-        # The space between islands takes the padded ids of the light map's resolution.
-        coarse = np.repeat(np.repeat(ids, k, 0), k, 1)
-        idc[empty] = coarse[empty]
-        del coarse
-        q_c, rig_c = resize(q, C), resize(rig_map, C)
-    covered = idc >= 0
-    albedo = np.zeros((C, C, 3), np.float32)
-    tri_c = np.where(covered, idc, 0)
-    mats = mat[tri_c]
-    albedo[covered] = rgb_table[mats[covered]]
-    tex_sel = covered & textured_table[mats]
-    if tex_sel.any():
-        flat_idx = np.flatnonzero(tex_sel)
-        ty, tx = np.divmod(flat_idx, C)
-        tt = idc.ravel()[flat_idx]
+    fine = rasterize(maps.uv, C, pad=0) if k > 1 else None
+    M = None
+    if textured_table[mat].any():
         # Each triangle's albedo UVs are an affine function of its lightmap UVs.
         M = affine_uv(maps.uv.astype(np.float64), uv1.astype(np.float64)).astype(np.float32)
-        Mt = M[tt]
-        u2x = (tx.astype(np.float32) + 0.5) / C
-        u2y = (ty.astype(np.float32) + 0.5) / C
-        uv = np.stack(
-            [
-                Mt[:, 0, 0] * u2x + Mt[:, 0, 1] * u2y + Mt[:, 0, 2],
-                Mt[:, 1, 0] * u2x + Mt[:, 1, 1] * u2y + Mt[:, 1, 2],
-            ],
-            1,
-        )
-        del Mt, u2x, u2y, ty, tx
-        tm = mat[tt]
-        values = np.empty((len(flat_idx), 3), np.float32)
-        for mi in np.unique(tm):
-            sel = tm == mi
-            values[sel] = sample(textures[materials[int(mi)]["texture"]], uv[sel])
-        flat_albedo = albedo.reshape(-1, 3)
-        flat_albedo[flat_idx] *= values
-    albedo *= q_c if q_c.ndim == 3 else q_c[..., None]
-    display = to_srgb(albedo)
-    del albedo
-    display /= np.maximum(rig_c, 1e-3)[..., None]
-    clipped = float((display.max(-1)[covered] > 1.0).mean()) if covered.any() else 0.0
-    np.clip(display, 0.0, 1.0, out=display)
-    display *= 255.0
-    display += 0.5
-    out = display.astype(np.uint8)
-    out[~covered] = 0
+    out = np.empty((C, C, 3), np.uint8)
+
+    def composed(band):
+        r0, r1 = band
+        if k == 1:
+            idc = ids[r0:r1]
+            q_c, rig_c = q[r0:r1], rig_map[r0:r1]
+        else:
+            idc = fine[r0:r1].copy()
+            empty = idc < 0
+            # The space between islands takes the padded ids of the light map's resolution.
+            coarse = np.repeat(ids[np.arange(r0, r1) // k], k, 1)
+            idc[empty] = coarse[empty]
+            del coarse
+            q_c, rig_c = resize(q, C, rows=band), resize(rig_map, C, rows=band)
+        covered = idc >= 0
+        albedo = np.zeros((r1 - r0, C, 3), np.float32)
+        tri_c = np.where(covered, idc, 0)
+        mats = mat[tri_c]
+        albedo[covered] = rgb_table[mats[covered]]
+        tex_sel = covered & textured_table[mats]
+        if tex_sel.any():
+            flat_idx = np.flatnonzero(tex_sel)
+            ty, tx = np.divmod(flat_idx, C)
+            ty += r0
+            tt = idc.ravel()[flat_idx]
+            Mt = M[tt]
+            u2x = (tx.astype(np.float32) + 0.5) / C
+            u2y = (ty.astype(np.float32) + 0.5) / C
+            uv = np.stack(
+                [
+                    Mt[:, 0, 0] * u2x + Mt[:, 0, 1] * u2y + Mt[:, 0, 2],
+                    Mt[:, 1, 0] * u2x + Mt[:, 1, 1] * u2y + Mt[:, 1, 2],
+                ],
+                1,
+            )
+            del Mt, u2x, u2y, ty, tx
+            tm = mat[tt]
+            values = np.empty((len(flat_idx), 3), np.float32)
+            for mi in np.unique(tm):
+                sel = tm == mi
+                values[sel] = sample(textures[materials[int(mi)]["texture"]], uv[sel])
+            flat_albedo = albedo.reshape(-1, 3)
+            flat_albedo[flat_idx] *= values
+        albedo *= q_c if q_c.ndim == 3 else q_c[..., None]
+        display = to_srgb(albedo)
+        del albedo
+        display /= np.maximum(rig_c, 1e-3)[..., None]
+        clipped = int((display.max(-1)[covered] > 1.0).sum())
+        np.clip(display, 0.0, 1.0, out=display)
+        display *= 255.0
+        display += 0.5
+        part = display.astype(np.uint8)
+        part[~covered] = 0
+        out[r0:r1] = part
+        return clipped, int(covered.sum())
+
+    counts = list(map_bands(composed, _bands(C, C)))
+    covered = sum(c for _, c in counts)
+    clipped = sum(c for c, _ in counts) / covered if covered else 0.0
     return (
         out,
         emission,
@@ -397,19 +446,21 @@ def compose(
     replaced: dict[str, mujoco.MjsGeom] = {}
     # What each entity draws, matched to the world as it loads.
     jobs = []
-    for ename, entry in meta["entities"].items():
+    # Only the layout is read here; the light maps of an entity are decoded with its composition,
+    # and not at all for an entity none of whose geoms is in the world.
+    for ename in meta["entities"]:
         try:
-            maps = read_entity(root, ename, entry)
+            layout = read_layout(root, ename)
         except (BakeError, OSError) as err:
             raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
         cur = export.entities.get(ename)
-        n = len(maps.uv)
+        n = len(layout.uv)
         idx = np.full(n, -1, np.int64)
         present_geoms = []
-        for gi in np.unique(maps.geom):
+        for gi in np.unique(layout.geom):
             key = stored[int(gi)]["key"]
             rec = by_key.get(key)
-            mine = np.nonzero(maps.geom == gi)[0]
+            mine = np.nonzero(layout.geom == gi)[0]
             if rec is None or cur is None or rec.kind != "baked":
                 stats["missing"].append(key)
                 continue
@@ -424,9 +475,7 @@ def compose(
         if not present_geoms:
             continue
         keep = idx >= 0
-        sub = EntityMaps(
-            maps.light, maps.indirect, maps.ao, maps.uv[keep], maps.geom[keep], maps.flip[keep]
-        )
+        sub = Layout(layout.uv[keep], layout.geom[keep], layout.flip[keep])
         jobs.append((ename, cur, sub, idx[keep], keep, present_geoms))
     # Every geom it changes, found before the spec is changed: a bake that does not fit fails here,
     # with the world as it was, never half composed.
@@ -473,22 +522,34 @@ def compose(
         if rec is not None and rec.kind == "emitter":
             emitters.append((i, src, rec, _spec_geom(spec, rec)))
 
-    # Composed side by side: the work is numpy's, which runs outside the interpreter's lock.
-    def one(job):
-        ename, cur, sub, ci, _, _ = job
-        return compose_entity(
-            sub,
-            cur.pos[ci],
-            cur.nrm[ci],
-            cur.uv1[ci],
-            cur.mat[ci],
-            export.materials,
-            export.textures,
-            exposure,
-        )
+    # Composed side by side: the work is numpy's, which runs outside the interpreter's lock. The
+    # entities share one pool and the bands of a large entity another, so an entity waiting for its
+    # bands never holds a thread a band needs.
+    threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
+    with (
+        ThreadPoolExecutor(max_workers=threads) as pool,
+        ThreadPoolExecutor(max_workers=threads) as band_pool,
+    ):
 
-    order = sorted(range(len(jobs)), key=lambda i: -jobs[i][2].light.shape[0])
-    with ThreadPoolExecutor(max_workers=max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))) as pool:
+        def one(job):
+            ename, cur, sub, ci, _, _ = job
+            try:
+                light = read_light(root, ename, meta["entities"][ename])
+            except (BakeError, OSError) as err:
+                raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
+            return compose_entity(
+                EntityMaps(*light, sub.uv, sub.geom, sub.flip),
+                cur.pos[ci],
+                cur.nrm[ci],
+                cur.uv1[ci],
+                cur.mat[ci],
+                export.materials,
+                export.textures,
+                exposure,
+                map_bands=band_pool.map,
+            )
+
+        order = sorted(range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"]))
         results = dict(zip(order, pool.map(one, [jobs[i] for i in order]), strict=True))
     for i, (ename, cur, sub, ci, keep, present_geoms) in enumerate(jobs):
         tex, emission, info = results[i]
