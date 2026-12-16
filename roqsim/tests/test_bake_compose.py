@@ -538,3 +538,41 @@ def test_composition_is_unchanged(tmp_path):
     assert got[2] == want[2]
     assert got[3] == want[3]
     assert model_signature(got[0]) == model_signature(want[0])
+
+
+def test_duplicates_are_merged_before_build_late(tmp_path, monkeypatch):
+    """The bake's analysis compiles a copy of the world: by ``build_late`` the duplicates are gone, and
+    the textures the bake composes are its own, never merged."""
+    from roqsim.plugins.baked_lighting import BakedLightingPlugin
+
+    world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
+    synthetic_bake(world, light=0.8)
+    seen = []
+    build_late = BakedLightingPlugin.build_late
+
+    def recording(self, spec, ctx):
+        seen.append((len(spec.meshes), len(spec.textures)))
+        return build_late(self, spec, ctx)
+
+    monkeypatch.setattr(BakedLightingPlugin, "build_late", recording)
+    from roqsim import engine as engine_module
+
+    passes = []
+    dedup = engine_module.deduplicate_assets
+    monkeypatch.setattr(
+        engine_module, "deduplicate_assets", lambda spec: passes.append(1) or dedup(spec)
+    )
+    engine = loaded(world)
+    try:
+        assert codes(engine) == ["bake_used"]
+        assert seen == [(1, 1)]  # three meshes and three textures, one of each left
+        m = engine.ctx.model
+        baked = [
+            t
+            for t in range(m.ntex)
+            if mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_TEXTURE, t).startswith("baked_")
+        ]
+        assert len(baked) == len(read_meta(tmp_path / "room.bake")["entities"])
+        assert len(passes) == 1  # the bake's own textures need no second pass
+    finally:
+        engine.shutdown()

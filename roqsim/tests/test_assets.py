@@ -1,13 +1,13 @@
 """Asset de-duplication: identical file-backed meshes/materials attached per instance collapse to
-one, references retarget onto the survivor, and the compiled model is geometrically unchanged."""
+one, references retarget onto the survivor, and the compiled model draws and simulates as before."""
 
 from __future__ import annotations
 
 import mujoco
 import numpy as np
-import pytest
 
 from roqsim.assets import deduplicate_assets
+from roqsim.plugin import Plugin
 
 
 def _prop(tmp_path):
@@ -58,13 +58,14 @@ def test_dedup_collapses_identical_attached_assets(tmp_path):
 
     removed = deduplicate_assets(spec)
     assert removed["meshes_removed"] == 4
-    assert removed["materials_removed"] == 4
+    assert removed["materials_merged"] == 4
     assert removed["textures_removed"] == 4
 
     model = spec.compile()
     assert model.nmesh == 1
     assert model.ntex == 1
-    assert model.nmat == 1
+    # Every instance's geom draws with one material; the other four stay, used by nothing.
+    assert len(set(model.geom_matid.tolist())) == 1
     assert model.ngeom == 5  # every instance's geom survives, now sharing the one mesh/material
 
 
@@ -99,7 +100,21 @@ def test_dedup_noop_when_unique(tmp_path):
 def _reference_dedup(spec):
     """De-duplication as it was first written, one ``spec.delete`` per duplicate: the oracle for what
     the model compiles to."""
-    from roqsim.assets import _dedup, _material_key, _mesh_key, _retarget, _texture_content
+    from pathlib import Path
+
+    from roqsim.assets import _dedup, _material_key, _retarget, _texture_content
+
+    def _mesh_key(mesh):
+        return (
+            str(Path(mesh.file).resolve()),
+            tuple(mesh.scale),
+            tuple(mesh.refpos),
+            tuple(mesh.refquat),
+            int(mesh.smoothnormal),
+            int(mesh.maxhullvert),
+            int(mesh.inertia),
+            bool(mesh.needsdf),
+        )
 
     geoms, sites, meshes = list(spec.geoms), list(spec.sites), list(spec.meshes)
     referrers = (geoms, sites, meshes, list(spec.skins))
@@ -258,9 +273,6 @@ def _count_deletes(monkeypatch):
     return calls
 
 
-@pytest.mark.xfail(
-    strict=True, reason="each spec.delete copies the whole model: N deletes cost N specs"
-)
 def test_dedup_deletes_nothing_one_by_one(tmp_path, monkeypatch):
     """Every ``spec.delete`` copies the whole model, so a pass that deletes duplicates one at a time
     costs their number times the world's size. The pass deletes none of them that way, at any size."""
@@ -270,3 +282,63 @@ def test_dedup_deletes_nothing_one_by_one(tmp_path, monkeypatch):
         deduplicate_assets(spec)
         assert calls == []
         assert spec.compile().nmesh == 1
+
+
+def test_identical_builtin_textures_merge_too(tmp_path):
+    """A builtin texture repeated per attached copy (a checker each) is one texture once merged, its
+    materials one material, and every geom draws as it did."""
+    spec = _mixed_world(3, tmp_path, kinds=("c",))
+    before = spec.compile()
+    spec = _mixed_world(3, tmp_path, kinds=("c",))
+    deduplicate_assets(spec)
+    model = spec.compile()
+    assert before.ntex == 4 and model.ntex == 2  # three checkers -> one, beside the skybox
+    assert len({int(m) for m in model.geom_matid}) == 1
+    a, b = model_signature(before), model_signature(model)
+    for (_, *geom_a, mat_a), (_, *geom_b, mat_b) in zip(a["geoms"], b["geoms"], strict=True):
+        assert geom_a == geom_b
+        # The same values and texture bytes, under the survivor's names.
+        assert mat_a[1] == mat_b[1]
+        assert [t and t[1] for t in mat_a[2]] == [t and t[1] for t in mat_b[2]]
+
+
+
+class LateAttacher(Plugin):
+    """Attaches two copies of the prop in ``build`` and two more in ``build_late``."""
+
+    dir = None
+
+    def build(self, spec, ctx):
+        self._attach(spec, "early")
+
+    def build_late(self, spec, ctx):
+        self._attach(spec, "late")
+
+    def _attach(self, spec, when):
+        for i in range(2):
+            child = mujoco.MjSpec.from_string(_prop(LateAttacher.dir))
+            spec.attach(child, prefix=f"{when}{i}_", frame=spec.worldbody.add_frame())
+
+
+def test_what_build_late_attaches_is_merged_too(tmp_path, monkeypatch):
+    """Copies attached in ``build_late`` meet a second pass, so they share the first one's assets."""
+    from roqsim import engine as engine_module
+    from roqsim.config import load_config_from_dict
+    from roqsim.engine import Engine
+
+    monkeypatch.setattr(LateAttacher, "dir", tmp_path)
+    passes = []
+    dedup = engine_module.deduplicate_assets
+    monkeypatch.setattr(
+        engine_module, "deduplicate_assets", lambda spec: passes.append(1) or dedup(spec)
+    )
+    engine = Engine(load_config_from_dict({"components": [{f"{__name__}:LateAttacher": {}}]}))
+    engine.ctx.seed = 1
+    engine.setup()
+    try:
+        m = engine.ctx.model
+        assert len(passes) == 2
+        names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_TEXTURE, t) for t in range(m.ntex)]
+        assert m.nmesh == 1 and [n for n in names if n.endswith("_t")] == ["early0_t"]
+    finally:
+        engine.shutdown()
