@@ -391,3 +391,47 @@ def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, mon
     ):
         _bake(world, device="cpu", jobs=1, work=work)
     assert len(list((work / "passes").glob("*.done.json"))) == 2
+
+
+def test_bake_json_times_every_run_that_made_it(fake_blender, tmp_path, monkeypatch):
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match="stopped on"):
+        _bake(world, blender=fake_blender(), jobs=1, work=work)
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    said = []
+    summary = _bake(world, blender=fake_blender(), jobs=1, work=work, log=said.append)
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    runs = meta["runs"]
+    assert [r["light_maps"] for r in runs] == [1, 2] and summary["runs"] == 2
+    assert meta["times"]["blender_s"] == pytest.approx(sum(r["blender_s"] for r in runs), abs=0.02)
+    assert meta["times"]["blender_s"] > runs[1]["blender_s"] > 0
+    assert [s for s in said if " of 3 light maps" in s][-1].startswith(
+        "roqsim bake: 3 of 3 light maps"
+    )
+
+
+def test_progress_says_done_of_all_time_so_far_and_what_is_left(tmp_path):
+    from types import SimpleNamespace
+
+    ent = SimpleNamespace(size=512, two_sided=False, pos=np.zeros((0, 3, 3)))
+    analysis = SimpleNamespace(
+        export=SimpleNamespace(entities={"a": ent, "b": ent, "c": ent, "d": ent})
+    )
+    now = [0.0]
+    said = []
+    progress = run.Progress(analysis, tmp_path, ["b", "c", "d"], said.append, clock=lambda: now[0])
+    progress.tick()
+    assert said == []  # nothing new
+    (tmp_path / "b.done.json").write_text("{}")
+    now[0] = 60.0
+    progress.tick()
+    (tmp_path / "c.failed.json").write_text("{}")
+    now[0] = 65.0
+    progress.tick()  # within PROGRESS_S of the last line
+    progress.tick(final=True)
+    assert said == [
+        "roqsim bake: 2 of 4 light maps, 1:00 so far, about 2:00 left",
+        "roqsim bake: 2 of 4 light maps, 1:05 so far, 1 Blender cannot bake, about 0:32 left",
+    ]

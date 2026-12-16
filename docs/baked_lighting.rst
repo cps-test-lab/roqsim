@@ -29,7 +29,7 @@ The bake lands beside the world's MJCF (``<mjcf stem>.bake/``, a few MB) and is 
 so every checkout and every container loads it as it is: loading a world never bakes. ``roqsim bake
 --dry-run`` says what it would bake. It needs Blender 4.2 or later on ``PATH`` (or ``--blender PATH``);
 the world itself loads without Blender. A bake that fails says which light maps and why; how it goes
-on is in `A long bake: going on`_.
+on is in `A long bake: progress, failures, going on`_.
 
 **A missing or stale bake does not stop the world.** It loads unbaked, drawn as without the component,
 with a warning that says which -- missing, or stale and what changed (a geom moved, the lights or the
@@ -40,8 +40,21 @@ render``'s JSON record (``conditions``), in ``roqsim check``'s warnings and in
 baked one afterwards. A baked load records ``bake_used`` with the bake's digest. ``require: true`` (or
 ``--set components.baked_lighting.require=true`` for one run) stops the world instead.
 
-A long bake: going on
----------------------
+A long bake: progress, failures, going on
+-----------------------------------------
+
+While Blender runs, the bake says how far it is, at most every 10 seconds and only when a light map is
+new:
+
+.. code-block:: text
+
+   roqsim bake: 37 of 420 light maps, 12:04 so far, about 48:10 left
+
+The time left is estimated from what was baked per second so far, weighing each light map by its
+texels, its sides and its triangles; the largest are baked first, so the first estimates run long.
+Each Blender process's own log (one line per light map, its passes' times) is in the work directory.
+``bake.json`` records every run that made the bake (``runs``) and Blender's time summed over them
+(``times.blender_s``).
 
 ``--work DIR`` keeps what Blender made, so a bake that failed or was stopped goes on from there:
 

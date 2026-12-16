@@ -11,8 +11,11 @@ A bake is a directory (``<world>.bake/``) committed with the world:
     resolved sources and the rule they came from, :mod:`.lights`); ``exposure`` (what the stored light
     is multiplied by to give the value a white surface is drawn at, linear); ``geoms`` (every baked geom:
     ``key``, ``name``, ``body``, ``index_in_body``, ``collides``, ``geom_group``); ``emitters``;
-    ``entities`` (per light map: its ``class``, ``size``, files and scales); ``times`` (seconds per
-    step); ``device``, ``blender``, ``bytes``.
+    ``entities`` (per light map: its ``class``, ``size``, files, scales and ``times``); ``times`` (seconds
+    per step: ``blender_s`` summed over every run that made the bake, the others the last run's);
+    ``runs`` (each Blender run that made it: ``started``, ``device``, ``jobs``, ``light_maps`` done,
+    ``blender_s``; absent from a bake made before it was recorded); ``device``, ``jobs``,
+    ``blender`` (the last run's), ``bytes``.
 
 ``<entity>.light.png``
     The direct plus indirect light arriving at the surface, **without the surface colour** (Cycles'

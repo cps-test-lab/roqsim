@@ -31,7 +31,12 @@ there, when ``work.json`` still fits the world; when it does not, it is refused 
 reason and the rest are baked; the bake then fails listing them, and the same command again bakes
 only those.
 
-Prints one line of JSON on stdout: the bake's path, its size, the times per step, the device.
+While Blender runs it says on stderr, at most every 10 s and when a light map is new, how far it is:
+``roqsim bake: 37 of 420 light maps, 12:04 so far, about 48:10 left`` (the light maps done before this
+run counted, the time this run's, what is left estimated from the cost baked per second so far).
+
+Prints one line of JSON on stdout: the bake's path, its size, the times per step (Blender's summed
+over every run that made it), the number of runs, the device.
 """
 
 from __future__ import annotations
@@ -311,6 +316,55 @@ def plan_jobs(analysis: Analysis, jobs: int, names=None) -> list[list[str]]:
 SCRIPT_ERROR = 2
 #: How often the running Blender processes are looked at, in seconds.
 POLL_S = 0.5
+#: The least time between two progress lines, in seconds.
+PROGRESS_S = 10.0
+
+
+def _clock(seconds: float) -> str:
+    """``12:04`` or ``1:02:09``."""
+    s = int(round(seconds))
+    h, m = divmod(s // 60, 60)
+    return f"{h}:{m:02d}:{s % 60:02d}" if h else f"{m}:{s % 60:02d}"
+
+
+class Progress:
+    """Says how far a bake is, at most every :data:`PROGRESS_S` and only when a light map is new:
+    the light maps done of all (those done before this run included), the time this run has taken,
+    and what is left, estimated from the cost (:func:`entity_cost`) baked so far per second."""
+
+    def __init__(
+        self, analysis: Analysis, passes: Path, todo: list[str], log, clock=time.monotonic
+    ):
+        entities = analysis.export.entities
+        self.cost = {n: entity_cost(entities[n]) for n in todo}
+        self.passes, self.todo, self.log, self.clock = passes, todo, log, clock
+        self.total, self.before = len(entities), len(entities) - len(todo)
+        self.t0 = clock()
+        self.said_at: float | None = None
+        self.said = 0
+
+    def tick(self, final: bool = False) -> None:
+        settled = [n for n in self.todo if _settled(self.passes, n)]
+        now = self.clock()
+        if len(settled) == self.said:
+            return
+        if not final and self.said_at is not None and now - self.said_at < PROGRESS_S:
+            return
+        self.said, self.said_at = len(settled), now
+        elapsed = now - self.t0
+        done = [n for n in settled if _done(self.passes, n)]
+        failed = len(settled) - len(done)
+        baked = sum(self.cost[n] for n in settled)
+        left = sum(self.cost.values()) - baked
+        msg = (
+            f"roqsim bake: {self.before + len(done)} of {self.total} light maps, "
+            f"{_clock(elapsed)} so far"
+        )
+        if failed:
+            msg += f", {failed} Blender cannot bake"
+        if left > 0 and baked > 0:
+            msg += f", about {_clock(left * elapsed / baked)} left"
+        self.log(msg)
 
 
 def _said(text: str) -> list[str]:
@@ -360,6 +414,7 @@ def run_blender(
     uv_from: Path | None,
     log,
     run_no: int = 1,
+    on_tick=None,
 ) -> None:
     """Run the Blender processes side by side, each writing its entities' passes into
     ``work/passes`` (:data:`PASSES`); their logs are ``work/run<run_no>.blender<i>.log``.
@@ -403,6 +458,8 @@ def run_blender(
         running = list(procs)
         while running:
             time.sleep(POLL_S)
+            if on_tick is not None:
+                on_tick()
             for item in list(running):
                 proc, logf, out, part, log_path = item
                 code = proc.poll()
@@ -616,25 +673,39 @@ def bake(
                 f"on the {device.upper()}, {analysis.settings.samples} samples"
                 + (f"; reusing the UV layout of {len(reused)}" if reused else "")
             )
-            state["runs"].append(
-                {"started": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")}
-            )
+            this_run = {
+                "started": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+                "device": device,
+                "jobs": len(parts),
+                "light_maps": 0,
+                "blender_s": 0.0,
+            }
+            state["runs"].append(this_run)
             save_work(work, state)
+            progress = Progress(analysis, passes, todo, log)
             t0 = time.perf_counter()
-            run_blender(
-                exe,
-                work,
-                parts,
-                device,
-                threads,
-                work / "uv_from" if reused else None,
-                log,
-                run_no=len(state["runs"]),
-            )
-            times["blender_s"] = round(time.perf_counter() - t0, 2)
+            try:
+                run_blender(
+                    exe,
+                    work,
+                    parts,
+                    device,
+                    threads,
+                    work / "uv_from" if reused else None,
+                    log,
+                    run_no=len(state["runs"]),
+                    on_tick=progress.tick,
+                )
+                progress.tick(final=True)
+            finally:
+                # A run that failed made what it finished: its time counts too.
+                this_run["blender_s"] = round(time.perf_counter() - t0, 2)
+                this_run["light_maps"] = sum(_done(passes, n) for n in todo)
+                save_work(work, state)
         else:
             log(f"roqsim bake: every light map is in {work}; encoding only")
-            times["blender_s"] = 0.0
+        # Every run that made the passes this bake is encoded from, this one included.
+        times["blender_s"] = round(sum(r.get("blender_s", 0.0) for r in state["runs"]), 2)
         failed = {
             n: json.loads((passes / f"{n}.failed.json").read_text()).get("reason", "")
             for n in todo
@@ -683,6 +754,7 @@ def bake(
             "blender": version,
             "jobs": len(parts),
             "times": times,
+            "runs": state["runs"],
         },
     )
     write_bake(root, meta, files)
@@ -694,6 +766,7 @@ def bake(
         "blender": version,
         "jobs": len(parts),
         "times": times,
+        "runs": len(state["runs"]),
         "uv_reused": reused,
         "digest": meta["digest"],
     }
