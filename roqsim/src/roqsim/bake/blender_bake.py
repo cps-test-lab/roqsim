@@ -25,10 +25,12 @@ panel), the lights -- and, per entity of ``--entities``:
    other side of every face. Every light pass is denoised by Open Image Denoise (Blender's own),
    guided by the normal pass, unless the manifest says not to;
 3. writes ``OUT/<e>.<pass>.npy`` (float16, rows bottom first), ``OUT/<e>.uv2.npy`` (per triangle
-   corner, in the export's order) and ``OUT/times.<first entity>.json``.
+   corner, in the export's order) and, last, ``OUT/<e>.done.json`` (its times, the device, Blender's
+   version): an entity without it is not whole, whatever passes of it are there.
 
 A GPU type that is not there exits 3 naming ``--device cpu``; OIDN not found exits 4 naming
-``denoise: false``.
+``denoise: false``. ``roqsim bake`` runs it with ``--python-exit-code 2``: an uncaught exception
+ends the process with 2 (Blender's own default is 0).
 """
 
 import ctypes
@@ -619,9 +621,9 @@ for ename in ENTITIES:
         "faces": len(ob.data.polygons),
         **info,
     }
+    # Written last, once every pass of the entity is on disk: the one proof that the entity is whole.
+    record = {"device": DEVICE, "blender": bpy.app.version_string, **timing["entities"][ename]}
+    (OUT / f"{ename}.done.json").write_text(json.dumps(record, indent=1))
     print(f"roqsim-bake: baked {ename}: {size}px, uv {t_uv}s, passes {t}", flush=True)
 
-timing["total_s"] = round(time.time() - t_start, 2)
-timing["blender"] = bpy.app.version_string
-(OUT / f"times.{ENTITIES[0] if ENTITIES else 'none'}.json").write_text(json.dumps(timing, indent=1))
 os._exit(0)

@@ -28,7 +28,9 @@ then, once, by hand:
 The bake lands beside the world's MJCF (``<mjcf stem>.bake/``, a few MB) and is committed with the world,
 so every checkout and every container loads it as it is: loading a world never bakes. ``roqsim bake
 --dry-run`` says what it would bake. It needs Blender 4.2 or later on ``PATH`` (or ``--blender PATH``);
-the world itself loads without Blender.
+the world itself loads without Blender. A Blender process that stops before it has baked all its
+light maps fails the bake at once, whatever its exit code, naming the light map it stopped on and the
+end of its log.
 
 **A missing or stale bake does not stop the world.** It loads unbaked, drawn as without the component,
 with a warning that says which -- missing, or stale and what changed (a geom moved, the lights or the

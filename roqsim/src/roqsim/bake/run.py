@@ -190,6 +190,42 @@ def plan_jobs(analysis: Analysis, jobs: int) -> list[list[str]]:
     return [p for p in parts if p]
 
 
+#: Blender's exit code when ``blender_bake.py`` raises (``--python-exit-code``); 3 and 4 are the
+#: script's own (no such device, no OIDN).
+SCRIPT_ERROR = 2
+#: How often the running Blender processes are looked at, in seconds.
+POLL_S = 0.5
+
+
+def _said(text: str) -> list[str]:
+    return [
+        ln[len("roqsim-bake: ") :] for ln in text.splitlines() if ln.startswith("roqsim-bake: ")
+    ]
+
+
+def _done(out: Path, name: str) -> bool:
+    return (out / f"{name}.done.json").is_file()
+
+
+def _stopped(code: int, part: list[str], out: Path, log_path: Path, device: str) -> BakeRunError:
+    """The error of a Blender process that exited *code* without every entity of *part* done."""
+    text = log_path.read_text(errors="replace") if log_path.exists() else ""
+    said = _said(text)
+    if code == 3:
+        return BakeRunError(
+            said[-1] if said else f"no {device} device; --device cpu bakes on the CPU"
+        )
+    if code == 4:
+        return BakeRunError(said[-1] if said else "Open Image Denoise not found; `denoise: false`")
+    left = [n for n in part if not _done(out, n)]
+    tail = "\n".join(text.splitlines()[-15:])
+    stopped = f"stopped on {left[0]}" if left else "failed"
+    return BakeRunError(
+        f"Blender {stopped} (exit {code}, {len(part) - len(left)} of {len(part)} of its light maps "
+        f"done) baking {', '.join(part)}; its log ({log_path}) ends:\n{tail}"
+    )
+
+
 def run_blender(
     exe: str,
     work: Path,
@@ -199,61 +235,66 @@ def run_blender(
     uv_from: Path | None,
     log,
 ) -> list[Path]:
-    """Run the Blender processes side by side; their output directories."""
+    """Run the Blender processes side by side; their output directories.
+
+    A process that exits with any of its entities not done (no ``<e>.done.json``) fails the bake at
+    once, whatever its exit code: the others are stopped and the error names the entity it stopped
+    on and the end of its log."""
     script = blender_script()
     procs = []
-    for i, part in enumerate(parts):
-        out = work / f"out{i}"
-        cmd = [
-            exe,
-            "-b",
-            "--factory-startup",
-            "--python",
-            script,
-            "--",
-            "--work",
-            str(work),
-            "--out",
-            str(out),
-            "--entities",
-            ",".join(part),
-            "--device",
-            device.upper(),
-            "--threads",
-            str(threads),
-        ]
-        if uv_from is not None:
-            cmd += ["--uv-from", str(uv_from)]
-        logf = open(work / f"blender{i}.log", "w")  # noqa: SIM115 - closed below
-        procs.append(
-            (subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT), logf, out, part)
-        )
-    failed = []
-    for proc, logf, out, part in procs:
-        code = proc.wait()
-        logf.close()
-        if code != 0:
-            failed.append((code, out, part))
-    if failed:
-        code, out, part = failed[0]
-        text = (
-            work / f"blender{procs.index(next(p for p in procs if p[2] == out))}.log"
-        ).read_text(errors="replace")
-        said = [
-            ln[len("roqsim-bake: ") :] for ln in text.splitlines() if ln.startswith("roqsim-bake: ")
-        ]
-        if code == 3:
-            raise BakeRunError(
-                said[-1] if said else f"no {device} device; --device cpu bakes on the CPU"
-            )
-        if code == 4:
-            raise BakeRunError(
-                said[-1] if said else "Open Image Denoise not found; `denoise: false`"
-            )
-        tail = "\n".join(text.splitlines()[-15:])
-        raise BakeRunError(
-            f"Blender failed (exit {code}) baking {', '.join(part)}; its log ends:\n{tail}"
-        )
+    try:
+        for i, part in enumerate(parts):
+            out = work / f"out{i}"
+            # What an earlier run left here is not this run's: never read as if it were.
+            shutil.rmtree(out, ignore_errors=True)
+            cmd = [
+                exe,
+                "-b",
+                "--factory-startup",
+                "--python-exit-code",
+                str(SCRIPT_ERROR),
+                "--python",
+                script,
+                "--",
+                "--work",
+                str(work),
+                "--out",
+                str(out),
+                "--entities",
+                ",".join(part),
+                "--device",
+                device.upper(),
+                "--threads",
+                str(threads),
+            ]
+            if uv_from is not None:
+                cmd += ["--uv-from", str(uv_from)]
+            log_path = work / f"blender{i}.log"
+            logf = open(log_path, "w")  # noqa: SIM115 - closed below
+            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
+            procs.append((proc, logf, out, part, log_path))
+        running = list(procs)
+        while running:
+            time.sleep(POLL_S)
+            for item in list(running):
+                proc, logf, out, part, log_path = item
+                code = proc.poll()
+                if code is None:
+                    continue
+                running.remove(item)
+                logf.close()
+                if code != 0 or not all(_done(out, n) for n in part):
+                    raise _stopped(code, part, out, log_path, device)
+    finally:
+        for proc, logf, *_ in procs:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            logf.close()
     return [p[2] for p in procs]
 
 
@@ -442,8 +483,8 @@ def bake(
         times["blender_s"] = round(time.perf_counter() - t0, 2)
         per_entity = {}
         for d in dirs:
-            for f in d.glob("times.*.json"):
-                per_entity.update(json.loads(f.read_text())["entities"])
+            for f in d.glob("*.done.json"):
+                per_entity[f.name[: -len(".done.json")]] = json.loads(f.read_text())
         t0 = time.perf_counter()
         files, entries, info = finish(analysis, dirs)
         times["encode_s"] = round(time.perf_counter() - t0, 2)

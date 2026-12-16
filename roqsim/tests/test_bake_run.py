@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import stat
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -21,7 +22,9 @@ from roqsim.config import load_config
 from roqsim.engine import Engine
 
 #: A stand-in for Blender: answers --version, and run as a bake writes what blender_bake.py writes --
-#: a grid layout, and passes of the given light with noise -- or exits with the given code.
+#: a grid layout, passes of the given light with noise and each entity's done.json -- or exits with
+#: the given code, or (``FAKE_BLENDER_STOP_AFTER=k``) stops after k entities and exits 0, as Blender
+#: does without ``--python-exit-code`` when the script raises.
 FAKE = r"""#!{python}
 import json, math, os, sys
 from pathlib import Path
@@ -40,8 +43,11 @@ out.mkdir(parents=True, exist_ok=True)
 man = json.loads((work / "manifest.json").read_text())
 rng = np.random.default_rng(0)
 noise = float(os.environ.get("FAKE_BLENDER_NOISE", "0"))
-times = {{}}
-for e in opts["--entities"].split(","):
+stop_after = int(os.environ.get("FAKE_BLENDER_STOP_AFTER", "-1"))
+for k, e in enumerate(opts["--entities"].split(",")):
+    if k == stop_after:
+        print("Traceback (most recent call last):\nRuntimeError: fake fault")
+        sys.exit(0)  # as Blender does without --python-exit-code
     spec = man["entities"][e]
     s, n = spec["size"], spec["triangles"]
     g = math.ceil(math.sqrt(n))
@@ -60,8 +66,9 @@ for e in opts["--entities"].split(","):
         nrm[..., 0] = 1.0
         nrm[..., 2] = 0.5
         np.save(out / f"{{e}}.normal{{side}}.npy", nrm)
-    times[e] = {{"size": s, "uv_s": 0.0, "bake_s": {{}}}}
-(out / f"times.{{opts['--entities'].split(',')[0]}}.json").write_text(json.dumps({{"entities": times}}))
+    done = {{"size": s, "uv_s": 0.0, "bake_s": {{}}, "device": opts["--device"], "blender": "4.2.0"}}
+    (out / f"{{e}}.done.json").write_text(json.dumps(done))
+    print(f"roqsim-bake: baked {{e}}")
 """
 
 
@@ -230,3 +237,50 @@ def test_the_primitive_triangles_are_those_of_the_primitive_geoms(tmp_path):
         assert run.primitive_triangles(analysis, ent).all()
     finally:
         engine.shutdown()
+
+
+def _bake(world, **kw):
+    engine, plugin = _plugin(world)
+    try:
+        return run.bake(plugin, **kw)
+    finally:
+        engine.shutdown()
+
+
+def test_a_process_that_stops_early_with_exit_0_fails_naming_the_entity(
+    fake_blender, tmp_path, monkeypatch
+):
+    """Blender exits 0 when the bake script raises: the bake judges a process by what it baked."""
+    world = write_world(tmp_path)
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match=r"(?s)stopped on \w+ \(exit 0, 1 of 3.*fake fault"):
+        _bake(world, blender=fake_blender(), jobs=1)
+    assert not (tmp_path / "room.bake").exists()
+
+
+def test_passes_an_earlier_run_left_are_never_mixed_in(fake_blender, tmp_path, monkeypatch):
+    """A kept --work holding a whole bake, then a run with other settings that stops early: it
+    fails, rather than taking the earlier run's passes for the entities it did not bake."""
+    world = write_world(tmp_path)
+    _bake(world, blender=fake_blender(), jobs=1, work=tmp_path / "work", keep_work=True)
+    world = write_world(tmp_path, samples=16)
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match="stopped on"):
+        _bake(world, blender=fake_blender(), jobs=1, work=tmp_path / "work", keep_work=True)
+    assert json.loads((tmp_path / "room.bake" / "bake.json").read_text())["settings"]["samples"] == 64
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_blender_raising_in_the_bake_script_fails_the_bake(tmp_path, monkeypatch):
+    """The real Blender, the real script with an error injected into its entity loop."""
+    script = Path(run.blender_script()).read_text()
+    marker = "    t = passes(ename, ob, size)\n"
+    assert marker in script
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(
+        script.replace(marker, '    raise RuntimeError("injected fault")\n' + marker, 1)
+    )
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    with pytest.raises(BakeRunError, match=r"(?s)stopped on .*exit 2.*injected fault"):
+        _bake(world, device="cpu", jobs=1)
