@@ -18,7 +18,10 @@ device, the job count and Blender's path are not in it.
 On the CPU (the default) a furnished room bakes in minutes with the ``default`` preset; ``quality:
 high`` wants a GPU (``--device optix`` on NVIDIA RTX, ``cuda``, ``hip`` on AMD, ``metal`` on Apple). A
 GPU type that is not there fails and names ``--device cpu``. A bake over the component's ``max_mb``
-fails and names its largest maps: lower ``texels_per_m``, or raise ``max_mb`` on purpose. An entity
+fails and names its largest maps: lower ``texels_per_m``, or raise ``max_mb`` on purpose. It is
+judged twice: before Blender starts, from the light maps' sizes at the bytes per texel the world's
+last bake took (else at a low default), refusing only a bake certainly over; and exactly once
+encoded, the passes then kept so that a second run with ``max_mb`` raised only encodes them. An entity
 whose geometry and size are unchanged since the last bake reuses its lightmap UVs (the slowest step),
 so a bake after a light or a setting changed path-traces again without laying out again.
 
@@ -587,6 +590,44 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
     return files, entries, {"exposure": exposure}
 
 
+#: Bytes on disk per light-map texel, at the least and at the most, for a world baked before by no
+#: bake to measure: measured 0.09 (a floor) to 0.21 (a prop) on a furnished room at 64 samples.
+BYTES_PER_TEXEL = (0.08, 0.25)
+#: How far a world's next bake may differ from its last one's bytes per texel, either way.
+RATE_SLACK = 1.25
+#: Why the bytes are capped, said with every refusal.
+MAX_MB_NEXT = (
+    "Lower texels_per_m for those classes, or raise max_mb on purpose (every rebake adds its size "
+    "to the history of the repository the world is committed in)"
+)
+
+
+def estimate_bytes(analysis: Analysis, root: Path) -> tuple[float, float, dict[str, float]]:
+    """The bake's size on disk, at the least and at the most, from the light maps' sizes alone,
+    and the least per entity: per class of surface at the bytes per texel the world's last bake
+    took (within :data:`RATE_SLACK`), else at :data:`BYTES_PER_TEXEL`."""
+    rates: dict[str, tuple[float, float]] = {}
+    meta = read_meta(root) if Path(root).is_dir() else None
+    if meta and meta.get("format") == FORMAT_VERSION:
+        by_class: dict[str, list[float]] = {}
+        for entry in meta.get("entities", {}).values():
+            files = [Path(root) / f for f in entry.get("files", [])]
+            if not files or not all(f.is_file() for f in files) or not entry.get("size"):
+                continue
+            acc = by_class.setdefault(entry.get("class", ""), [0.0, 0.0])
+            acc[0] += sum(f.stat().st_size for f in files)
+            acc[1] += float(entry["size"]) ** 2
+        rates = {c: (b / t / RATE_SLACK, b / t * RATE_SLACK) for c, (b, t) in by_class.items() if t}
+    low, high, per = 0.0, 0.0, {}
+    for name, ent in analysis.export.entities.items():
+        lo, hi = rates.get(ent.cls, BYTES_PER_TEXEL)
+        texels = float(ent.size) ** 2
+        per[name] = lo * texels
+        low += lo * texels
+        high += hi * texels
+    return low, high, per
+
+
 def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     """Write the old bake's lightmap UVs of every entity whose geometry and size are unchanged, as
     Blender's ``--uv-from`` reads them; the entities they are for."""
@@ -647,15 +688,30 @@ def bake(
     jobs = jobs or max(1, (os.cpu_count() or 1) // THREADS_PER_JOB)
     if device != "cpu":
         jobs = 1  # one GPU, one process
+    cap = float(plugin.config.get("max_mb", 5.0)) * 1e6
+    low, high, per = estimate_bytes(analysis, root)
     owned = work is None
     work = Path(tempfile.mkdtemp(prefix="roqsim-bake-")) if work is None else Path(work)
     try:
         state = open_work(work, work_record(analysis, version), named=not owned, log=log)
         passes = work / PASSES
-        t0 = time.perf_counter()
-        write_work(analysis, work)
         names = list(analysis.export.entities)
         todo = [n for n in names if not _done(passes, n)]
+        if todo and low > cap:
+            # Certainly over: refused before anything is path-traced. A bake only perhaps over is
+            # judged exactly once encoded, its passes kept for a second try with max_mb raised.
+            largest = sorted(((b, n) for n, b in per.items()), reverse=True)[:5]
+            raise BakeRunError(
+                f"the bake would take at least {low / 1e6:.2f} MB (from its light maps' sizes, "
+                f"before baking), over max_mb {cap / 1e6:g}: largest "
+                + ", ".join(
+                    f"{n} {analysis.export.entities[n].size} px ~{b / 1e6:.2f} MB"
+                    for b, n in largest
+                )
+                + f". {MAX_MB_NEXT}"
+            )
+        t0 = time.perf_counter()
+        write_work(analysis, work)
         reused = reusable_uvs(analysis, root, work / "uv_from")
         times["export_s"] = round(time.perf_counter() - t0, 2)
         if len(todo) < len(names):
@@ -670,7 +726,8 @@ def bake(
             threads = max(1, (os.cpu_count() or 1) // len(parts))
             log(
                 f"roqsim bake: {len(todo)} light maps in {len(parts)} Blender process(es) "
-                f"on the {device.upper()}, {analysis.settings.samples} samples"
+                f"on the {device.upper()}, {analysis.settings.samples} samples; about "
+                f"{low / 1e6:.1f} to {high / 1e6:.1f} MB, max_mb {cap / 1e6:g}"
                 + (f"; reusing the UV layout of {len(reused)}" if reused else "")
             )
             this_run = {
@@ -729,30 +786,35 @@ def bake(
         t0 = time.perf_counter()
         files, entries, info = finish(analysis, passes)
         times["encode_s"] = round(time.perf_counter() - t0, 2)
+        total = sum(len(b) for b in files.values())
+        if total > cap:
+            largest = sorted(((len(b), n) for n, b in files.items()), reverse=True)[:5]
+            kept = (
+                f" The passes are kept in {work}: raise max_mb and run the same command again "
+                f"with --work {work} to encode them without baking."
+                if not owned or keep_work
+                else ""
+            )
+            raise BakeRunError(
+                f"the bake would take {total / 1e6:.1f} MB, over max_mb {cap / 1e6:g}: largest "
+                + ", ".join(f"{n} {b / 1e6:.2f} MB" for b, n in largest)
+                + f". {MAX_MB_NEXT}.{kept}"
+            )
     finally:
         if owned and not keep_work:
             shutil.rmtree(work, ignore_errors=True)
-    total = sum(len(b) for b in files.values())
-    cap = float(plugin.config.get("max_mb", 5.0)) * 1e6
-    if total > cap:
-        largest = sorted(((len(b), n) for n, b in files.items()), reverse=True)[:5]
-        raise BakeRunError(
-            f"the bake would take {total / 1e6:.1f} MB, over max_mb {cap / 1e6:g}: largest "
-            + ", ".join(f"{n} {b / 1e6:.2f} MB" for b, n in largest)
-            + ". Lower texels_per_m for those classes, or raise max_mb on purpose (every rebake adds "
-            "its size to the history of the repository the world is committed in)"
-        )
     for name, entry in entries.items():
         entry["times"] = per_entity.get(name, {})
+    last = state["runs"][-1] if state["runs"] else {"device": device, "jobs": len(parts)}
     meta = bake_meta(
         analysis,
         entries,
         info["exposure"],
         {
             "baked_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-            "device": device,
+            "device": last["device"],
             "blender": version,
-            "jobs": len(parts),
+            "jobs": last["jobs"],
             "times": times,
             "runs": state["runs"],
         },
@@ -762,9 +824,9 @@ def bake(
         "path": str(root),
         "bytes": size_on_disk(root),
         "entities": len(entries),
-        "device": device,
+        "device": last["device"],
         "blender": version,
-        "jobs": len(parts),
+        "jobs": last["jobs"],
         "times": times,
         "runs": len(state["runs"]),
         "uv_reused": reused,

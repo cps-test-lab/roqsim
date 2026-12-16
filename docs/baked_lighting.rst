@@ -75,6 +75,14 @@ differs, another Blender), the bake is refused saying what differs, and nothing 
 another directory, or delete it to bake afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
 ``work.json``, so a run may change them.
 
+``max_mb`` is judged twice. Before Blender starts, the bake's size is estimated from the light maps'
+sizes, at the bytes per texel the world's last bake took (within a quarter either way), or at 0.08
+to 0.25 for a world baked before by none; a bake over ``max_mb`` even at the low end is refused
+then, naming its largest light maps, before anything is path-traced. The start line says the
+estimate (``about 9.1 to 14.2 MB, max_mb 12``). A bake only perhaps over is judged exactly once
+encoded: refused then, its passes stay in the work directory, and the same command with ``max_mb``
+raised encodes them without baking again (``every light map is in DIR; encoding only``), in seconds.
+
 A light map Blender cannot bake (an error while laying it out or baking it) is said in its log with
 the light map's name and the reason (``roqsim-bake: cannot bake desk_3: RuntimeError: ...``), and
 Blender goes on with the rest. Once all are through, the bake fails listing each such light map and
@@ -91,7 +99,8 @@ A room of about 45 m² with 30 props: 32 light maps.
   when only the lights or the settings changed (the UV layout is reused). An 8-core CPU takes roughly
   twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
 - **On disk**: about 4 MB (3.8). The default cap is 5 MB per world (``max_mb``): every rebake adds its size to
-  the history of the repository the world lives in.
+  the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
+  texel on disk, depending on what it holds (a plain floor least, a prop most).
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
   the GPU, against 16 unbaked).
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's

@@ -165,15 +165,58 @@ def test_a_rebake_reuses_the_layout_of_what_did_not_change(fake_blender, tmp_pat
 
 
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
-    world = write_world(tmp_path, max_mb=0.05)
-    monkeypatch.setenv("FAKE_BLENDER_NOISE", "1.0")  # noise does not compress
-    engine, plugin = _plugin(world)
-    try:
-        with pytest.raises(BakeRunError, match=r"over max_mb 0\.05.*light\.png.*texels_per_m"):
-            run.bake(plugin, blender=fake_blender())
-    finally:
-        engine.shutdown()
+    """Over once encoded (noise does not compress), above what its sizes alone say: refused after
+    Blender, the passes kept, and a second run with max_mb raised only encodes them."""
+    world = write_world(tmp_path, max_mb=0.5)
+    work, calls = tmp_path / "work", tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_NOISE", "1.0")
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    with pytest.raises(
+        BakeRunError,
+        match=r"over max_mb 0\.5.*light\.png.*texels_per_m.*kept in .*raise max_mb and run the "
+        r"same command again",
+    ):
+        _bake(world, blender=fake_blender(), work=work)
     assert not (tmp_path / "room.bake").exists()
+    first = json.loads((work / "work.json").read_text())["runs"][0]["blender_s"]
+    processes = len(_calls(calls))
+    world = write_world(tmp_path, max_mb=5.0)
+    said = []
+    summary = _bake(world, blender=fake_blender(), work=work, log=said.append)
+    assert len(_calls(calls)) == processes, "Blender ran again"
+    assert any("encoding only" in s for s in said)
+    assert summary["times"]["blender_s"] == pytest.approx(first)
+
+
+def test_a_bake_surely_over_max_mb_is_refused_before_blender(fake_blender, tmp_path, monkeypatch):
+    world = write_world(tmp_path, max_mb=0.01)
+    calls = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    with pytest.raises(
+        BakeRunError,
+        match=r"at least 0\.\d+ MB \(from its light maps' sizes, before baking\), "
+        r"over max_mb 0\.01: largest \w+ \d+ px",
+    ):
+        _bake(world, blender=fake_blender(), work=tmp_path / "work")
+    assert not calls.exists()
+
+
+def test_the_size_estimate_takes_the_worlds_last_bake(tmp_path):
+    from types import SimpleNamespace
+
+    from roqsim.bake.store import write as write_bake
+
+    ent = SimpleNamespace(size=100, cls="props")
+    analysis = SimpleNamespace(export=SimpleNamespace(entities={"a": ent, "b": ent}))
+    low, high, _ = run.estimate_bytes(analysis, tmp_path / "none.bake")
+    assert (low, high) == pytest.approx((0.08 * 2e4, 0.25 * 2e4))
+    meta = {
+        "format": run.FORMAT_VERSION,
+        "entities": {"a": {"size": 100, "class": "props", "files": ["a.light.png"]}},
+    }
+    write_bake(tmp_path / "w.bake", meta, {"a.light.png": b"x" * 5000})  # 0.5 B per texel
+    low, high, _ = run.estimate_bytes(analysis, tmp_path / "w.bake")
+    assert (low, high) == pytest.approx((0.4 * 2e4, 0.625 * 2e4))
 
 
 def test_a_world_without_the_component_is_told_how_to_add_it(tmp_path, capsys, fake_blender):
