@@ -14,6 +14,14 @@ from __future__ import annotations
 
 import numpy as np
 
+#: The room a packed layout takes over its islands' area (the export sizes a light map with it).
+PACKING_LOSS = 1.4
+#: The largest light map a layout may grow to for its islands; past it the bake fails, naming it.
+LAYOUT_CAP = 8192
+#: The least fraction of the asked texels per metre a layout must reach: under it, it lays out again
+#: on a larger map, and at LAYOUT_CAP the bake fails, naming the entity.
+MIN_REACHED = 0.75
+
 
 def uv_islands(vid: np.ndarray, uv: np.ndarray) -> np.ndarray:
     """Per triangle, its island: triangles joined where they share a vertex at one UV.
@@ -94,3 +102,35 @@ def grow(lab: np.ndarray, uv: np.ndarray, factors: dict[int, float]) -> np.ndarr
     factor[list(factors)] = list(factors.values())
     c = centre[lab][:, None, :]
     return c + (uv - c) * factor[lab][:, None, None]
+
+
+def needed_side(
+    lab: np.ndarray,
+    area: np.ndarray,
+    texels_per_m: float,
+    min_side: float,
+    margin: float,
+    packing_loss: float,
+) -> float:
+    """The side, in texels, of the square the islands fill at *texels_per_m*: per island its area's
+    side with room for packing, at least *min_side*, and *margin* around it. *area* is per triangle,
+    in square metres, as the layout shows it (an unseen face shrunk counts shrunk)."""
+    if not len(lab):
+        return 0.0
+    island_area = np.bincount(lab, weights=area)
+    side = np.maximum(np.sqrt(island_area * packing_loss) * texels_per_m, min_side) + margin
+    return float(np.sqrt(np.sum(side**2)))
+
+
+def reached_density(uv: np.ndarray, area: np.ndarray, size: int, seen: np.ndarray) -> float:
+    """The texels per metre the layout gives the *seen* triangles of real area, taken together."""
+    uv_area = (
+        np.abs(
+            (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
+            - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
+        )
+        / 2
+    )
+    sel = seen & (area > 0)
+    total = float(area[sel].sum())
+    return float(np.sqrt(uv_area[sel].sum() / total) * size) if total > 0 else float("inf")

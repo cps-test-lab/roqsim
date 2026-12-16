@@ -661,3 +661,54 @@ def test_a_sheet_is_drawn_where_it_is_and_baked_from_both_sides(tmp_path):
     assert len(np.unique(shell.pos[mine][..., 2])) == 1  # drawn flat, at its height
     baked = np.load(tmp_path / "work" / "entities" / "shell.npz")["pos"][mine]
     assert sorted(np.unique(np.round(baked[..., 2] - 1.0, 6))) == [-0.0005, 0.0005]
+
+
+def _bits(n=400, size=0.02):
+    """A static mesh of *n* separate small triangles: as many islands as triangles."""
+    verts, faces = [], []
+    for i in range(n):
+        x, y = (i % 20) * 0.05, (i // 20) * 0.05
+        verts += [f"{x} {y} 0", f"{x + size} {y} 0", f"{x} {y + size} 0"]
+        faces.append(f"{3 * i} {3 * i + 1} {3 * i + 2}")
+    return (
+        f'<mesh name="bits" inertia="shell" vertex="{"  ".join(verts)}" face="{"  ".join(faces)}"/>'
+    )
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_many_small_islands_get_the_map_they_need(tmp_path):
+    """Their least sizes and margins need more texels than their area: the layout lays out again on a
+    larger map until the room's walls reach the texels per metre asked."""
+    from test_bake_export import room
+
+    from roqsim.bake import islands
+
+    tpm = 8.0
+    xml = room().replace("<asset>", "<asset>" + _bits(), 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="bits" type="mesh" mesh="bits" pos="-1 -1 0.3" '
+        'contype="0" conaffinity="0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": tpm, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        asked = plugin.analysis.export.entities["shell"].size
+        run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True)
+    finally:
+        engine.shutdown()
+    out = tmp_path / "work" / "passes"
+    uv = np.load(out / "shell.uv2.npy").reshape(-1, 3, 2).astype(np.float64)
+    size = np.load(out / "shell.light.npy").shape[0]
+    pos = np.load(tmp_path / "work" / "entities" / "shell.npz")["pos"].reshape(-1, 3, 3)
+    fn = np.cross(pos[:, 1] - pos[:, 0], pos[:, 2] - pos[:, 0])
+    area = 0.5 * np.linalg.norm(fn, axis=1)
+    centre = pos.mean(1)
+    # The walls' faces that look into the room (their outsides are laid out smaller on purpose).
+    walls = (np.abs(fn[:, 2]) < 1e-9) & ((fn * ([0, 0, 1.25] - centre)).sum(1) > 0)
+    walls &= (np.abs(centre[:, 0]) > 1.9) | (np.abs(centre[:, 1]) > 1.9)
+    assert size > asked
+    assert islands.reached_density(uv, area, size, walls) >= islands.MIN_REACHED * tpm

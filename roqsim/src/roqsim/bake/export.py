@@ -41,6 +41,7 @@ import mujoco
 import numpy as np
 
 from .. import tessellate
+from . import islands
 from .settings import BakeSettings
 
 #: A geom in this group or above is not drawn by default (collision geoms, absent entities).
@@ -48,7 +49,7 @@ DRAWN_GROUPS = 3
 #: Segments a curved primitive is tessellated with.
 SEGMENTS = 32
 #: Light-map packing loses about this much of the square.
-PACKING_LOSS = 1.4
+PACKING_LOSS = islands.PACKING_LOSS
 #: A light map's side is a multiple of this.
 ROUND_TO = 64
 

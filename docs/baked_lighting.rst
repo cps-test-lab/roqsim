@@ -253,5 +253,9 @@ Limits
 - A static geom in a body without a name cannot be found again by the bake (it finds a geom's body by
   name), and a world with baked lighting refuses it, saying to name its body; so are two static geoms
   the bake would name alike.
+- A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
+  margins take more texels than its area. Its light map then grows past what its area asks, up to
+  8192 px, until its faces reach three quarters of ``texels_per_m``; past that the bake fails,
+  naming the light map. ``bake.json`` records each map's size and the texels per metre reached.
 - Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again (the
   UV layout of everything else is reused).

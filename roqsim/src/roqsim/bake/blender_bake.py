@@ -17,7 +17,10 @@ panel), the lights -- and, per entity of ``--entities``:
 1. lays out the lightmap UVs (unless ``--uv-from`` has them): Smart UV Project without a margin, a
    shell face nothing in the world sees (a wall's outside) shrunk to a twentieth, Pack Islands by the
    islands' outline with four texels between them, then every island under six texels across or
-   three wide scaled up (at most 8 x) and packed again, five rounds at most. Corners of one geom at
+   three wide scaled up (at most 8 x) and packed again, five rounds at most. Where the faces then
+   reach less than three quarters of the asked texels per metre (many small islands, whose least
+   sizes and margins take more than their area), it is laid out again on a larger map, up to
+   8192 px, and past that the bake fails naming the entity. Corners of one geom at
    one place are welded to 10 µm for the layout, so a prop's parts are islands, not its triangles;
    the light is then baked on the entity's corners at their exact positions, welded only where they
    coincide, the layout carried over corner by corner;
@@ -451,50 +454,12 @@ def pack(margin):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def layout(name, ob, size, shrink_unseen):
-    me = ob.data
-    uv2 = me.uv_layers.new(name="lightmap")
-    me.uv_layers.active = uv2
-    bpy.ops.object.select_all(action="DESELECT")
-    ob.select_set(True)
-    bpy.context.view_layer.objects.active = ob
-    info = {}
-    if UV_FROM is not None and (UV_FROM / f"{name}.uv2.npy").exists():
-        uv2.data.foreach_set("uv", np.load(UV_FROM / f"{name}.uv2.npy").astype(np.float32).ravel())
-        bpy.ops.object.mode_set(mode="EDIT")
-        bpy.ops.object.mode_set(mode="OBJECT")
-        info["uv_reused"] = True
-        return info
-    unseen = set(unseen_faces(ob)) if shrink_unseen else set()
+def _pack_and_grow(me, vid, size, skip, area, unseen_mask):
+    """Pack the islands with four texels between them, then scale up those too small for their
+    texels and pack again, five rounds at most; returns how many were scaled up, and the texels per
+    metre the seen faces reach."""
     margin = 4.0 / size
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    # No margin here: Smart UV Project spends it per island; Pack Islands keeps it.
-    bpy.ops.uv.smart_project(
-        angle_limit=math.radians(ANGLE_DEG),
-        island_margin=0.0,
-        area_weight=0.0,
-        correct_aspect=True,
-        scale_to_bounds=False,
-    )
-    bpy.ops.object.mode_set(mode="OBJECT")
-    uv2 = me.uv_layers["lightmap"]  # leaving edit mode reallocates the layers
-    check_uv(name, uv2, "smart project")
-    if unseen and len(unseen) < len(me.polygons):
-        data = uv2.data
-        for p in me.polygons:
-            if p.index in unseen:
-                idx = list(p.loop_indices)
-                c = sum((data[i].uv for i in idx), Vector((0, 0))) / len(idx)
-                for i in idx:
-                    data[i].uv = c + (data[i].uv - c) * 0.05
     pack(margin)
-    vid = np.empty(len(me.loops), np.int64)
-    me.loops.foreach_get("vertex_index", vid)
-    vid = vid.reshape(-1, 3)
-    skip = np.zeros(len(me.polygons), bool)
-    skip[list(unseen)] = True
-    skip |= np.array([p.area < 1e-6 for p in me.polygons])
     grown, enlarged = {}, 0
     for _ in range(ISLAND_ROUNDS):
         uv2 = me.uv_layers["lightmap"]
@@ -520,7 +485,87 @@ def layout(name, ob, size, shrink_unseen):
         uv2.data.foreach_set("uv", a.astype(np.float32).ravel())
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.object.mode_set(mode="OBJECT")
+    return enlarged, islands.reached_density(
+        uv_array(me.uv_layers["lightmap"]), area, size, ~unseen_mask
+    )
+
+
+def layout(name, ob, size, shrink_unseen, texels_per_m):
+    """Lay out *ob*'s lightmap UVs; returns what it did, with the map's ``size``: the export's, or
+    larger where the islands need more at *texels_per_m* (up to ``islands.LAYOUT_CAP``)."""
+    me = ob.data
+    uv2 = me.uv_layers.new(name="lightmap")
+    me.uv_layers.active = uv2
+    bpy.ops.object.select_all(action="DESELECT")
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    info = {}
+    if UV_FROM is not None and (UV_FROM / f"{name}.uv2.npy").exists():
+        uv2.data.foreach_set("uv", np.load(UV_FROM / f"{name}.uv2.npy").astype(np.float32).ravel())
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.object.mode_set(mode="OBJECT")
+        info["uv_reused"] = True
+        info["size"] = size
+        return info
+    unseen = set(unseen_faces(ob)) if shrink_unseen else set()
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    # No margin here: Smart UV Project spends it per island; Pack Islands keeps it.
+    bpy.ops.uv.smart_project(
+        angle_limit=math.radians(ANGLE_DEG),
+        island_margin=0.0,
+        area_weight=0.0,
+        correct_aspect=True,
+        scale_to_bounds=False,
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
+    uv2 = me.uv_layers["lightmap"]  # leaving edit mode reallocates the layers
+    check_uv(name, uv2, "smart project")
+    if unseen and len(unseen) < len(me.polygons):
+        data = uv2.data
+        for p in me.polygons:
+            if p.index in unseen:
+                idx = list(p.loop_indices)
+                c = sum((data[i].uv for i in idx), Vector((0, 0))) / len(idx)
+                for i in idx:
+                    data[i].uv = c + (data[i].uv - c) * 0.05
+    vid = np.empty(len(me.loops), np.int64)
+    me.loops.foreach_get("vertex_index", vid)
+    vid = vid.reshape(-1, 3)
+    area = np.empty(len(me.polygons), np.float64)
+    me.polygons.foreach_get("area", area)
+    unseen_mask = np.zeros(len(me.polygons), bool)
+    unseen_mask[list(unseen)] = True
+    # The islands' margins and least sizes take texels of their own: many small islands need more
+    # than their area, and packed into less, every island shrinks under the asked texels per metre.
+    lab = islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"]))
+    shown = np.where(unseen_mask, area * 0.05**2, area)
+    need = islands.needed_side(
+        lab, shown, texels_per_m, MIN_ISLAND * 1.5, 4.0, islands.PACKING_LOSS
+    )
+    info["islands_before_packing"] = int(lab.max()) + 1 if len(lab) else 0
+    size = max(size, int(math.ceil(need / 64.0) * 64))
+    base = uv_array(me.uv_layers["lightmap"]).astype(np.float32)
+    skip = unseen_mask | (area < 1e-6)
+    target_tpm = islands.MIN_REACHED * texels_per_m
+    size = min(size, islands.LAYOUT_CAP)
+    while True:
+        me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
+        enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+        if reached >= target_tpm:
+            break
+        if size >= islands.LAYOUT_CAP:
+            sys.exit(
+                f"roqsim-bake: {name}: its {info['islands_before_packing']} UV islands reach "
+                f"{reached:.0f} texels/m on the largest light map a layout makes "
+                f"({islands.LAYOUT_CAP} px), under the {target_tpm:g} its class asks at least; "
+                "lower texels_per_m for its class"
+            )
+        # Packed into too small a square, every island shrank: lay out again on a larger one.
+        grown_size = max(size * 1.25, size * target_tpm / max(reached, 1e-6) * 1.1)
+        size = min(islands.LAYOUT_CAP, int(math.ceil(grown_size / 64) * 64))
     check_uv(name, me.uv_layers["lightmap"], "packing")
+    info.update({"size": size, "texels_per_m": round(reached, 1)})
     info.update(
         {
             "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
@@ -617,7 +662,10 @@ def bake_entity(ename):
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
-    info = layout(ename, ob, size, spec["class"] == "shell")
+    info = layout(
+        ename, ob, size, spec["class"] == "shell", float(SET["texels_per_m"][spec["class"]])
+    )
+    size = info["size"]
     t_uv = round(time.time() - t0, 2)
     uv = uv_array(ob.data.uv_layers["lightmap"]).astype(np.float32)
     np.save(OUT / f"{ename}.uv2.npy", uv)

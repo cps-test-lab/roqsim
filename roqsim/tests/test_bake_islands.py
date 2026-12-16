@@ -79,3 +79,17 @@ def test_triangles_sharing_a_vertex_at_one_uv_are_one_island():
     )
     lab = islands.uv_islands(vid, uv)
     assert lab[0] == lab[1] != lab[2]
+
+
+def test_the_side_counts_each_islands_least_size_and_margin():
+    lab = np.array([0, 0, 1])
+    area = np.array([0.5, 0.5, 1e-6])  # one island of 1 m^2, one tiny
+    side = islands.needed_side(lab, area, 100.0, 9.0, 4.0, 1.0)
+    assert side == pytest.approx(np.sqrt((100 + 4) ** 2 + (9 + 4) ** 2))
+
+
+def test_the_density_reached_is_over_the_seen_triangles():
+    uv = np.array([[[0, 0], [0.5, 0], [0, 0.5]], [[0, 0], [0.01, 0], [0, 0.01]]], float)
+    area = np.array([0.125, 0.125])  # both 0.5 m legs
+    seen = np.array([True, False])
+    assert islands.reached_density(uv, area, 100, seen) == pytest.approx(100.0)
