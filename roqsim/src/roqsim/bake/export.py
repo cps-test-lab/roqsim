@@ -222,6 +222,9 @@ def sane_normals(tri: np.ndarray, nrm: np.ndarray, max_deg: float = 60.0) -> np.
 def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
     """Push each of two coincident, opposite triangles half of *gap* along its own normal.
 
+    For the bake only (:func:`roqsim.bake.run.write_work`), so each side of a sheet gets a light of
+    its own; the world draws them where they are.
+
     Coincident: the same three corners, to a thousandth of the pair's longest edge (at least a
     micrometre); opposite: facing away from each other. Rounding the corners to 0.1 mm only finds
     the candidates: two small triangles side by side round to the same corners as well, and pushing
@@ -490,7 +493,6 @@ def export_world(
             uv = uv[:, ::-1]
         turned += int(flipped)
         nrm = sane_normals(tri, nrm)
-        tri = separate_sheets(tri)
         R, p = d.geom_xmat[g].reshape(3, 3), d.geom_xpos[g]
         wtri, wnrm = tri @ R.T + p, nrm @ R.T
         if rec.kind == "see_through":

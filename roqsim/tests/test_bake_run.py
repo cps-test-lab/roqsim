@@ -618,3 +618,35 @@ def test_the_light_is_baked_on_every_corner_where_it_is(tmp_path):
     assert len(np.unique(np.round(distinct.astype(np.float64), 5), axis=0)) < len(distinct)
     # ... and the baked mesh has every corner where it is.
     assert {tuple(c) for c in distinct} <= {tuple(v) for v in baked}
+
+
+#: A static square sheet drawn from both sides: two coincident, opposite triangles per side.
+_SHEET = """
+    <mesh name="sheet" inertia="shell" vertex="0 0 0  0.3 0 0  0.3 0.3 0  0 0.3 0"
+          face="0 1 2  0 2 3  0 2 1  0 3 2"/>
+"""
+
+
+def test_a_sheet_is_drawn_where_it_is_and_baked_from_both_sides(tmp_path):
+    """Blender gets a two-sided sheet's sides apart, to light each as itself; the world's visual
+    meshes, built from the analysis, keep them where the model has them."""
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _SHEET, 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="sheet" type="mesh" mesh="sheet" pos="0 -1 1" contype="0" conaffinity="0"/>',
+        1,
+    )
+    world = write_world(tmp_path, xml=xml)
+    engine, plugin = _plugin(world)
+    try:
+        shell = plugin.analysis.export.entities["shell"]
+        run.write_work(plugin.analysis, tmp_path / "work")
+    finally:
+        engine.shutdown()
+    index = [i for i, r in enumerate(plugin.analysis.export.geoms) if r.name == "sheet"][0]
+    mine = shell.geom == index
+    assert len(np.unique(shell.pos[mine][..., 2])) == 1  # drawn flat, at its height
+    baked = np.load(tmp_path / "work" / "entities" / "shell.npz")["pos"][mine]
+    assert sorted(np.unique(np.round(baked[..., 2] - 1.0, 6))) == [-0.0005, 0.0005]

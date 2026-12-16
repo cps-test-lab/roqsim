@@ -67,6 +67,7 @@ from .. import exit_status
 from . import fingerprint as fp
 from .analysis import Analysis
 from .compose import rasterize
+from .export import separate_sheets
 from .settings import FORMAT_VERSION, SHELL_P95
 from .store import (
     INDIRECT_DIVISOR,
@@ -128,6 +129,17 @@ def blender_script() -> str:
 # -- the work directory -----------------------------------------------------------------------------
 
 
+def sheets_apart(ent) -> np.ndarray:
+    """The triangles Blender bakes of entity *ent*: its own, with each geom's coincident, opposite
+    triangles pushed apart (:func:`roqsim.bake.export.separate_sheets`), so each side of a sheet is
+    lit as itself. The world's visual meshes keep the triangles where they are."""
+    pos = np.array(ent.pos, float)
+    for g in np.unique(ent.geom):
+        sel = ent.geom == g
+        pos[sel] = separate_sheets(pos[sel])
+    return pos
+
+
 def write_work(analysis: Analysis, work: Path) -> None:
     """What Blender reads (see :mod:`roqsim.bake.blender_bake`)."""
     export = analysis.export
@@ -150,7 +162,7 @@ def write_work(analysis: Analysis, work: Path) -> None:
         uv1[..., 1] = 1.0 - uv1[..., 1]
         np.savez_compressed(
             work / "entities" / f"{name}.npz",
-            pos=ent.pos.astype(np.float32),
+            pos=sheets_apart(ent).astype(np.float32),
             nrm=ent.nrm.astype(np.float32),
             uv1=uv1.astype(np.float32),
             mat=ent.mat,
