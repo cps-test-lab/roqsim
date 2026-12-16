@@ -85,7 +85,7 @@ differed, and baked afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
 
 ``max_mb`` is judged twice. Before Blender starts, the bake's size is estimated from the light maps'
 sizes, at the bytes per texel the world's last bake took (within a quarter either way), or at 0.08
-to 0.25 for a world baked before by none; a bake over ``max_mb`` even at the low end is refused
+to 0.25 bytes per texel for a world never baked; a bake over ``max_mb`` even at the low end is refused
 then, naming its largest light maps, before anything is path-traced. The start line says the
 estimate (``about 9.1 to 14.2 MB, max_mb 12``). A bake only perhaps over is judged exactly once
 encoded: refused then, its passes stay in the work directory, and the same command with ``max_mb``
@@ -106,6 +106,10 @@ A room of about 45 m² with 30 props: 32 light maps.
 - **Bake**, ``default`` preset, on a 20-core desktop CPU (no GPU): about 4.5 minutes from scratch, less
   when only the lights or the settings changed (the UV layout is reused). An 8-core CPU takes roughly
   twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
+- **A large world**: a furnished building of about 420 light maps takes 30 to 60 minutes on the CPU
+  (7 Blender processes, 64 samples). A bake that fails keeps what Blender finished, and running the
+  same command again bakes only the rest: 51 missing light maps took 22 minutes, 10 took 2. See
+  `A long bake: progress, failures, going on`_.
 - **On disk**: about 4 MB (3.8). The default cap is 5 MB per world (``max_mb``): every rebake adds its size to
   the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
   texel on disk, depending on what it holds (a plain floor least, a prop most).
