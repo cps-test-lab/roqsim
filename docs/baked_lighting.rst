@@ -41,6 +41,28 @@ render``'s JSON record (``conditions``), in ``roqsim check``'s warnings and in
 baked one afterwards. A baked load records ``bake_used`` with the bake's digest. ``require: true`` (or
 ``--set components.baked_lighting.require=true`` for one run) stops the world instead.
 
+A long bake: going on
+---------------------
+
+``--work DIR`` keeps what Blender made, so a bake that failed or was stopped goes on from there:
+
+.. code-block:: bash
+
+   roqsim bake worlds/building.yaml --work /scratch/building-bake   # stops after 40 minutes
+   roqsim bake worlds/building.yaml --work /scratch/building-bake   # bakes only what is missing
+
+The directory holds ``work.json`` (what the passes depend on: the world's fingerprint, the bake's
+settings, every light map's size, Blender's major and minor version), ``passes/`` (per light map its
+passes in float16 and, written last, ``<entity>.done.json``) and every run's Blender logs
+(``run<k>.blender<i>.log``). A light map counts as there only with its ``done.json``.
+
+A second run compares ``work.json`` with the world as it loads now. When it fits, the light maps that
+are done stay and only the rest go to Blender (``going on from DIR: 369 of 420 light maps there,
+baking 51``). When it does not (a geom moved, a light or a setting changed, a light map's size
+differs, another Blender), the bake is refused saying what differs, and nothing is mixed: give
+another directory, or delete it to bake afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
+``work.json``, so a run may change them.
+
 What it costs, measured on a furnished room
 -------------------------------------------
 

@@ -22,6 +22,13 @@ fails and names its largest maps: lower ``texels_per_m``, or raise ``max_mb`` on
 whose geometry and size are unchanged since the last bake reuses its lightmap UVs (the slowest step),
 so a bake after a light or a setting changed path-traces again without laying out again.
 
+``--work DIR`` keeps what Blender made: ``work.json`` (what the passes depend on: the world's
+fingerprint, the settings, every light map's size, Blender's version), ``passes/`` (per light map its
+passes and, once all are written, ``<entity>.done.json``) and the logs of every run
+(``run<k>.blender<i>.log``). A bake given the same directory again bakes only the light maps not done
+there, when ``work.json`` still fits the world; when it does not, it is refused saying what differs
+(give another directory, or delete it to bake afresh). A directory with no ``work.json`` is refused too.
+
 Prints one line of JSON on stdout: the bake's path, its size, the times per step, the device.
 """
 
@@ -172,14 +179,121 @@ def write_work(analysis: Analysis, work: Path) -> None:
     (work / "manifest.json").write_text(json.dumps(manifest, indent=1))
 
 
-def plan_jobs(analysis: Analysis, jobs: int) -> list[list[str]]:
-    """The entities split over *jobs* processes, largest first onto the least loaded (by an estimate
-    of their cost: the passes grow with the texels and the sides baked, the UV layout with the
-    triangles)."""
-    cost = {
-        n: (e.size / 512.0) ** 2 * (2 if e.two_sided else 1) + len(e.pos) / 20000.0
-        for n, e in analysis.export.entities.items()
+def entity_cost(ent) -> float:
+    """An estimate of what an entity costs to bake, in no unit: the passes grow with the texels and
+    the sides baked, the UV layout with the triangles."""
+    return (ent.size / 512.0) ** 2 * (2 if ent.two_sided else 1) + len(ent.pos) / 20000.0
+
+
+#: The work directory's layout (``work.json``'s ``format``); a work of another is not gone on from.
+WORK_FORMAT = 1
+WORK_JSON = "work.json"
+#: Where every Blender process writes its passes, one set per entity.
+PASSES = "passes"
+
+
+def work_record(analysis: Analysis, blender_version: str) -> dict:
+    """What the passes in a work directory depend on: its ``work.json`` (without the ``runs``)."""
+    return {
+        "format": WORK_FORMAT,
+        "fingerprint": analysis.fingerprint,
+        "entities": {
+            n: {"size": int(e.size), "two_sided": bool(e.two_sided)}
+            for n, e in analysis.export.entities.items()
+        },
+        "blender": ".".join(blender_version.split(".")[:2]),
     }
+
+
+def _names(names: list[str], n: int = 4) -> str:
+    return ", ".join(names[:n]) + (f" and {len(names) - n} more" if len(names) > n else "")
+
+
+def work_differences(old: dict, new: dict) -> list[str]:
+    """Why passes made for *old* (a ``work.json``) are not passes of *new* (:func:`work_record`);
+    empty when they are."""
+    if old.get("format") != new["format"]:
+        return [f"its layout is format {old.get('format')}, this roqsim bake's is {new['format']}"]
+    out = []
+    cmp = fp.compare(old.get("fingerprint", {}), new["fingerprint"])
+    out += cmp["reasons"]
+    if cmp["missing"]:
+        out.append(
+            f"{len(cmp['missing'])} baked geom(s) the world no longer has: {_names(cmp['missing'])}"
+        )
+    oe, ne = old.get("entities", {}), new["entities"]
+    if gone := sorted(set(oe) - set(ne)):
+        out.append(f"light maps the world no longer has: {_names(gone)}")
+    if added := sorted(set(ne) - set(oe)):
+        out.append(f"light maps the passes do not have: {_names(added)}")
+    both = sorted(set(oe) & set(ne))
+    if resized := [
+        f"{n} {oe[n].get('size')} -> {ne[n]['size']} px"
+        for n in both
+        if oe[n].get("size") != ne[n]["size"]
+    ]:
+        out.append(f"light maps of another size: {_names(resized)}")
+    if sided := [n for n in both if oe[n].get("two_sided") != ne[n]["two_sided"]]:
+        out.append(f"light maps baked with other sides: {_names(sided)}")
+    if old.get("blender") != new["blender"]:
+        out.append(f"baked with Blender {old.get('blender')}, this is {new['blender']}")
+    return out
+
+
+def _clear(work: Path) -> None:
+    for p in work.iterdir():
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+
+
+def open_work(work: Path, record: dict, *, named: bool, log) -> dict:
+    """The work directory's state (*record* and its ``runs``), going on from what *work* holds when
+    it was made for the same *record*. Passes of another bake in a directory the user *named* are
+    refused, saying what differs; in one the bake owns they are cleared, saying so."""
+    path = work / WORK_JSON
+    if path.is_file():
+        try:
+            old = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            old = {}
+        diff = work_differences(old, record)
+        if not diff:
+            return {**old, "runs": list(old.get("runs", []))}
+        if named:
+            raise BakeRunError(
+                f"--work {work} holds the passes of another bake ({'; '.join(diff)}): give another "
+                f"--work, or delete {work} to bake afresh"
+            )
+        log(
+            f"roqsim bake: the passes in {work} are of another bake ({'; '.join(diff)}); baking afresh"
+        )
+        _clear(work)
+    elif work.is_dir() and any(work.iterdir()):
+        if named:
+            raise BakeRunError(
+                f"--work {work} is not empty and has no {WORK_JSON} (an older roqsim bake's work, or "
+                f"not a bake's): give another --work, or delete {work}"
+            )
+        _clear(work)
+    work.mkdir(parents=True, exist_ok=True)
+    state = {**record, "runs": []}
+    save_work(work, state)
+    return state
+
+
+def save_work(work: Path, state: dict) -> None:
+    tmp = work / (WORK_JSON + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    tmp.replace(work / WORK_JSON)
+
+
+def plan_jobs(analysis: Analysis, jobs: int, names=None) -> list[list[str]]:
+    """The entities (*names*, default all) split over *jobs* processes, largest first onto the least
+    loaded (by :func:`entity_cost`)."""
+    entities = analysis.export.entities
+    cost = {n: entity_cost(entities[n]) for n in (entities if names is None else names)}
     jobs = max(1, min(jobs, len(cost)))
     load = [0.0] * jobs
     parts: list[list[str]] = [[] for _ in range(jobs)]
@@ -234,8 +348,10 @@ def run_blender(
     threads: int,
     uv_from: Path | None,
     log,
-) -> list[Path]:
-    """Run the Blender processes side by side; their output directories.
+    run_no: int = 1,
+) -> None:
+    """Run the Blender processes side by side, each writing its entities' passes into
+    ``work/passes`` (:data:`PASSES`); their logs are ``work/run<run_no>.blender<i>.log``.
 
     A process that exits with any of its entities not done (no ``<e>.done.json``) fails the bake at
     once, whatever its exit code: the others are stopped and the error names the entity it stopped
@@ -243,10 +359,9 @@ def run_blender(
     script = blender_script()
     procs = []
     try:
+        out = work / PASSES
+        out.mkdir(parents=True, exist_ok=True)
         for i, part in enumerate(parts):
-            out = work / f"out{i}"
-            # What an earlier run left here is not this run's: never read as if it were.
-            shutil.rmtree(out, ignore_errors=True)
             cmd = [
                 exe,
                 "-b",
@@ -269,7 +384,7 @@ def run_blender(
             ]
             if uv_from is not None:
                 cmd += ["--uv-from", str(uv_from)]
-            log_path = work / f"blender{i}.log"
+            log_path = work / f"run{run_no}.blender{i}.log"
             logf = open(log_path, "w")  # noqa: SIM115 - closed below
             proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
             procs.append((proc, logf, out, part, log_path))
@@ -295,18 +410,18 @@ def run_blender(
                     proc.kill()
                     proc.wait()
             logf.close()
-    return [p[2] for p in procs]
 
 
 # -- from the passes to the bake -----------------------------------------------------------------------
 
 
-def _load(dirs: list[Path], name: str, kind: str) -> np.ndarray | None:
-    for d in dirs:
-        p = d / f"{name}.{kind}.npy"
-        if p.exists():
-            return np.load(p).astype(np.float32)
-    return None
+def _load(passes: Path, name: str, kind: str) -> np.ndarray:
+    p = passes / f"{name}.{kind}.npy"
+    if not p.exists():
+        raise BakeRunError(
+            f"{p} is missing though {name} is marked done; delete {passes.parent} to bake afresh"
+        )
+    return np.load(p).astype(np.float32)
 
 
 def choose_sides(light, back, uv, size, outward=None) -> tuple[np.ndarray, np.ndarray]:
@@ -352,31 +467,33 @@ def exposure_of(maps: dict[str, dict]) -> float:
     return SHELL_P95 / float(np.percentile(v, 95))
 
 
-def finish(analysis: Analysis, dirs: list[Path]) -> tuple[dict[str, bytes], dict, dict]:
-    """The bake's files, its ``bake.json`` entries per entity and the per-entity statistics."""
+def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, dict]:
+    """The bake's files, its ``bake.json`` entries per entity and the per-entity statistics, from
+    the passes in *passes*: only of entities Blender marked done, and only when all are."""
     export = analysis.export
+    missing = [n for n in export.entities if not _done(passes, n)]
+    if missing:
+        raise BakeRunError(f"Blender did not finish {_names(missing)}")
     raw = {}
     for name, ent in export.entities.items():
-        light = _load(dirs, name, "light")
-        if light is None:
-            raise BakeRunError(f"Blender wrote no light map for {name}")
-        uv = _load(dirs, name, "uv2")
+        light = _load(passes, name, "light")
+        uv = _load(passes, name, "uv2")
         m = {
             "class": ent.cls,
             "light": light,
-            "direct": _load(dirs, name, "direct"),
-            "ao": _load(dirs, name, "ao"),
-            "normal": _load(dirs, name, "normal"),
+            "direct": _load(passes, name, "direct"),
+            "ao": _load(passes, name, "ao"),
+            "normal": _load(passes, name, "normal"),
             "uv": uv,
             "flip": np.zeros(len(uv), bool),
         }
         if ent.two_sided:
-            back = _load(dirs, name, "light_back")
+            back = _load(passes, name, "light_back")
             flip, side = choose_sides(
                 light, back, uv, light.shape[0], primitive_triangles(analysis, ent)
             )
             for k in ("light", "direct", "ao"):
-                b = _load(dirs, name, f"{k}_back")
+                b = _load(passes, name, f"{k}_back")
                 m[k] = np.where(side[..., None], b, m[k])
             m["normal"] = np.where(side[..., None], 1.0 - m["normal"], m["normal"])
             m["flip"] = flip
@@ -461,32 +578,55 @@ def bake(
     jobs = jobs or max(1, (os.cpu_count() or 1) // THREADS_PER_JOB)
     if device != "cpu":
         jobs = 1  # one GPU, one process
-    parts = plan_jobs(analysis, jobs)
-    threads = max(1, (os.cpu_count() or 1) // len(parts))
     owned = work is None
     work = Path(tempfile.mkdtemp(prefix="roqsim-bake-")) if work is None else Path(work)
-    work.mkdir(parents=True, exist_ok=True)
     try:
+        state = open_work(work, work_record(analysis, version), named=not owned, log=log)
+        passes = work / PASSES
         t0 = time.perf_counter()
         write_work(analysis, work)
+        names = list(analysis.export.entities)
+        todo = [n for n in names if not _done(passes, n)]
         reused = reusable_uvs(analysis, root, work / "uv_from")
         times["export_s"] = round(time.perf_counter() - t0, 2)
-        log(
-            f"roqsim bake: {len(analysis.export.entities)} light maps in {len(parts)} Blender process(es) "
-            f"on the {device.upper()}, {analysis.settings.samples} samples"
-            + (f"; reusing the UV layout of {len(reused)}" if reused else "")
-        )
+        if len(todo) < len(names):
+            log(
+                f"roqsim bake: going on from {work}: {len(names) - len(todo)} of {len(names)} light "
+                f"maps there, baking {len(todo)}"
+            )
+        parts = plan_jobs(analysis, jobs, todo) if todo else []
+        if parts:
+            threads = max(1, (os.cpu_count() or 1) // len(parts))
+            log(
+                f"roqsim bake: {len(todo)} light maps in {len(parts)} Blender process(es) "
+                f"on the {device.upper()}, {analysis.settings.samples} samples"
+                + (f"; reusing the UV layout of {len(reused)}" if reused else "")
+            )
+            state["runs"].append(
+                {"started": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")}
+            )
+            save_work(work, state)
+            t0 = time.perf_counter()
+            run_blender(
+                exe,
+                work,
+                parts,
+                device,
+                threads,
+                work / "uv_from" if reused else None,
+                log,
+                run_no=len(state["runs"]),
+            )
+            times["blender_s"] = round(time.perf_counter() - t0, 2)
+        else:
+            log(f"roqsim bake: every light map is in {work}; encoding only")
+            times["blender_s"] = 0.0
+        per_entity = {
+            f.name[: -len(".done.json")]: json.loads(f.read_text())
+            for f in passes.glob("*.done.json")
+        }
         t0 = time.perf_counter()
-        dirs = run_blender(
-            exe, work, parts, device, threads, work / "uv_from" if reused else None, log
-        )
-        times["blender_s"] = round(time.perf_counter() - t0, 2)
-        per_entity = {}
-        for d in dirs:
-            for f in d.glob("*.done.json"):
-                per_entity[f.name[: -len(".done.json")]] = json.loads(f.read_text())
-        t0 = time.perf_counter()
-        files, entries, info = finish(analysis, dirs)
+        files, entries, info = finish(analysis, passes)
         times["encode_s"] = round(time.perf_counter() - t0, 2)
     finally:
         if owned and not keep_work:
@@ -559,7 +699,13 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--blender", default=None, help="Blender's executable (default: blender on PATH)"
     )
-    parser.add_argument("--work", type=Path, default=None, help="keep the intermediates here")
+    parser.add_argument(
+        "--work",
+        type=Path,
+        default=None,
+        help="keep Blender's passes here; a bake given the same DIR again bakes only the light maps "
+        "missing there (refused when the world, its settings or a light map's size changed)",
+    )
     parser.add_argument(
         "--dry-run", action="store_true", help="say what would be baked, bake nothing"
     )

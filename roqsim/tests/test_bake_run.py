@@ -24,7 +24,8 @@ from roqsim.engine import Engine
 #: A stand-in for Blender: answers --version, and run as a bake writes what blender_bake.py writes --
 #: a grid layout, passes of the given light with noise and each entity's done.json -- or exits with
 #: the given code, or (``FAKE_BLENDER_STOP_AFTER=k``) stops after k entities and exits 0, as Blender
-#: does without ``--python-exit-code`` when the script raises.
+#: does without ``--python-exit-code`` when the script raises. ``FAKE_BLENDER_CALLS=file`` appends
+#: the entities each bake process is given to *file*, one line per process.
 FAKE = r"""#!{python}
 import json, math, os, sys
 from pathlib import Path
@@ -43,6 +44,9 @@ out.mkdir(parents=True, exist_ok=True)
 man = json.loads((work / "manifest.json").read_text())
 rng = np.random.default_rng(0)
 noise = float(os.environ.get("FAKE_BLENDER_NOISE", "0"))
+if os.environ.get("FAKE_BLENDER_CALLS"):
+    with open(os.environ["FAKE_BLENDER_CALLS"], "a") as f:
+        f.write(opts["--entities"] + "\n")
 stop_after = int(os.environ.get("FAKE_BLENDER_STOP_AFTER", "-1"))
 for k, e in enumerate(opts["--entities"].split(",")):
     if k == stop_after:
@@ -265,7 +269,7 @@ def test_passes_an_earlier_run_left_are_never_mixed_in(fake_blender, tmp_path, m
     _bake(world, blender=fake_blender(), jobs=1, work=tmp_path / "work", keep_work=True)
     world = write_world(tmp_path, samples=16)
     monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
-    with pytest.raises(BakeRunError, match="stopped on"):
+    with pytest.raises(BakeRunError, match=r"holds the passes of another bake.*samples"):
         _bake(world, blender=fake_blender(), jobs=1, work=tmp_path / "work", keep_work=True)
     assert json.loads((tmp_path / "room.bake" / "bake.json").read_text())["settings"]["samples"] == 64
 
@@ -284,3 +288,53 @@ def test_blender_raising_in_the_bake_script_fails_the_bake(tmp_path, monkeypatch
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     with pytest.raises(BakeRunError, match=r"(?s)stopped on .*exit 2.*injected fault"):
         _bake(world, device="cpu", jobs=1)
+
+
+def _calls(path) -> list[set[str]]:
+    return [set(ln.split(",")) for ln in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_a_bake_given_the_same_work_bakes_only_what_is_missing(fake_blender, tmp_path, monkeypatch):
+    world = write_world(tmp_path)
+    work, calls = tmp_path / "work", tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match="stopped on"):
+        _bake(world, blender=fake_blender(), jobs=1, work=work)
+    first = _calls(calls)[0]
+    done = {p.name.split(".")[0] for p in (work / "passes").glob("*.done.json")}
+    assert len(done) == 1 and done < first
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    said = []
+    summary = _bake(world, blender=fake_blender(), jobs=2, work=work, log=said.append)
+    assert set().union(*_calls(calls)[1:]) == first - done
+    assert any("going on from" in s and "1 of 3 light maps there, baking 2" in s for s in said)
+    assert summary["entities"] == 3
+    engine = Engine(load_config(str(world)), preview=True)
+    engine.setup()
+    try:
+        assert [c["code"] for c in engine.ctx.conditions] == ["bake_used"]
+    finally:
+        engine.shutdown()
+
+
+def test_a_work_of_another_size_is_refused_naming_the_light_map(fake_blender, tmp_path):
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    _bake(world, blender=fake_blender(), work=work)
+    record = json.loads((work / "work.json").read_text())
+    record["entities"]["P"]["size"] += 1
+    (work / "work.json").write_text(json.dumps(record))
+    with pytest.raises(BakeRunError, match=r"light maps of another size: P \d+ -> \d+ px"):
+        _bake(world, blender=fake_blender(), work=work)
+
+
+def test_a_work_without_a_record_is_refused_and_left_alone(fake_blender, tmp_path):
+    """An older roqsim bake's --work (``out<i>`` per process) or any directory not a bake's."""
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    (work / "out0").mkdir(parents=True)
+    (work / "out0" / "P.light.npy").write_bytes(b"old")
+    with pytest.raises(BakeRunError, match="has no work.json"):
+        _bake(world, blender=fake_blender(), work=work)
+    assert (work / "out0" / "P.light.npy").read_bytes() == b"old"
