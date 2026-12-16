@@ -71,9 +71,12 @@ Reading it:
 * ``resolve_plugins`` — entry-point scanning, plugin class resolution, and every plugin's
   ``validate_config`` (which for spawn-style plugins includes model resolution).
 * ``world_load`` — resolving ``sim.world`` and parsing the base MJCF.
-* ``dedup_assets`` — the pre-compile pass that merges byte-identical file-backed meshes/materials
-  from repeated ``spawn_model`` attaches (:doc:`architecture` › *Asset de-duplication*). Its cost buys a
-  much smaller ``compile``; ``sim.dedup_assets: false`` disables it.
+* ``dedup_assets`` — the pass after every ``build`` that merges the identical meshes, textures and
+  materials repeated attaches leave (:doc:`architecture` › *Asset de-duplication*); it buys a much
+  smaller ``compile`` and itself takes milliseconds. ``dedup_assets_late`` is its second pass, run
+  only when a ``build_late`` brought in file-backed assets. ``sim.dedup_assets: false`` disables both.
+* A build hook that takes seconds and scales with the world's size usually removes elements one by
+  one: each ``spec.delete`` copies the whole model (:doc:`architecture` › *Asset de-duplication*).
 * ``compile`` — ``MjSpec.compile()``, which includes all mesh/texture asset processing. With dedup
   off, worlds that attach many copies of the same model pay for each copy's assets here
   (``spec.attach`` duplicates the child's assets per instance).
