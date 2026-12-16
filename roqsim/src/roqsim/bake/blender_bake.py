@@ -608,6 +608,14 @@ def passes(name, ob, size, suffix=""):
     return t
 
 
+def mark(ename, state, record):
+    """``OUT/<e>.<state>.json``, whole or not at all: a process stopped while writing it (the bake
+    stops the others when one fails) leaves no half a file that reads as the entity's state."""
+    tmp = OUT / f"{ename}.{state}.json.tmp"
+    tmp.write_text(json.dumps(record, indent=1))
+    tmp.replace(OUT / f"{ename}.{state}.json")
+
+
 def bake_entity(ename):
     """Lay out and bake one entity; its ``done.json`` is written last, once every pass is on disk: the
     one proof that the entity is whole."""
@@ -634,7 +642,7 @@ def bake_entity(ename):
         **info,
     }
     record = {"device": DEVICE, "blender": bpy.app.version_string, **timing["entities"][ename]}
-    (OUT / f"{ename}.done.json").write_text(json.dumps(record, indent=1))
+    mark(ename, "done", record)
     print(f"roqsim-bake: baked {ename}: {size}px, uv {t_uv}s, passes {t}", flush=True)
 
 
@@ -663,9 +671,7 @@ for ename in ENTITIES:
         bake_entity(ename)
     except Exception as err:  # noqa: BLE001 - said per entity, the rest are baked
         reason = f"{type(err).__name__}: {err}".strip()
-        (OUT / f"{ename}.failed.json").write_text(
-            json.dumps({"reason": reason, "traceback": traceback.format_exc()}, indent=1)
-        )
+        mark(ename, "failed", {"reason": reason, "traceback": traceback.format_exc()})
         print(f"roqsim-bake: cannot bake {ename}: {reason}", flush=True)
         traceback.print_exc()
         sys.stdout.flush()
