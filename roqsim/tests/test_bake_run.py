@@ -442,6 +442,35 @@ def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, mon
     assert len(list((work / "passes").glob("*.done.json"))) == 2
 
 
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_an_entity_failing_in_its_direct_pass_leaves_the_others_their_bounced_light(
+    tmp_path, monkeypatch
+):
+    """The direct pass bakes with no bounces; an error in it must not leave the light maps the
+    process bakes after it without their bounced light (``light`` equal to ``direct``)."""
+    script = Path(run.blender_script()).read_text()
+    marker = "    target(ob, img)\n"  # in bake_pass, for every pass
+    assert script.count(marker) == 1
+    fault = (
+        '    if kind == "direct" and not globals().get("faulted"):  # the first entity\'s\n'
+        "        globals()['faulted'] = True\n"
+        '        raise RuntimeError("injected fault")\n'
+    )
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(script.replace(marker, fault + marker))
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    work = tmp_path / "work"
+    with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\)"):
+        _bake(world, device="cpu", jobs=1, work=work)
+    done = [f.name[: -len(".done.json")] for f in (work / "passes").glob("*.done.json")]
+    assert len(done) == 2
+    for name in done:
+        light = np.load(work / "passes" / f"{name}.light.npy")
+        direct = np.load(work / "passes" / f"{name}.direct.npy")
+        assert not np.array_equal(light, direct), name
+
+
 def test_bake_json_times_every_run_that_made_it(fake_blender, tmp_path, monkeypatch):
     world = write_world(tmp_path)
     work = tmp_path / "work"

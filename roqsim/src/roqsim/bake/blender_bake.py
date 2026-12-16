@@ -592,8 +592,11 @@ def passes(name, ob, size, suffix=""):
     t0 = time.time()
     bounces = scene.cycles.diffuse_bounces
     scene.cycles.diffuse_bounces = 0
-    out["direct"] = bake_pass(ob, size, "direct", type="DIFFUSE", pass_filter={"DIRECT"})
-    scene.cycles.diffuse_bounces = bounces
+    try:
+        out["direct"] = bake_pass(ob, size, "direct", type="DIFFUSE", pass_filter={"DIRECT"})
+    finally:
+        # Also when it raises: the entities this process bakes next need their bounced light.
+        scene.cycles.diffuse_bounces = bounces
     t["direct" + suffix] = round(time.time() - t0, 2)
     t0 = time.time()
     out["ao"] = bake_pass(ob, size, "ao", type="AO")
