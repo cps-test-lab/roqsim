@@ -431,10 +431,12 @@ def compose(
     *,
     moving_shadows: bool = True,
     prefix: str = "baked",
+    progress=None,
 ) -> dict:
     """Draw the bake at *root* (its ``bake.json`` *meta*) into *spec*. *analysis* is the world as it
     loads (:func:`roqsim.bake.analysis.analyse_spec`), *d* its data at the pose analysed. Returns what
-    was composed and what it cost."""
+    was composed and what it cost. *progress*, when given, is called with the number of entities
+    composed and their total as each one is done."""
     t0 = time.perf_counter()
     export = analysis.export
     by_key = {g.key: g for g in export.geoms}
@@ -550,7 +552,11 @@ def compose(
             )
 
         order = sorted(range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"]))
-        results = dict(zip(order, pool.map(one, [jobs[i] for i in order]), strict=True))
+        results = {}
+        for i, result in zip(order, pool.map(one, [jobs[i] for i in order]), strict=True):
+            results[i] = result
+            if progress is not None:
+                progress(len(results), len(jobs))
     for i, (ename, cur, sub, ci, keep, present_geoms) in enumerate(jobs):
         tex, emission, info = results[i]
         C = tex.shape[0]

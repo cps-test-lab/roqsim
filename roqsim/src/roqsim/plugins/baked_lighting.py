@@ -171,6 +171,7 @@ class BakedLightingPlugin(Plugin):
         t0 = time.perf_counter()
         c = self.config
         settings = self.bake_settings()
+        ctx.report_progress("Matching the world to its baked light")
         try:
             self.analysis, _ = analyse_spec(
                 spec,
@@ -257,6 +258,9 @@ class BakedLightingPlugin(Plugin):
                 self.root,
                 meta,
                 moving_shadows=bool(self.config.get("moving_shadows", True)),
+                progress=lambda done, total: ctx.report_progress(
+                    f"Composing the baked light {done}/{total}"
+                ),
             )
         except ComposeError as err:
             self._weaker(

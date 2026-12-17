@@ -71,7 +71,7 @@ from .rendering import GLBackendError
 from .replay import is_recording
 from .runs import RUN_ENV, RunNames, check_run
 from .seed import resolve_seed
-from .splash import clear_loading_overlay, show_loading_overlay
+from .splash import LoadingStatus, clear_loading_overlay, show_loading_overlay
 from .view_save import SaveViewKey, save_current_view
 from .viewer import (
     GL_HELP,
@@ -754,7 +754,11 @@ def run(
                 seed, logger or log, config_seed=getattr(cfg, "seed", None)
             )
             engine.runs = runs
+            if loading_view is not None:
+                # The splash says what the load is doing, so a long one does not look stuck.
+                engine.ctx.progress = LoadingStatus(loading_view)
             stack.enter_context(engine)
+            engine.ctx.progress = None
             # How the world loaded, beside the run's other artifacts, where a campaign collects them.
             write_conditions_file(engine.ctx.conditions)
             if control:
