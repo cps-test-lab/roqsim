@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import stat
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -21,7 +22,11 @@ from roqsim.config import load_config
 from roqsim.engine import Engine
 
 #: A stand-in for Blender: answers --version, and run as a bake writes what blender_bake.py writes --
-#: a grid layout, and passes of the given light with noise -- or exits with the given code.
+#: a grid layout, passes of the given light with noise and each entity's done.json -- or exits with
+#: the given code, or (``FAKE_BLENDER_STOP_AFTER=k``) stops after k entities and exits 0, as Blender
+#: does without ``--python-exit-code`` when the script raises. ``FAKE_BLENDER_CALLS=file`` appends
+#: the entities each bake process is given to *file*, one line per process.
+#: ``FAKE_BLENDER_FAIL=a,b`` says it cannot bake those (``<e>.failed.json``) and goes on.
 FAKE = r"""#!{python}
 import json, math, os, sys
 from pathlib import Path
@@ -40,8 +45,18 @@ out.mkdir(parents=True, exist_ok=True)
 man = json.loads((work / "manifest.json").read_text())
 rng = np.random.default_rng(0)
 noise = float(os.environ.get("FAKE_BLENDER_NOISE", "0"))
-times = {{}}
-for e in opts["--entities"].split(","):
+if os.environ.get("FAKE_BLENDER_CALLS"):
+    with open(os.environ["FAKE_BLENDER_CALLS"], "a") as f:
+        f.write(opts["--entities"] + "\n")
+stop_after = int(os.environ.get("FAKE_BLENDER_STOP_AFTER", "-1"))
+for k, e in enumerate(opts["--entities"].split(",")):
+    if k == stop_after:
+        print("Traceback (most recent call last):\nRuntimeError: fake fault")
+        sys.exit(0)  # as Blender does without --python-exit-code
+    if e in os.environ.get("FAKE_BLENDER_FAIL", "").split(","):
+        (out / f"{{e}}.failed.json").write_text(json.dumps({{"reason": f"RuntimeError: {{e}} will not bake"}}))
+        print(f"roqsim-bake: cannot bake {{e}}: RuntimeError: {{e}} will not bake")
+        continue
     spec = man["entities"][e]
     s, n = spec["size"], spec["triangles"]
     g = math.ceil(math.sqrt(n))
@@ -60,9 +75,16 @@ for e in opts["--entities"].split(","):
         nrm[..., 0] = 1.0
         nrm[..., 2] = 0.5
         np.save(out / f"{{e}}.normal{{side}}.npy", nrm)
-    times[e] = {{"size": s, "uv_s": 0.0, "bake_s": {{}}}}
-(out / f"times.{{opts['--entities'].split(',')[0]}}.json").write_text(json.dumps({{"entities": times}}))
+    done = {{"size": s, "uv_s": 0.0, "bake_s": {{}}, "device": opts["--device"], "blender": "4.2.0"}}
+    (out / f"{{e}}.done.json").write_text(json.dumps(done))
+    print(f"roqsim-bake: baked {{e}}")
 """
+
+
+@pytest.fixture(autouse=True)
+def _cache(tmp_path, monkeypatch):
+    """A bake without --work keeps its passes in the user's cache: here, the test's own."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 
 
 @pytest.fixture
@@ -149,15 +171,70 @@ def test_a_rebake_reuses_the_layout_of_what_did_not_change(fake_blender, tmp_pat
 
 
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
-    world = write_world(tmp_path, max_mb=0.05)
-    monkeypatch.setenv("FAKE_BLENDER_NOISE", "1.0")  # noise does not compress
-    engine, plugin = _plugin(world)
-    try:
-        with pytest.raises(BakeRunError, match=r"over max_mb 0\.05.*light\.png.*texels_per_m"):
-            run.bake(plugin, blender=fake_blender())
-    finally:
-        engine.shutdown()
+    """Over once encoded (noise does not compress), above what its sizes alone say: refused after
+    Blender, the passes kept, and a second run with max_mb raised only encodes them."""
+    world = write_world(tmp_path, max_mb=0.5)
+    work, calls = tmp_path / "work", tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_NOISE", "1.0")
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    with pytest.raises(
+        BakeRunError,
+        match=r"over max_mb 0\.5.*light\.png.*texels_per_m.*kept in .*work: the same command "
+        r"again goes on from them; with max_mb raised it only encodes them",
+    ):
+        _bake(world, blender=fake_blender(), work=work)
     assert not (tmp_path / "room.bake").exists()
+    first = json.loads((work / "work.json").read_text())["runs"][0]["blender_s"]
+    processes = len(_calls(calls))
+    world = write_world(tmp_path, max_mb=5.0)
+    said = []
+    summary = _bake(world, blender=fake_blender(), work=work, log=said.append)
+    assert len(_calls(calls)) == processes, "Blender ran again"
+    assert any("encoding only" in s for s in said)
+    assert summary["times"]["blender_s"] == pytest.approx(first)
+
+
+def test_a_bake_surely_over_max_mb_is_refused_before_blender(fake_blender, tmp_path, monkeypatch):
+    world = write_world(tmp_path, max_mb=0.01)
+    calls = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    with pytest.raises(
+        BakeRunError,
+        match=r"at least 0\.\d+ MB \(from its light maps' sizes, before baking\), "
+        r"over max_mb 0\.01: largest \w+ \d+ px",
+    ):
+        _bake(world, blender=fake_blender(), work=tmp_path / "work")
+    assert not calls.exists()
+
+
+def test_the_size_estimate_takes_the_worlds_last_bake(tmp_path):
+    from types import SimpleNamespace
+
+    from roqsim.bake.settings import BakeSettings
+    from roqsim.bake.store import write as write_bake
+
+    ent = SimpleNamespace(size=100, cls="props")
+    analysis = SimpleNamespace(
+        export=SimpleNamespace(entities={"a": ent, "b": ent}), settings=BakeSettings()
+    )
+    low, high, _ = run.estimate_bytes(analysis, tmp_path / "none.bake")
+    assert (low, high) == pytest.approx((0.08 * 2e4, 0.25 * 2e4))
+    meta = {
+        "format": run.FORMAT_VERSION,
+        "settings": BakeSettings().as_record(),
+        "entities": {"a": {"size": 100, "class": "props", "files": ["a.light.png"]}},
+    }
+    write_bake(tmp_path / "w.bake", meta, {"a.light.png": b"x" * 5000})  # 0.5 B per texel
+    low, high, _ = run.estimate_bytes(analysis, tmp_path / "w.bake")
+    assert (low, high) == pytest.approx((0.4 * 2e4, 0.625 * 2e4))
+    # A last bake with other settings (no denoiser: several times the bytes) says nothing of this one.
+    write_bake(
+        tmp_path / "w.bake",
+        {**meta, "settings": BakeSettings(denoise=False).as_record()},
+        {"a.light.png": b"x" * 50000},
+    )
+    low, high, _ = run.estimate_bytes(analysis, tmp_path / "w.bake")
+    assert (low, high) == pytest.approx((0.08 * 2e4, 0.25 * 2e4))
 
 
 def test_a_world_without_the_component_is_told_how_to_add_it(tmp_path, capsys, fake_blender):
@@ -230,3 +307,253 @@ def test_the_primitive_triangles_are_those_of_the_primitive_geoms(tmp_path):
         assert run.primitive_triangles(analysis, ent).all()
     finally:
         engine.shutdown()
+
+
+def _bake(world, **kw):
+    engine, plugin = _plugin(world)
+    try:
+        return run.bake(plugin, **kw)
+    finally:
+        engine.shutdown()
+
+
+def test_a_process_that_stops_early_with_exit_0_fails_naming_the_entity(
+    fake_blender, tmp_path, monkeypatch
+):
+    """Blender exits 0 when the bake script raises: the bake judges a process by what it baked."""
+    world = write_world(tmp_path)
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match=r"(?s)stopped on \w+ \(exit 0, 1 of 3.*fake fault"):
+        _bake(world, blender=fake_blender(), jobs=1)
+    assert not (tmp_path / "room.bake").exists()
+
+
+def test_passes_an_earlier_run_left_are_never_mixed_in(fake_blender, tmp_path, monkeypatch):
+    """A kept --work holding a whole bake, then a run with other settings that stops early: it
+    fails, rather than taking the earlier run's passes for the entities it did not bake."""
+    world = write_world(tmp_path)
+    _bake(world, blender=fake_blender(), jobs=1, work=tmp_path / "work", keep_work=True)
+    world = write_world(tmp_path, samples=16)
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match=r"holds the passes of another bake.*samples"):
+        _bake(world, blender=fake_blender(), jobs=1, work=tmp_path / "work", keep_work=True)
+    assert (
+        json.loads((tmp_path / "room.bake" / "bake.json").read_text())["settings"]["samples"] == 64
+    )
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_blender_raising_in_the_bake_script_fails_the_bake(tmp_path, monkeypatch):
+    """The real Blender, the real script with an error injected before its entity loop: one no
+    entity's own, so the process ends (exit 2) without a word for any entity."""
+    script = Path(run.blender_script()).read_text()
+    marker = "for ename in ENTITIES:\n"
+    assert marker in script
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(script.replace(marker, 'raise RuntimeError("injected fault")\n' + marker, 1))
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    with pytest.raises(BakeRunError, match=r"(?s)stopped on .*exit 2.*injected fault"):
+        _bake(world, device="cpu", jobs=1)
+
+
+def _calls(path) -> list[set[str]]:
+    return [set(ln.split(",")) for ln in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_a_bake_given_the_same_work_bakes_only_what_is_missing(fake_blender, tmp_path, monkeypatch):
+    world = write_world(tmp_path)
+    work, calls = tmp_path / "work", tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match="stopped on"):
+        _bake(world, blender=fake_blender(), jobs=1, work=work)
+    first = _calls(calls)[0]
+    done = {p.name.split(".")[0] for p in (work / "passes").glob("*.done.json")}
+    assert len(done) == 1 and done < first
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    said = []
+    summary = _bake(world, blender=fake_blender(), jobs=2, work=work, log=said.append)
+    assert set().union(*_calls(calls)[1:]) == first - done
+    assert any("going on from" in s and "1 of 3 light maps there, baking 2" in s for s in said)
+    assert summary["entities"] == 3
+    engine = Engine(load_config(str(world)), preview=True)
+    engine.setup()
+    try:
+        assert [c["code"] for c in engine.ctx.conditions] == ["bake_used"]
+    finally:
+        engine.shutdown()
+
+
+def test_a_work_of_another_size_is_refused_naming_the_light_map(fake_blender, tmp_path):
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    _bake(world, blender=fake_blender(), work=work)
+    record = json.loads((work / "work.json").read_text())
+    record["entities"]["P"]["size"] += 1
+    (work / "work.json").write_text(json.dumps(record))
+    with pytest.raises(BakeRunError, match=r"light maps of another size: P \d+ -> \d+ px"):
+        _bake(world, blender=fake_blender(), work=work)
+
+
+def test_a_work_without_a_record_is_refused_and_left_alone(fake_blender, tmp_path):
+    """An older roqsim bake's --work (``out<i>`` per process) or any directory not a bake's."""
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    (work / "out0").mkdir(parents=True)
+    (work / "out0" / "P.light.npy").write_bytes(b"old")
+    with pytest.raises(BakeRunError, match="has no work.json"):
+        _bake(world, blender=fake_blender(), work=work)
+    assert (work / "out0" / "P.light.npy").read_bytes() == b"old"
+
+
+def test_an_entity_blender_cannot_bake_is_named_after_the_rest_are_baked(
+    fake_blender, tmp_path, monkeypatch
+):
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    monkeypatch.setenv("FAKE_BLENDER_FAIL", "P")
+    with pytest.raises(
+        BakeRunError,
+        match=r"could not bake 1 light map\(s\): P: RuntimeError: P will not bake\. The other 2 are "
+        r"done\. The passes are kept in .*work: the same command again goes on from them",
+    ):
+        _bake(world, blender=fake_blender(), jobs=1, work=work)
+    assert {p.name for p in (work / "passes").glob("*.done.json")} == {
+        "shell.done.json",
+        "floor.done.json",
+    }
+    calls = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    monkeypatch.delenv("FAKE_BLENDER_FAIL")
+    _bake(world, blender=fake_blender(), work=work)
+    assert _calls(calls) == [{"P"}]
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, monkeypatch):
+    """The real Blender, the real script, an error raised while one entity's passes are baked."""
+    script = Path(run.blender_script()).read_text()
+    marker = "    t = passes(ename, ob, size)\n"
+    assert marker in script
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(
+        script.replace(
+            marker,
+            '    if ename == "P":\n        raise RuntimeError("injected fault")\n' + marker,
+            1,
+        )
+    )
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    work = tmp_path / "work"
+    with pytest.raises(
+        BakeRunError, match=r"could not bake 1 light map\(s\): P: RuntimeError: injected"
+    ):
+        _bake(world, device="cpu", jobs=1, work=work)
+    assert len(list((work / "passes").glob("*.done.json"))) == 2
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_an_entity_failing_in_its_direct_pass_leaves_the_others_their_bounced_light(
+    tmp_path, monkeypatch
+):
+    """The direct pass bakes with no bounces; an error in it must not leave the light maps the
+    process bakes after it without their bounced light (``light`` equal to ``direct``)."""
+    script = Path(run.blender_script()).read_text()
+    marker = "    target(ob, img)\n"  # in bake_pass, for every pass
+    assert script.count(marker) == 1
+    fault = (
+        '    if kind == "direct" and not globals().get("faulted"):  # the first entity\'s\n'
+        "        globals()['faulted'] = True\n"
+        '        raise RuntimeError("injected fault")\n'
+    )
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(script.replace(marker, fault + marker))
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    work = tmp_path / "work"
+    with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\)"):
+        _bake(world, device="cpu", jobs=1, work=work)
+    done = [f.name[: -len(".done.json")] for f in (work / "passes").glob("*.done.json")]
+    assert len(done) == 2
+    for name in done:
+        light = np.load(work / "passes" / f"{name}.light.npy")
+        direct = np.load(work / "passes" / f"{name}.direct.npy")
+        assert not np.array_equal(light, direct), name
+
+
+def test_bake_json_times_every_run_that_made_it(fake_blender, tmp_path, monkeypatch):
+    world = write_world(tmp_path)
+    work = tmp_path / "work"
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError, match="stopped on"):
+        _bake(world, blender=fake_blender(), jobs=1, work=work)
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    said = []
+    summary = _bake(world, blender=fake_blender(), jobs=1, work=work, log=said.append)
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    runs = meta["runs"]
+    assert [r["light_maps"] for r in runs] == [1, 2] and summary["runs"] == 2
+    assert meta["times"]["blender_s"] == pytest.approx(sum(r["blender_s"] for r in runs), abs=0.02)
+    assert meta["times"]["blender_s"] > runs[1]["blender_s"] > 0
+    assert [s for s in said if " of 3 light maps" in s][-1].startswith(
+        "roqsim bake: 3 of 3 light maps"
+    )
+
+
+def test_progress_says_done_of_all_time_so_far_and_what_is_left(tmp_path):
+    from types import SimpleNamespace
+
+    ent = SimpleNamespace(size=512, two_sided=False, pos=np.zeros((0, 3, 3)))
+    analysis = SimpleNamespace(
+        export=SimpleNamespace(entities={"a": ent, "b": ent, "c": ent, "d": ent})
+    )
+    now = [0.0]
+    said = []
+    progress = run.Progress(analysis, tmp_path, ["b", "c", "d"], said.append, clock=lambda: now[0])
+    progress.tick()
+    assert said == []  # nothing new
+    (tmp_path / "b.done.json").write_text("{}")
+    now[0] = 60.0
+    progress.tick()
+    (tmp_path / "c.failed.json").write_text("{}")
+    now[0] = 65.0
+    progress.tick()  # within PROGRESS_S of the last line
+    progress.tick(final=True)
+    assert said == [
+        "roqsim bake: 2 of 4 light maps, 1:00 so far, about 2:00 left",
+        "roqsim bake: 2 of 4 light maps, 1:05 so far, 1 Blender cannot bake, about 0:32 left",
+    ]
+
+
+def test_a_bake_without_work_goes_on_from_the_cache_and_clears_it(
+    fake_blender, tmp_path, monkeypatch
+):
+    world = write_world(tmp_path)
+    calls = tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    work = run.default_work(tmp_path / "room.bake")
+    assert work.parent == tmp_path / "cache" / "roqsim" / "bake"
+    with pytest.raises(BakeRunError, match=rf"(?s)stopped on.*kept in {work}: the same command"):
+        _bake(world, blender=fake_blender(), jobs=1)
+    assert len(list((work / "passes").glob("*.done.json"))) == 1
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    _bake(world, blender=fake_blender(), jobs=1)
+    assert [len(c) for c in _calls(calls)] == [3, 2]
+    assert not work.exists()
+
+
+def test_a_default_work_of_another_bake_is_baked_afresh(fake_blender, tmp_path, monkeypatch):
+    """The cache is the bake's own: what no longer fits is cleared, saying why, not refused."""
+    world = write_world(tmp_path)
+    monkeypatch.setenv("FAKE_BLENDER_STOP_AFTER", "1")
+    with pytest.raises(BakeRunError):
+        _bake(world, blender=fake_blender(), jobs=1)
+    monkeypatch.delenv("FAKE_BLENDER_STOP_AFTER")
+    world = write_world(tmp_path, samples=16)
+    said = []
+    _bake(world, blender=fake_blender(), jobs=1, log=said.append)
+    assert any("of another bake" in s and "samples" in s and "baking afresh" in s for s in said)
+    assert not any("going on from" in s for s in said)

@@ -449,7 +449,8 @@ add the core `baked_lighting` component and bake it once:
 ```
 
 `roqsim bake` path-traces the world's light (its emitting materials, else its `<light>`s, else an
-overcast default) with Blender into light maps of a few MB, on a CPU in minutes; the world then draws
+overcast default) with Blender into light maps of a few MB, on a CPU in minutes for a room and up to an
+hour for a furnished building (a bake that fails goes on where it stopped when run again); the world then draws
 bounced light, soft contact shadows and ambient occlusion, and a robot in it is lit live. A world
 whose bake is missing or stale still loads, unbaked, and says so. [Baked
 lighting](../docs/baked_lighting.rst) has the rest.

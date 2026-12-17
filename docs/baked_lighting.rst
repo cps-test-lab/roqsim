@@ -28,7 +28,8 @@ then, once, by hand:
 The bake lands beside the world's MJCF (``<mjcf stem>.bake/``, a few MB) and is committed with the world,
 so every checkout and every container loads it as it is: loading a world never bakes. ``roqsim bake
 --dry-run`` says what it would bake. It needs Blender 4.2 or later on ``PATH`` (or ``--blender PATH``);
-the world itself loads without Blender.
+the world itself loads without Blender. A bake that fails says which light maps and why; how it goes
+on is in `A long bake: progress, failures, going on`_.
 
 **A missing or stale bake does not stop the world.** It loads unbaked, drawn as without the component,
 with a warning that says which -- missing, or stale and what changed (a geom moved, the lights or the
@@ -39,6 +40,65 @@ render``'s JSON record (``conditions``), in ``roqsim check``'s warnings and in
 baked one afterwards. A baked load records ``bake_used`` with the bake's digest. ``require: true`` (or
 ``--set components.baked_lighting.require=true`` for one run) stops the world instead.
 
+A long bake: progress, failures, going on
+-----------------------------------------
+
+While Blender runs, the bake says how far it is, at most every 10 seconds and only when a light map is
+new:
+
+.. code-block:: text
+
+   roqsim bake: 37 of 420 light maps, 12:04 so far, about 48:10 left
+
+The time left is estimated from what was baked per second so far, weighing each light map by its
+texels, its sides and its triangles; the largest are baked first, so the first estimates run long.
+Each Blender process's own log (one line per light map, its passes' times) is in the work directory.
+``bake.json`` records every run that made the bake (``runs``) and Blender's time summed over them
+(``times.blender_s``).
+
+A bake keeps what Blender made in a work directory, so a bake that failed or was stopped goes on
+from there when the same command runs again:
+
+.. code-block:: bash
+
+   roqsim bake worlds/building.yaml     # fails after 40 minutes: one light map cannot be baked
+   roqsim bake worlds/building.yaml     # bakes only what is missing, then writes the bake
+
+Without ``--work`` the directory is in the user's cache (``~/.cache/roqsim/bake/<hash of the bake's
+path>``, or under ``$XDG_CACHE_HOME``), one per bake, said on the first line; it is removed once the
+bake is written and kept after a failure. Delete it to give a failed bake up. ``--work DIR`` puts it
+where you say, and keeps it after a success too. The passes are float16 images of every light map:
+a large world's can take gigabytes until the bake succeeds.
+
+The directory holds ``work.json`` (what the passes depend on: the world's fingerprint, the bake's
+settings, every light map's size, Blender's major and minor version), ``passes/`` (per light map its
+passes in float16 and, written last, ``<entity>.done.json``) and every run's Blender logs
+(``run<k>.blender<i>.log``). A light map counts as there only with its ``done.json``.
+
+A second run compares ``work.json`` with the world as it loads now. When it fits, the light maps that
+are done stay and only the rest go to Blender (``going on from DIR: 369 of 420 light maps there,
+baking 51``). When it does not (a geom moved, a light or a setting changed, a light map's size
+differs, another Blender), nothing is mixed: a ``--work`` is refused saying what differs (give
+another directory, or delete it to bake afresh), and the cache's directory is cleared, saying what
+differed, and baked afresh. ``--device``, ``--jobs`` and ``max_mb`` are not in
+``work.json``, so a run may change them.
+
+``max_mb`` is judged twice. Before Blender starts, the bake's size is estimated from the light maps'
+sizes, at the bytes per texel the world's last bake took (within a quarter either way) when it was
+baked with the same settings, or else at 0.08 to 0.25 bytes per texel (the samples, the bounces and
+the denoiser change the rate several times over); a bake over ``max_mb`` even at the low end is refused
+then, naming its largest light maps, before anything is path-traced. The start line says the
+estimate (``about 9.1 to 14.2 MB, max_mb 12``). A bake only perhaps over is judged exactly once
+encoded: refused then, its passes stay in the work directory, and the same command with ``max_mb``
+raised encodes them without baking again (``every light map is in DIR; encoding only``), in seconds.
+
+A light map Blender cannot bake (an error while laying it out or baking it) is said in its log with
+the light map's name and the reason (``roqsim-bake: cannot bake desk_3: RuntimeError: ...``), and
+Blender goes on with the rest. Once all are through, the bake fails listing each such light map and
+its reason; the others are done, so the same command again bakes only those. A Blender process that
+stops without saying so (it crashed, or failed outside any one light map) fails the bake at once,
+naming the light map it stopped on and the end of its log.
+
 What it costs, measured on a furnished room
 -------------------------------------------
 
@@ -47,8 +107,13 @@ A room of about 45 m² with 30 props: 32 light maps.
 - **Bake**, ``default`` preset, on a 20-core desktop CPU (no GPU): about 4.5 minutes from scratch, less
   when only the lights or the settings changed (the UV layout is reused). An 8-core CPU takes roughly
   twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
+- **A large world**: a furnished building of about 420 light maps takes 30 to 60 minutes on the CPU
+  (7 Blender processes, 64 samples). A bake that fails keeps what Blender finished, and running the
+  same command again bakes only the rest: 51 missing light maps took 22 minutes, 10 took 2. See
+  `A long bake: progress, failures, going on`_.
 - **On disk**: about 4 MB (3.8). The default cap is 5 MB per world (``max_mb``): every rebake adds its size to
-  the history of the repository the world lives in.
+  the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
+  texel on disk, depending on what it holds (a plain floor least, a prop most).
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
   the GPU, against 16 unbaked).
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's
