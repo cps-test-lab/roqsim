@@ -139,6 +139,21 @@ def test_a_fitting_bake_is_composed(tmp_path):
         engine.shutdown()
 
 
+def _tile(engine, ename):
+    """An entity's composed texture: its tile on its atlas page."""
+    from roqsim.plugins.baked_lighting import BakedLightingPlugin
+
+    (plugin,) = [p for p in engine.plugins if isinstance(p, BakedLightingPlugin)]
+    entry = plugin.compose_stats["entities"][ename]
+    pi, x, y = entry["tile"]
+    m = engine.ctx.model
+    t = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TEXTURE, f"baked_atlas{pi}")
+    w, h, a = int(m.tex_width[t]), int(m.tex_height[t]), int(m.tex_adr[t])
+    page = np.asarray(m.tex_data[a : a + w * h * 3]).reshape(h, w, 3)
+    C = entry["size"]
+    return page[y : y + C, x : x + C]
+
+
 def test_the_composed_texture_is_the_bake_divided_by_the_rig(tmp_path):
     """Light 1 at exposure 1 on the floor (grey 0.8, facing up, where the rig's light is 1): MuJoCo
     multiplies the texel by 1 and must draw the floor's own grey."""
@@ -146,18 +161,12 @@ def test_the_composed_texture_is_the_bake_divided_by_the_rig(tmp_path):
     synthetic_bake(world, light=1.0, exposure=1.0)
     engine = loaded(world)
     try:
-        m = engine.ctx.model
-        tex = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TEXTURE, "baked_floor")
-        w, h = int(m.tex_width[tex]), int(m.tex_height[tex])
-        a = int(m.tex_adr[tex])
-        data = np.asarray(m.tex_data[a : a + w * h * 3]).reshape(h, w, 3)
+        data = _tile(engine, "floor")
         texels = data[data.sum(-1) > 0]
         assert rig_light(np.array([0.0, 0.0, 1.0])) == pytest.approx(1.0)
         assert np.median(texels[:, 0]) == pytest.approx(round(0.8 * 255), abs=1)
         # A wall faces sideways, where the rig's light is about 0.75: its texels are divided by it.
-        wall = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TEXTURE, "baked_shell")
-        w, h, a = int(m.tex_width[wall]), int(m.tex_height[wall]), int(m.tex_adr[wall])
-        shell = np.asarray(m.tex_data[a : a + w * h * 3]).reshape(h, w, 3)
+        shell = _tile(engine, "shell")
         assert np.max(shell) > round(0.6 * 255) + 5  # grey 0.6 brightened by the division
     finally:
         engine.shutdown()
@@ -364,7 +373,7 @@ def test_a_robot_s_lamp_stays_when_the_world_is_drawn_baked(tmp_path):
             '<geom name="wall_e__baked" type="box" size=".05 .05 .05" pos="0 -1.5 0.05" group="3"/>',
             "wall_e__baked",
         ),
-        ("", "baked_P"),  # a material of the world named as the table's composed one
+        ("", "baked_atlas0"),  # a material of the world named as an atlas page's
         (
             '<body name="bot" pos="0 1 0.2"><freejoint/><geom type="box" size=".1 .1 .1"/>'
             '<light name="baked_key"/></body>',
@@ -377,8 +386,8 @@ def test_a_name_the_bake_would_add_that_the_world_has_draws_it_unbaked(tmp_path,
     """Every name compose adds is checked before the spec changes: a world that has one is drawn
     unbaked, the warning naming it, rather than failing to compile."""
     xml = room(extra=extra)
-    if name == "baked_P":
-        xml = xml.replace("<asset>", '<asset><material name="baked_P"/>', 1)
+    if name == "baked_atlas0":
+        xml = xml.replace("<asset>", '<asset><material name="baked_atlas0"/>', 1)
     world = write_world(tmp_path, xml=xml)
     synthetic_bake(world)
     engine = loaded(world)
@@ -520,12 +529,29 @@ def _composed_with(compose_fn, world, root):
     return model, textures, entities, stats["geoms"]
 
 
+def _mesh(model, name):
+    """A mesh's vertices and texture coordinates, by its name."""
+    i = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MESH, name)
+    v0, nv = int(model.mesh_vertadr[i]), int(model.mesh_vertnum[i])
+    t0, nt = int(model.mesh_texcoordadr[i]), int(model.mesh_texcoordnum[i])
+    return model.mesh_vert[v0 : v0 + nv].copy(), model.mesh_texcoord[t0 : t0 + nt].copy()
+
+
+def _baked_faces(model, prefix):
+    return sum(
+        int(model.mesh_facenum[i])
+        for i in range(model.nmesh)
+        if mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_MESH, i).startswith(prefix)
+    )
+
+
 @pytest.mark.parametrize("band_texels", [None, 1000])
 def test_composition_is_unchanged(tmp_path, monkeypatch, band_texels):
-    """The composed textures, their materials and every visual mesh, texel for texel what the
-    composition as first written makes of the same bake; also with every entity in many bands."""
+    """Every entity's tile on its atlas page is, texel for texel, the texture the composition as first
+    written makes of the same bake; every visual mesh of its own is that one's, its UVs moved onto
+    the tile; and the merged meshes draw the triangles the rest drew. Also with every entity in many
+    bands."""
     from compose_reference import compose as reference
-    from test_assets import model_signature
 
     from roqsim.bake import compose as compose_module
     from roqsim.bake.compose import compose
@@ -535,14 +561,158 @@ def test_composition_is_unchanged(tmp_path, monkeypatch, band_texels):
 
     world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
     root = _uneven_bake(world)
-    want = _composed_with(reference, world, root)
-    got = _composed_with(compose, world, root)
-    assert got[1].keys() == want[1].keys() and len(got[1]) > 5
-    for name in want[1]:
-        assert got[1][name] == want[1][name], name
-    assert got[2] == want[2]
-    assert got[3] == want[3]
-    assert model_signature(got[0]) == model_signature(want[0])
+    want_model, want_tex, want_ent, want_geoms = _composed_with(reference, world, root)
+    spec = mujoco.MjSpec.from_file(str(world.parent / "room.xml"))
+    analysis, m = analyse_spec(spec, PRESETS["default"])
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    stats = compose(spec, analysis, d, root, read_meta(root))
+    got = spec.compile()
+    assert len(want_ent) >= 3 and stats["entities"].keys() == want_ent.keys()
+    assert stats["geoms"] == want_geoms
+    pages = {}
+    for ename, entry in stats["entities"].items():
+        assert {k: entry[k] for k in want_ent[ename]} == want_ent[ename], ename
+        pi, x, y = entry["tile"]
+        if pi not in pages:
+            t = mujoco.mj_name2id(got, mujoco.mjtObj.mjOBJ_TEXTURE, f"baked_atlas{pi}")
+            w, h, a = int(got.tex_width[t]), int(got.tex_height[t]), int(got.tex_adr[t])
+            pages[pi] = np.asarray(got.tex_data[a : a + w * h * 3]).reshape(h, w, 3)
+        C = entry["size"]
+        tile = np.ascontiguousarray(pages[pi][y : y + C, x : x + C])
+        assert tile.tobytes() == want_tex[f"baked_{ename}"], ename
+    # A visual mesh of its own: the same vertices, its UVs on its tile.
+    own = 0
+    for i in range(want_model.nmesh):
+        name = mujoco.mj_id2name(want_model, mujoco.mjtObj.mjOBJ_MESH, i)
+        if (
+            not name.startswith("baked_")
+            or mujoco.mj_name2id(got, mujoco.mjtObj.mjOBJ_MESH, name) < 0
+        ):
+            continue
+        own += 1
+        gname = name[len("baked_") :]
+        ename = (
+            next(e for e in want_ent if gname.endswith(f"__baked_{e}"))
+            if "__baked_" in gname
+            else None
+        )
+        wv, wt = _mesh(want_model, name)
+        gv, gt = _mesh(got, name)
+        np.testing.assert_array_equal(gv, wv)
+        if ename is None:
+            geom = mujoco.mj_name2id(got, mujoco.mjtObj.mjOBJ_GEOM, gname)
+            mat = int(got.geom_matid[geom])
+            assert mujoco.mj_id2name(got, mujoco.mjtObj.mjOBJ_MATERIAL, mat).startswith(
+                "baked_atlas"
+            )
+        assert gt.shape == wt.shape
+    assert own > 0
+    assert _baked_faces(got, "baked_") == _baked_faces(want_model, "baked_")
+
+
+def test_a_bake_adds_a_texture_per_page_and_a_material_per_page_and_emission(tmp_path):
+    """However many entities a bake has, it adds one texture per atlas page and one material per
+    page and emission step: the world stays inside the renderer's limits."""
+    from compose_reference import compose as reference
+
+    world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
+    root = _uneven_bake(world)
+    engine = loaded(world)
+    try:
+        assert codes(engine) == ["bake_used"]
+        m = engine.ctx.model
+        names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_TEXTURE, t) for t in range(m.ntex)]
+        baked = [n for n in names if n.startswith("baked_")]
+        assert baked == ["baked_atlas0"]
+        mats = [
+            mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_MATERIAL, i)
+            for i in range(m.nmat)
+            if mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_MATERIAL, i).startswith("baked_atlas")
+        ]
+        entities = read_meta(root)["entities"]
+        assert 1 <= len(mats) < len(entities)
+    finally:
+        engine.shutdown()
+    want, *_ = _composed_with(reference, world, root)
+    assert sum(
+        mujoco.mj_id2name(want, mujoco.mjtObj.mjOBJ_TEXTURE, t).startswith("baked_")
+        for t in range(want.ntex)
+    ) == len(entities)
+
+
+def test_what_collides_keeps_its_own_drawn_geom_and_the_rest_is_merged(tmp_path):
+    """A geom of a thing something collides with -- the prop's drawn mesh too, when its collision
+    shape is a geom of its own -- is drawn by a geom of its own, named for it; the things that collide
+    with nothing and are welded to the world are drawn by one merged geom per material, on the world
+    body."""
+    panel_free = room(
+        extra='<geom name="marking" type="box" size="0.3 0.05 0.002" pos="0 0.5 0.002" '
+        'contype="0" conaffinity="0" rgba="1 1 0 1"/>'
+        '<body name="strip"><geom name="strip_a" type="box" size="0.5 0.02 0.01" pos="0 -1 2.4" '
+        'contype="0" conaffinity="0" rgba="0.9 0.9 0.9 1"/></body>'
+        # A prop drawn by a mesh that collides with nothing, collided with through a shape of its own.
+        '<body name="Q/desk" pos="-1 1 0"><geom name="Q/desk_visual" type="box" size="0.3 0.2 0.3" '
+        'pos="0 0 0.3" contype="0" conaffinity="0" rgba="0.4 0.4 0.4 1"/>'
+        '<body name="Q/desk_shape"><geom name="Q/desk_collision" type="box" size="0.3 0.2 0.3" '
+        'pos="0 0 0.3" group="3"/></body></body>'
+    )
+    world = write_world(tmp_path, xml=panel_free)
+    synthetic_bake(world, light=0.8)
+    engine = loaded(world)
+    try:
+        assert codes(engine) == ["bake_used"]
+        m = engine.ctx.model
+        from roqsim.bake.compose import baked_sources
+
+        def gid(name):
+            return mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, name)
+
+        for name in ("wall_e", "floor_visual", "P/top", "Q/desk_visual"):
+            assert gid(f"{name}__baked") >= 0, name
+            assert baked_sources(m)[gid(f"{name}__baked")] == gid(name)
+        for name in ("marking", "strip_a"):
+            assert gid(f"{name}__baked") < 0, name
+            assert m.geom_group[gid(name)] == 3  # drawn by the merged geom
+        merged = [
+            g
+            for g in range(m.ngeom)
+            if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or "").startswith("baked_merged_")
+        ]
+        assert merged and all(m.geom_bodyid[g] == 0 for g in merged)
+        assert all(m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0 for g in merged)
+        assert all(m.geom_group[g] == WINDOW_GEOM_GROUP for g in merged)
+    finally:
+        engine.shutdown()
+
+
+def test_tiles_are_packed_apart_on_pages_no_larger_than_a_page():
+    from roqsim.bake.compose import ComposeError, pack
+
+    sizes = {"a": 64, "b": 32, "c": 32, "d": 100, "e": 8}
+    places, pages = pack(sizes, page=128, gutter=4)
+    boxes = {n: (pi, x, y, sizes[n]) for n, (pi, x, y) in places.items()}
+    for n, (pi, x, y, s) in boxes.items():
+        w, h = pages[pi]
+        assert x + s <= w <= 128 and y + s <= h <= 128, n
+        for o, (pj, ox, oy, os_) in boxes.items():
+            if o == n or pj != pi:
+                continue
+            apart = x + s + 4 <= ox or ox + os_ + 4 <= x or y + s + 4 <= oy or oy + os_ + 4 <= y
+            assert apart, (n, o)
+    assert pack(sizes, page=128, gutter=4) == (places, pages)  # a function of its tiles
+    with pytest.raises(ComposeError):
+        pack({"huge": 200}, page=128)
+
+
+def test_emission_is_rounded_up_to_its_step():
+    from roqsim.bake.compose import EMISSION_STEP, quantise_emission
+
+    assert quantise_emission(0.0) == 0.0
+    assert quantise_emission(-0.2) == 0.0
+    assert quantise_emission(EMISSION_STEP) == EMISSION_STEP
+    assert quantise_emission(EMISSION_STEP * 1.01) == 2 * EMISSION_STEP
+    assert quantise_emission(1.5) == 1.0
 
 
 def test_duplicates_are_merged_before_build_late(tmp_path, monkeypatch):
@@ -577,7 +747,7 @@ def test_duplicates_are_merged_before_build_late(tmp_path, monkeypatch):
             for t in range(m.ntex)
             if mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_TEXTURE, t).startswith("baked_")
         ]
-        assert len(baked) == len(read_meta(tmp_path / "room.bake")["entities"])
+        assert len(baked) == 1  # every entity a tile of one page
         assert len(passes) == 1  # the bake's own textures need no second pass
     finally:
         engine.shutdown()

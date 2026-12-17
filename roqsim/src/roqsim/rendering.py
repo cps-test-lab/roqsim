@@ -477,6 +477,43 @@ def bound_gl_device() -> str:
         return ""
 
 
+#: What MuJoCo's classic renderer holds: ``mjMAXMATERIAL`` and ``mjMAXTEXTURE`` in ``mjrender.h``,
+#: compiled into ``mjrContext`` and not in the Python bindings.
+MAX_MATERIALS = 1000
+MAX_TEXTURES = 1000
+
+
+class RenderLimitError(ValueError):
+    """A model the classic renderer cannot hold: more materials or textures than it has room for."""
+
+
+def render_limit_problems(model) -> list[str]:
+    """What of *model* exceeds :data:`MAX_MATERIALS` and :data:`MAX_TEXTURES`, each said in a
+    sentence; empty for a model the classic renderer can draw."""
+    problems = []
+    for what, count, limit in (
+        ("materials", int(model.nmat), MAX_MATERIALS),
+        ("textures", int(model.ntex), MAX_TEXTURES),
+    ):
+        if count > limit:
+            problems.append(
+                f"the model has {count} {what}, and MuJoCo's renderer holds at most {limit}"
+            )
+    return problems
+
+
+def check_render_limits(model) -> None:
+    """Refuse a model the classic renderer cannot hold, before a GL context is opened for it: MuJoCo
+    then fails inside ``MjrContext``, which reads as a GL failure."""
+    problems = render_limit_problems(model)
+    if problems:
+        raise RenderLimitError(
+            "; ".join(problems)
+            + ": nothing of this world can be drawn (a camera, the viewer, a render). Share "
+            "materials and textures between the world's models, or leave some out"
+        )
+
+
 def check_gl_backend() -> None:
     """Refuse to build a renderer on a backend that cannot render what was asked for.
 
@@ -1129,6 +1166,7 @@ class MujocoRenderer(Renderer):
         # Before anything touches GL: a wrong backend aborts the process inside MjrContext with a
         # message that explains nothing, and every renderer in the tree goes through here, so one
         # check covers cameras, the thumbnailer and `roqsim render` alike.
+        check_render_limits(scene.model)
         check_gl_backend()
         from mujoco.rendering.classic import gl_context  # noqa: PLC0415 -- bound by import mujoco
 

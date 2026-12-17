@@ -211,6 +211,15 @@ colour from the chroma map, and lights directly with the world's lights where th
 sources -- and a glTF export can carry the same files: each is an adapter over this format, not a
 rebake. The format is documented in ``python -m pydoc roqsim.bake.store``.
 
+For the classic renderer the composed textures are tiles of a few atlas pages (at most 4096 texels a
+side), and the entities of a page with the same emission share one material: MuJoCo's renderer holds
+at most 1000 materials and 1000 textures, and a bake adds a handful whatever the number of its
+entities. What collides with nothing and never moves -- a thing whose geoms all collide with nothing,
+welded to the world, such as a suspended ceiling, its lights and the floor markings -- is drawn by one
+merged mesh per material, one draw call each; everything else a robot can touch keeps a drawn geom of
+its own, ``<geom>__baked``. A world with more materials or textures than the renderer holds is refused
+by every camera, viewer and render before a GL context opens, and ``roqsim check`` reports it.
+
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not
 declare it draws the bake (``baked_lighting`` in ``roqsim renderers describe``) is refused when the
 world loads, as its images would light the bake a second time: choose ``renderer: mujoco`` for it, or
