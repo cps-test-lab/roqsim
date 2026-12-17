@@ -222,6 +222,9 @@ class Engine:
         # Timing is strictly opt-in: with profile=False neither hooks, the physics step nor load
         # phases pay for a perf_counter call (pre_step/post_step run once per plugin per step).
         self._profile = profile
+        # The plugins that override pre_step and post_step, worked out per plugin list (`_stepping`).
+        self._stepping_of: tuple[int, int] | None = None
+        self._stepping: dict[str, list[Plugin]] = {}
         # timing[group][label] -> [total_seconds, call_count, max_seconds]; groups are plugin
         # names plus the reserved _ENGINE_GROUP and PHYSICS_GROUP. Max is tracked at record time
         # because unnamed plugin instances share their class name as key (240 spawn_models -> one
@@ -618,8 +621,7 @@ class Engine:
         # 1) apply all externally-posted mutations on this (physics) thread.
         self.ctx.drain_commands()
         # 2) controllers write actuators.
-        for plugin in self.plugins:
-            self._timed(plugin, "pre_step", plugin.pre_step, self.ctx)
+        self._run_step_hook("pre_step")
         # Between the controllers and the physics: the state this step starts from, as mj_step
         # receives it -- for whoever asked to see it (a recorder's extra state samples) and, unless
         # the integrator leaves the poses at the step's end, as the instant every output of this
@@ -660,8 +662,7 @@ class Engine:
             else:
                 render.tick(d)
         # 5) sensors/transport/recording read state.
-        for plugin in self.plugins:
-            self._timed(plugin, "post_step", plugin.post_step, self.ctx)
+        self._run_step_hook("post_step")
         # 6) snapshot for cross-thread readers.
         self.ctx.publish_snapshot({"time": self.ctx.sim_time})
 
@@ -787,6 +788,30 @@ class Engine:
                 merged["textures_removed"],
                 merged["materials_merged"],
             )
+
+    def _run_step_hook(self, hook: str) -> None:
+        """Run *hook* (``pre_step`` or ``post_step``) of every plugin that overrides it, in order.
+
+        A world of furniture has hundreds of plugins that do nothing per step; asking each of them
+        on every step costs more than the physics of a small robot, so the ones that override the
+        hook are listed once per plugin list.
+        """
+        key = (id(self.plugins), len(self.plugins))
+        if self._stepping_of != key:
+            self._stepping = {
+                name: [
+                    p for p in self.plugins if getattr(type(p), name) is not getattr(Plugin, name)
+                ]
+                for name in ("pre_step", "post_step")
+            }
+            self._stepping_of = key
+        ctx = self.ctx
+        if self._profile:
+            for plugin in self._stepping[hook]:
+                self._timed(plugin, hook, getattr(plugin, hook), ctx)
+            return
+        for plugin in self._stepping[hook]:
+            getattr(plugin, hook)(ctx)
 
     def _timed(self, plugin: Plugin, hook: str, fn, *args) -> None:
         # Skip hooks the plugin did not override (no cost, keeps the timing table clean).
