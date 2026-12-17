@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco
@@ -165,9 +166,7 @@ class BakedLightingPlugin(Plugin):
     # -- the build --------------------------------------------------------------------------------
 
     def build_late(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
-        from ..bake import fingerprint as fp
         from ..bake.analysis import analyse_spec
-        from ..bake.store import BakeError, read_meta
 
         t0 = time.perf_counter()
         c = self.config
@@ -187,6 +186,17 @@ class BakedLightingPlugin(Plugin):
         self.root = self.bake_dir(ctx)
         if ctx.blackboard.get(BAKING, False):
             return  # roqsim bake: the world as it is, to be baked
+        try:
+            self._draw(spec, ctx, t0)
+        finally:
+            # The compiled copy and its export are what a bake is made from; drawing the world
+            # needs only the fingerprint, the light and the settings after this.
+            self.analysis = replace(self.analysis, export=None, model=None)
+
+    def _draw(self, spec: mujoco.MjSpec, ctx: SimContext, t0: float) -> None:
+        from ..bake import fingerprint as fp
+        from ..bake.store import BakeError, read_meta
+
         command = self.bake_command(ctx)
         try:
             meta = read_meta(self.root)

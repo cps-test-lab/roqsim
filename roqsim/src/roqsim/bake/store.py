@@ -91,11 +91,12 @@ def _png_bytes(arr: np.ndarray, mode: str) -> bytes:
     return buf.getvalue()
 
 
-def resize(a: np.ndarray, size: int) -> np.ndarray:
-    """*a* ``(h, w, ...)`` resampled to ``(size, size, ...)``, bilinear, texel centres aligned."""
+def resize(a: np.ndarray, size: int, rows: tuple[int, int] | None = None) -> np.ndarray:
+    """*a* ``(h, w, ...)`` resampled to ``(size, size, ...)``, bilinear, texel centres aligned; only
+    the rows ``rows = (start, stop)`` of the result where given, each as in the whole."""
     h, w = a.shape[:2]
     if (h, w) == (size, size):
-        return a
+        return a if rows is None else a[rows[0] : rows[1]]
 
     def axis(n_in):
         x = (np.arange(size) + 0.5) * n_in / size - 0.5
@@ -104,6 +105,8 @@ def resize(a: np.ndarray, size: int) -> np.ndarray:
         return x0, x1, np.clip(x - x0, 0.0, 1.0).astype(np.float32)
 
     y0, y1, fy = axis(h)
+    if rows is not None:
+        y0, y1, fy = (v[rows[0] : rows[1]] for v in (y0, y1, fy))
     x0, x1, fx = axis(w)
     extra = (None,) * (a.ndim - 2)
     fx = fx[(None, slice(None), *extra)]
@@ -200,8 +203,29 @@ def _png(path: Path) -> np.ndarray:
     return np.asarray(Image.open(path))[::-1]
 
 
-def read_entity(root: Path, name: str, entry: dict) -> EntityMaps:
-    """One entity's maps, decoded."""
+@dataclass
+class Layout:
+    """Where an entity's light map falls: per triangle its lightmap UVs, its geom and whether it is
+    turned round (``<entity>.uv.npz``)."""
+
+    uv: np.ndarray
+    geom: np.ndarray
+    flip: np.ndarray
+
+
+def read_layout(root: Path, name: str) -> Layout:
+    """One entity's layout, without its light maps."""
+    path = Path(root) / f"{name}.uv.npz"
+    if not path.is_file():
+        raise BakeError(f"{path}: missing from the bake")
+    with np.load(path) as z:
+        uv = z["uv"].astype(np.float32) / UV_SCALE
+        geom, flip = z["geom"].astype(np.int32), z["flip"].astype(bool)
+    return Layout(uv, geom, flip)
+
+
+def read_light(root: Path, name: str, entry: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One entity's light maps, decoded: ``(light, indirect, ao)`` as in :class:`EntityMaps`."""
     root = Path(root)
     y = srgb_to_linear(_png(root / f"{name}.light.png").astype(np.float32) / 255) * float(
         entry["light_scale"]
@@ -210,17 +234,17 @@ def read_entity(root: Path, name: str, entry: dict) -> EntityMaps:
     chroma = _png(root / f"{name}.chroma.png").astype(np.float32) / 255 * 3.0
     up = resize(chroma, s)
     ind = _png(root / f"{name}.indirect.png").astype(np.float32) / 255
-    with np.load(root / f"{name}.uv.npz") as z:
-        uv = z["uv"].astype(np.float32) / UV_SCALE
-        geom, flip = z["geom"].astype(np.int32), z["flip"].astype(bool)
-    return EntityMaps(
-        light=y[..., None] * up,
-        indirect=srgb_to_linear(ind[..., 0]) * float(entry["indirect_scale"]),
-        ao=ind[..., 1],
-        uv=uv,
-        geom=geom,
-        flip=flip,
+    return (
+        y[..., None] * up,
+        srgb_to_linear(ind[..., 0]) * float(entry["indirect_scale"]),
+        ind[..., 1],
     )
+
+
+def read_entity(root: Path, name: str, entry: dict) -> EntityMaps:
+    """One entity's maps, decoded."""
+    layout = read_layout(root, name)
+    return EntityMaps(*read_light(root, name, entry), layout.uv, layout.geom, layout.flip)
 
 
 def bake_meta(analysis, entries: dict, exposure: float, extra: dict) -> dict:

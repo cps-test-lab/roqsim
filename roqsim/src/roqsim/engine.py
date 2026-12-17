@@ -335,23 +335,23 @@ class Engine:
 
         for plugin in self.plugins:
             self._timed(plugin, "build", plugin.build, spec, self.ctx)
+
+        # Merge the identical assets that attach duplicated per instance (e.g. 240 copies of one
+        # prop's mesh + texture). On by default; ``sim.dedup_assets: false`` opts out for debugging.
+        # Once every model is in the spec and before ``build_late``: a plugin there (baked lighting)
+        # compiles a copy of the world, which then pays for no duplicate, and adds assets of its own
+        # (a bake's composed textures) that are its to keep. Before compile, which is what pays for
+        # the duplicates.
+        dedup = self.config.sim.get("dedup_assets", True)
+        if dedup:
+            self._dedup_assets(spec, "dedup_assets")
+        files = _file_assets(spec) if dedup else set()
         # Every model is in the spec now, so a plugin can link its own to another's.
         for plugin in self.plugins:
             self._timed(plugin, "build_late", plugin.build_late, spec, self.ctx)
-
-        # Merge byte-identical file-backed assets that attach duplicated per instance (e.g. 240
-        # copies of one prop's mesh + texture). On by default; ``sim.dedup_assets: false`` opts out
-        # for debugging. Runs before compile, which is what pays for the duplicates.
-        if self.config.sim.get("dedup_assets", True):
-            with self._span("dedup_assets"):
-                removed = deduplicate_assets(spec)
-            if any(removed.values()):
-                self.logger.info(
-                    "dedup_assets: removed %d meshes, %d materials, %d textures",
-                    removed["meshes_removed"],
-                    removed["materials_removed"],
-                    removed["textures_removed"],
-                )
+        # A ``build_late`` that brought in file-backed assets gets them merged as well.
+        if dedup and _file_assets(spec) - files:
+            self._dedup_assets(spec, "dedup_assets_late")
 
         # Apply configured physics options before compile, and after every build hook: a stated
         # `sim.timestep` wins over whatever a plugin or the world MJCF wrote, and the integrator is
@@ -776,6 +776,18 @@ class Engine:
         return "\n".join(lines)
 
     # -- internals ----------------------------------------------------------------------------
+    def _dedup_assets(self, spec: mujoco.MjSpec, label: str) -> None:
+        with self._span(label):
+            merged = deduplicate_assets(spec)
+        if any(merged.values()):
+            self.logger.info(
+                "%s: removed %d meshes and %d textures, merged %d materials",
+                label,
+                merged["meshes_removed"],
+                merged["textures_removed"],
+                merged["materials_merged"],
+            )
+
     def _timed(self, plugin: Plugin, hook: str, fn, *args) -> None:
         # Skip hooks the plugin did not override (no cost, keeps the timing table clean).
         if getattr(type(plugin), hook) is getattr(Plugin, hook):
@@ -819,3 +831,8 @@ class Engine:
                 "Engine.step() on an engine that was set up but not reset: call engine.reset() "
                 "first, so every plugin's on_reset has put the world in its initial state"
             )
+
+
+def _file_assets(spec: mujoco.MjSpec) -> set[str]:
+    """The names of the meshes and textures of ``spec`` read from a file."""
+    return {m.name for m in spec.meshes if m.file} | {t.name for t in spec.textures if t.file}
