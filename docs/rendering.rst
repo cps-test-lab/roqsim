@@ -33,6 +33,9 @@ The lines a world writes
        components:
          - realsense_d435: {renderer: mujoco}   # this camera only: overrides sim.renderer
 
+A child process starts by importing the script that started roqsim, so a script that builds an
+``Engine`` itself does so under ``if __name__ == "__main__":`` -- or sets ``process: false``.
+
 A renderer another package adds is chosen the same way: ``sim.renderer: splat`` draws every
 camera's view of a room captured as a Gaussian splat (:doc:`splat_rendering`).
 

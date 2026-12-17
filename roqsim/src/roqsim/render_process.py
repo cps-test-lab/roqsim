@@ -72,6 +72,13 @@ log = logging.getLogger(__name__)
 
 #: How long a child may take to load the model and open its renderer, and to answer a batch.
 OPEN_TIMEOUT_S = 300.0
+#: A child starts by importing the parent's ``__main__``; a script that starts the engine at import
+#: level, outside ``if __name__ == "__main__":``, would start it again there, which spawn refuses.
+_SPAWN_HINT = (
+    '; a script that starts roqsim must do so under `if __name__ == "__main__":`, '
+    "or set sim.render.process: false"
+)
+
 #: The share of the free host memory and of the free GPU memory ``workers: auto`` lets its
 #: instances take, each holding the model once.
 MEMORY_SHARE = 0.5
@@ -230,8 +237,7 @@ class ProcessRenderer(Renderer):
             if request.decorate is not None:
                 raise RenderError(
                     f"view {request.id!r}: decorations are drawn in roqsim's process only, and "
-                    f"renderer {self.name!r} draws in a process of its own (sim.render.mode: "
-                    "process)"
+                    f"renderer {self.name!r} draws in a process of its own (sim.render.process)"
                 )
         data = snapshot.data
         for f in self._fields:
@@ -248,7 +254,7 @@ class ProcessRenderer(Renderer):
             if not self._process.is_alive():
                 raise RenderError(
                     f"renderer {self.name!r}: its process ended (exit code "
-                    f"{self._process.exitcode}) without answering"
+                    f"{self._process.exitcode}) without answering{_SPAWN_HINT}"
                 )
             if time.monotonic() > deadline:
                 raise RenderError(
@@ -257,7 +263,9 @@ class ProcessRenderer(Renderer):
         try:
             kind, value = self._conn.recv()
         except (EOFError, OSError) as err:
-            raise RenderError(f"renderer {self.name!r}: its process closed the pipe") from err
+            raise RenderError(
+                f"renderer {self.name!r}: its process closed the pipe{_SPAWN_HINT}"
+            ) from err
         if kind == "error":
             raise RenderError(f"renderer {self.name!r} failed in its process:\n{value}")
         if kind != expected:
