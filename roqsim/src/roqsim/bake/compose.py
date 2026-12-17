@@ -48,6 +48,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .. import presence
+from . import compose_cache
 from .analysis import Analysis
 from .settings import RIG, fill_direction, rig_light
 from .store import (
@@ -494,10 +495,13 @@ def compose(
     *,
     moving_shadows: bool = True,
     prefix: str = "baked",
+    cache_dir: Path | None = None,
 ) -> dict:
     """Draw the bake at *root* (its ``bake.json`` *meta*) into *spec*. *analysis* is the world as it
     loads (:func:`roqsim.bake.analysis.analyse_spec`), *d* its data at the pose analysed. Returns what
-    was composed and what it cost."""
+    was composed and what it cost. With *cache_dir*, the atlas pages are loaded from the entry of
+    the same inputs there, else composed and kept there (:mod:`.compose_cache`); ``cache`` in what
+    is returned says which (``hit``, ``miss``, ``off``)."""
     t0 = time.perf_counter()
     export = analysis.export
     by_key = {g.key: g for g in export.geoms}
@@ -602,44 +606,83 @@ def compose(
         if rec is not None and rec.kind == "emitter":
             emitters.append((i, src, rec, _spec_geom(spec, rec)))
 
-    # Composed side by side: the work is numpy's, which runs outside the interpreter's lock. The
-    # entities share one pool and the bands of a large entity another, so an entity waiting for its
-    # bands never holds a thread a band needs.
-    threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
-    with (
-        ThreadPoolExecutor(max_workers=threads) as pool,
-        ThreadPoolExecutor(max_workers=threads) as band_pool,
-    ):
+    # What the composition makes is a function of exact inputs: kept in the user's cache, it is
+    # loaded again rather than composed (:mod:`.compose_cache`).
+    entry_key = cached = None
+    if cache_dir is not None:
+        entry_key = compose_cache.key(root, _constants(), jobs, export.materials, export.textures)
+        cached = compose_cache.load(cache_dir, entry_key)
+    if cached is not None:
+        atlases, saved = cached
+        page_dims = [tuple(dims) for dims in saved["pages"]]
+        places = {e: tuple(v["tile"]) for e, v in saved["entities"].items()}
+        composed = {e: (v["size"], v["emission"], v["info"]) for e, v in saved["entities"].items()}
+        stats["cache"] = "hit"
+    else:
+        # Composed side by side: the work is numpy's, which runs outside the interpreter's lock. The
+        # entities share one pool and the bands of a large entity another, so an entity waiting for its
+        # bands never holds a thread a band needs.
+        threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
+        with (
+            ThreadPoolExecutor(max_workers=threads) as pool,
+            ThreadPoolExecutor(max_workers=threads) as band_pool,
+        ):
 
-        def one(job):
-            ename, cur, sub, ci, _, _ = job
-            try:
-                light = read_light(root, ename, meta["entities"][ename])
-            except (BakeError, OSError) as err:
-                raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
-            return compose_entity(
-                EntityMaps(*light, sub.uv, sub.geom, sub.flip),
-                cur.pos[ci],
-                cur.nrm[ci],
-                cur.uv1[ci],
-                cur.mat[ci],
-                export.materials,
-                export.textures,
-                exposure,
-                map_bands=band_pool.map,
+            def one(job):
+                ename, cur, sub, ci, _, _ = job
+                try:
+                    light = read_light(root, ename, meta["entities"][ename])
+                except (BakeError, OSError) as err:
+                    raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
+                return compose_entity(
+                    EntityMaps(*light, sub.uv, sub.geom, sub.flip),
+                    cur.pos[ci],
+                    cur.nrm[ci],
+                    cur.uv1[ci],
+                    cur.mat[ci],
+                    export.materials,
+                    export.textures,
+                    exposure,
+                    map_bands=band_pool.map,
+                )
+
+            order = sorted(
+                range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"])
             )
-
-        order = sorted(range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"]))
-        results = dict(zip(order, pool.map(one, [jobs[i] for i in order]), strict=True))
-    # The composed textures as tiles of the atlas pages; a material per page and emission.
-    places, page_dims = pack({jobs[i][0]: int(results[i][0].shape[0]) for i in range(len(jobs))})
-    atlases = [np.zeros((h, w, 3), np.uint8) for w, h in page_dims]
-    for i, (ename, *_) in enumerate(jobs):
-        tex, emission, info = results[i]
-        pi, x, y = places[ename]
-        C = tex.shape[0]
-        atlases[pi][y : y + C, x : x + C] = tex
-        stats["entities"][ename] = {**info, "emission": round(emission, 4), "tile": [pi, x, y]}
+            results = dict(zip(order, pool.map(one, [jobs[i] for i in order]), strict=True))
+        composed = {
+            jobs[i][0]: (int(results[i][0].shape[0]), results[i][1], results[i][2])
+            for i in range(len(jobs))
+        }
+        # The composed textures as tiles of the atlas pages.
+        places, page_dims = pack({e: size for e, (size, _, _) in composed.items()})
+        atlases = [np.zeros((h, w, 3), np.uint8) for w, h in page_dims]
+        for i, (ename, *_) in enumerate(jobs):
+            pi, x, y = places[ename]
+            C = composed[ename][0]
+            atlases[pi][y : y + C, x : x + C] = results[i][0]
+        del results
+        stats["cache"] = "off" if cache_dir is None else "miss"
+        if cache_dir is not None:
+            compose_cache.save(
+                cache_dir,
+                entry_key,
+                atlases,
+                {
+                    "pages": [list(dims) for dims in page_dims],
+                    "entities": {
+                        e: {"tile": list(places[e]), "size": c, "emission": em, "info": info}
+                        for e, (c, em, info) in composed.items()
+                    },
+                },
+            )
+    for ename, (_, emission, info) in composed.items():
+        stats["entities"][ename] = {
+            **info,
+            "emission": round(emission, 4),
+            "tile": list(places[ename]),
+        }
+    # A material per page and emission.
     for pi, atlas in enumerate(atlases):
         h, w = atlas.shape[:2]
         spec.add_texture(
@@ -671,9 +714,8 @@ def compose(
 
     # What merges, by material: its triangles in the world's frame.
     pooled: dict[str, list] = {}
-    for i, (ename, cur, sub, ci, keep, present_geoms) in enumerate(jobs):
-        tex, emission, _ = results[i]
-        C = tex.shape[0]
+    for ename, cur, sub, ci, keep, present_geoms in jobs:
+        C, emission, _ = composed[ename]
         pi, x, y = places[ename]
         w, h = page_dims[pi]
         tname = material_for(pi, emission)
@@ -792,6 +834,20 @@ def _add_visual(spec, body, gname: str, mname: str, material: str, pos, nrm, uv)
         quat=[1, 0, 0, 0],
     )
     visual.castshadow = False
+
+
+def _constants() -> dict:
+    """What shapes a composition beyond its inputs: part of its cache key."""
+    return {
+        "max_upscale": MAX_UPSCALE,
+        "max_texture": MAX_TEXTURE,
+        "max_detail_per_m": MAX_DETAIL_PER_M,
+        "pad_texels": PAD_TEXELS,
+        "atlas_page": ATLAS_PAGE,
+        "atlas_gutter": ATLAS_GUTTER,
+        "emission_step": EMISSION_STEP,
+        "rig": RIG,
+    }
 
 
 def _welded_to_world(body, spec: mujoco.MjSpec) -> bool:

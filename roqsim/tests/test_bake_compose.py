@@ -792,3 +792,104 @@ def test_a_drawn_world_lets_go_of_the_analysis(tmp_path):
         assert plugin.analysis.fingerprint["geoms"]
     finally:
         engine.shutdown()
+
+
+def _bake_stats(engine):
+    from roqsim.plugins.baked_lighting import BakedLightingPlugin
+
+    (plugin,) = [p for p in engine.plugins if isinstance(p, BakedLightingPlugin)]
+    return plugin.compose_stats
+
+
+def _drawn(world, **kw):
+    from test_assets import model_signature
+
+    engine = loaded(world, **kw)
+    try:
+        assert codes(engine)[-1] == "bake_used"
+        return model_signature(engine.ctx.model), _bake_stats(engine)["cache"]
+    finally:
+        engine.shutdown()
+
+
+def test_a_second_load_draws_the_composed_bake_from_the_cache(tmp_path, monkeypatch):
+    """The first load composes the bake and keeps it; the second composes nothing and draws the same
+    model, texture for texture and mesh for mesh."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
+    _uneven_bake(world)
+    first, cache = _drawn(world)
+    assert cache == "miss"
+
+    def composing(*args, **kwargs):
+        raise AssertionError("composed although the cache holds it")
+
+    monkeypatch.setattr(compose_module, "compose_entity", composing)
+    second, cache = _drawn(world)
+    assert cache == "hit"
+    assert second == first
+
+
+@pytest.mark.parametrize("change", ["light map", "geometry"])
+def test_a_changed_input_composes_again(tmp_path, change):
+    """Any input the composition reads is in the cache's key: a light map's bytes, a prop moved by
+    less than makes the bake stale."""
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    assert _drawn(world)[1] == "miss"
+    assert _drawn(world)[1] == "hit"
+    if change == "light map":
+        light = sorted(root.glob("*.light.png"))[0]
+        from PIL import Image
+
+        img = Image.open(light)
+        pixel = img.getpixel((0, 0))
+        img.putpixel((0, 0), tuple(v ^ 1 for v in pixel) if isinstance(pixel, tuple) else pixel ^ 1)
+        img.save(light)
+    else:
+        # Below what makes the bake stale, and a different triangle to compose.
+        xml = (tmp_path / "room.xml").read_text()
+        moved = xml.replace(
+            '<body name="P/table" pos="0.5 0.5 0">', '<body name="P/table" pos="0.500001 0.5 0">'
+        )
+        assert moved != xml
+        (tmp_path / "room.xml").write_text(moved)
+    assert _drawn(world)[1] == "miss"
+
+
+def test_an_unreadable_entry_is_composed_again_with_a_warning(tmp_path, caplog):
+    from roqsim.bake import compose_cache
+
+    world = write_world(tmp_path)
+    synthetic_bake(world, light=0.8)
+    want, _ = _drawn(world)
+    (entry,) = [p for p in compose_cache.default_dir().iterdir() if p.is_dir()]
+    (entry / "page0.png").write_bytes(b"not a png")
+    with caplog.at_level("WARNING", logger="roqsim.bake.compose_cache"):
+        got, cache = _drawn(world)
+    assert cache == "miss" and got == want
+    assert "cannot be read" in caplog.text
+
+
+def test_cache_off_composes_and_keeps_nothing(tmp_path):
+    from roqsim.bake import compose_cache
+
+    world = write_world(tmp_path, cache=False)
+    synthetic_bake(world, light=0.8)
+    assert _drawn(world)[1] == "off"
+    assert _drawn(world)[1] == "off"
+    assert not compose_cache.default_dir().exists()
+
+
+def test_the_cache_keeps_the_most_recently_used_entries(tmp_path):
+    import os
+
+    from roqsim.bake import compose_cache
+
+    d = tmp_path / "composed"
+    for i in range(5):
+        (d / f"k{i}").mkdir(parents=True)
+        os.utime(d / f"k{i}", (1000 + i, 1000 + i))
+    compose_cache.prune(d, keep=2)
+    assert sorted(p.name for p in d.iterdir()) == ["k3", "k4"]

@@ -220,6 +220,12 @@ merged mesh per material, one draw call each; everything else a robot can touch 
 its own, ``<geom>__baked``. A world with more materials or textures than the renderer holds is refused
 by every camera, viewer and render before a GL context opens, and ``roqsim check`` reports it.
 
+Composing is most of what loading a baked world costs, so the composed pages are kept in the user's
+cache (``$XDG_CACHE_HOME/roqsim/composed``, the eight most recently used) and the next load of the
+same world reads them back instead. The entry is keyed on a hash of every input the composition
+reads -- every file of the bake, each entity's triangles, UVs and materials, the textures they name
+-- so a change to any of them composes again; ``cache: false`` composes every time and keeps nothing.
+
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not
 declare it draws the bake (``baked_lighting`` in ``roqsim renderers describe``) is refused when the
 world loads, as its images would light the bake a second time: choose ``renderer: mujoco`` for it, or
