@@ -111,6 +111,9 @@ def _resolve_mask(geomgroup):
     return VISIBLE_GROUPS if geomgroup is _UNSET else geomgroup
 
 
+_PLANE = int(mujoco.mjtGeom.mjGEOM_PLANE)
+
+
 def _plane_hits(origins, cutoff, model, data, hits) -> None:
     """Drop, in place, the far plane hits that a compact geom in the same place would not give.
 
@@ -123,14 +126,13 @@ def _plane_hits(origins, cutoff, model, data, hits) -> None:
     position is within ``cutoff`` of the origin, as it would for such a geom, since ``cutoff`` is a
     hint and not a clamp. ``origins`` is ``(npts, 3)`` against hits shaped ``(npts, nray)``.
     """
-    plane = model.geom_type == mujoco.mjtGeom.mjGEOM_PLANE
-    if not plane.any():
-        return
     dist, geomid = hits.dist.reshape(len(origins), -1), hits.geomid.reshape(len(origins), -1)
     far = (geomid >= 0) & (dist > cutoff)
     if not far.any():
         return
-    far[far] = plane[geomid[far]]
+    # Only the hit geoms' types, against a plain int: numpy compares an array with a MuJoCo enum
+    # object by object, which on a model of thousands of geoms costs more than the cast itself.
+    far[far] = model.geom_type[geomid[far]] == _PLANE
     rows, cols = np.nonzero(far)
     away = np.linalg.norm(data.geom_xpos[geomid[rows, cols]] - origins[rows], axis=1) > cutoff
     rows, cols = rows[away], cols[away]
