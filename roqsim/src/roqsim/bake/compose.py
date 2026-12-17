@@ -570,10 +570,11 @@ def compose(
                 raise ComposeError(
                     f"the {kind} name {name!r} is in the bake's names ({stem}...): rename that {kind}"
                 )
+    mergeable = _mergeable(analysis.model)
     merged = set()  # the keys of the geoms drawn in a merged mesh
     for *_, present_geoms in jobs:
         for _gi, rec, _mine in present_geoms:
-            if _mergeable(spec, analysis.model, rec):
+            if mergeable[rec.id]:
                 merged.add(rec.key)
     adds = []
     for ename, *_, present_geoms in jobs:
@@ -743,18 +744,27 @@ def compose(
     return stats
 
 
-def _mergeable(spec: mujoco.MjSpec, model: mujoco.MjModel, rec) -> bool:
-    """Whether *rec*'s drawn surface goes into a merged mesh: the thing it belongs to collides with
-    nothing, so no contact and no drawn surface needs to name it, and it is welded to the world, so
-    it never moves. The thing is the tree of the body below the world it hangs from (a prop whose
-    drawn meshes collide with nothing and whose collision shapes are geoms of their own collides),
-    or, for a geom on the world body, the geom alone."""
-    body = spec.worldbody if rec.body == "world" else spec.body(rec.body)
-    if body is None or not _welded_to_world(body, spec):
-        return False
-    root = int(model.body_rootid[int(model.geom_bodyid[rec.id])])
-    geoms = [rec.id] if root == 0 else np.nonzero(model.body_rootid[model.geom_bodyid] == root)[0]
-    return not any(int(model.geom_contype[g]) or int(model.geom_conaffinity[g]) for g in geoms)
+def _mergeable(model: mujoco.MjModel) -> np.ndarray:
+    """Per geom of *model*, whether its drawn surface goes into a merged mesh: the thing it belongs
+    to collides with nothing, so no contact and no drawn surface needs to name it, and it is welded
+    to the world, so it never moves. The thing is the tree of the body below the world it hangs from
+    (a prop whose drawn meshes collide with nothing and whose collision shapes are geoms of their
+    own collides), or, for a geom on the world body, the geom alone."""
+    collides = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    root = model.body_rootid[model.geom_bodyid]
+    root_collides = np.zeros(model.nbody, bool)
+    root_collides[root[collides]] = True
+    # Welded: no joint and no mocap body on the way to the world (a parent precedes its children).
+    welded = np.zeros(model.nbody, bool)
+    welded[0] = True
+    for b in range(1, model.nbody):
+        welded[b] = (
+            welded[model.body_parentid[b]]
+            and model.body_jntnum[b] == 0
+            and model.body_mocapid[b] < 0
+        )
+    loose = np.where(root == 0, ~collides, ~root_collides[root])
+    return welded[model.geom_bodyid] & loose
 
 
 def _add_visual(spec, body, gname: str, mname: str, material: str, pos, nrm, uv) -> None:
