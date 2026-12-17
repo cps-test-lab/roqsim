@@ -129,7 +129,9 @@ venv:  ## Create .venv (--system-site-packages) and install packages + dev tooli
 	# (rendering is GL, policies run fine on CPU). Preinstalling the CPU build satisfies that dependency
 	# so the editable installs below stay lean -- and so every models package (incl. spot / unitree_g1)
 	# actually installs and shows up in the docs model catalog.
-	$(PIP) install torch --index-url https://download.pytorch.org/whl/cpu
+	# Below 2.16, which has no torch.jit.load or torch.jit.script for the TorchScript policies (the
+	# same bound as the packages').
+	$(PIP) install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
 	# roqsim_sensors also gets its markers (fiducials) + coverage (matplotlib heatmap) extras; see
 	# EXTRAS_<pkg> above for why this is a lookup and not an inline conditional.
 	$(PIP) install $(foreach p,$(PKGS),-e "$(p)$(or $(EXTRAS_$(p)),$(EXTRAS_DEFAULT))")
