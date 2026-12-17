@@ -16,7 +16,7 @@ dependencies = [
     "mujoco>=4.0,<4.1",
     "numpy>=1.24",
     "pyyaml>=6.0",
-    "torch>=2.0",
+    "torch>=2.0,<2.16",      # spot_locomotion TorchScript policy; 2.16 has no torch.jit.load
 ]
 
 [project.optional-dependencies]
