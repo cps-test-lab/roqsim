@@ -287,6 +287,29 @@ def test_sync_is_deterministic_and_an_async_frame_is_the_sync_frame_of_its_stamp
     assert set(late) <= set(first)
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_ticked_camera_never_draws_its_frame_again_on_the_physics_thread(mode):
+    """The tick hands a camera's views to the renderer; in async mode the frame arrives a step or
+    more later. Drawing it again in ``post_step`` meanwhile would draw every frame twice and make
+    the physics thread wait for the render worker it exists to keep off."""
+    engine = _engine([*_props(), *_ring(2)], sim={"render": {"mode": mode}})
+    for ep in _images(engine):
+        ep.claim()
+    drawn_now = []
+    render_now = engine.ctx.render.render_now
+    engine.ctx.render.render_now = lambda *a, **k: drawn_now.append(1) or render_now(*a, **k)
+    try:
+        published = set()
+        deadline = time.monotonic() + 120
+        while len(published) < 3:
+            assert time.monotonic() < deadline, f"only {len(published)} frames in 120 s"
+            engine.step()
+            published |= {ep.read().stamp for ep in _images(engine) if ep.read() is not None}
+        assert drawn_now == []
+    finally:
+        engine.shutdown()
+
+
 def test_two_mujoco_workers_hold_two_contexts_and_draw_the_same_frames():
     def frames(workers: int):
         before = _gl_contexts()
