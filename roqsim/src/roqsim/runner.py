@@ -76,6 +76,7 @@ from .view_save import SaveViewKey, save_current_view
 from .viewer import (
     GL_HELP,
     DisplayError,
+    FrameSync,
     ViewError,
     apply_viewer_keys,
     close_viewer,
@@ -381,6 +382,7 @@ def _run_windowed(
         step = 0
         render_period = 1.0 / _RENDER_HZ
         last_render = 0.0
+        frame_sync = FrameSync(engine.ctx.model)
         while viewer.is_running() and (max_steps is None or step < max_steps):
             if engine.ctx.stop_requested:
                 break
@@ -415,7 +417,7 @@ def _run_windowed(
                 if camera is not None:
                     camera.update(viewer)
                 apply_viewer_keys(viewer)  # arrow-key travel and the F1 list, per rendered frame
-                viewer.sync()
+                frame_sync(viewer)
                 last_render = now
     finally:
         close_viewer(viewer)
