@@ -1541,9 +1541,11 @@ def _validate_pacing(pacing) -> None:
 
 
 #: ``sim.render`` -- the render service's settings -- and their defaults: the mode, how many
-#: instances of each renderer its cameras are dealt to (one context each; one thread each in async),
-#: and how long a caller waits for a worker to open or to draw a batch before naming it hung.
-RENDER_DEFAULTS = {"mode": "sync", "workers": 1, "timeout_s": 60.0}
+#: instances of each renderer its cameras are dealt to (one context each; one thread each off the
+#: physics thread), whether each draws in a process of its own, and how long a caller waits for a
+#: worker to open or to draw a batch before naming it hung. ``auto`` is settled when the first
+#: batch is drawn (:mod:`roqsim.render_process`).
+RENDER_DEFAULTS = {"mode": "sync", "workers": "auto", "process": "auto", "timeout_s": 60.0}
 
 
 def validate_render(sim: dict, base_dir: Path | None) -> None:
@@ -1567,9 +1569,14 @@ def validate_render(sim: dict, base_dir: Path | None) -> None:
             )
         refuse_unknown_keys(render, frozenset(RENDER_DEFAULTS), "sim.render", error=PluginError)
         _validate_choice("render.mode", render.get("mode"), RENDER_MODES)
-        workers = render.get("workers", 1)
-        if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-            raise PluginError(f"sim.render.workers: a whole number >= 1, got {workers!r}")
+        workers = render.get("workers", "auto")
+        if workers != "auto" and (
+            isinstance(workers, bool) or not isinstance(workers, int) or workers < 1
+        ):
+            raise PluginError(f"sim.render.workers: auto or a whole number >= 1, got {workers!r}")
+        process = render.get("process", "auto")
+        if process not in (True, False, "auto"):
+            raise PluginError(f"sim.render.process: true, false or auto, got {process!r}")
         timeout = render.get("timeout_s", 60.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
             raise PluginError(f"sim.render.timeout_s: a number of seconds > 0, got {timeout!r}")

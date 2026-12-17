@@ -61,6 +61,7 @@ from .render_api import (
     image_mismatch,
     validate_renderer_config,
 )
+from .render_process import OPEN_TIMEOUT_S, ModelFile, ProcessRenderer, auto_workers, model_bytes
 from .scene_content import resolved_rgba
 
 _logger = logging.getLogger(__name__)
@@ -1532,7 +1533,8 @@ class _Worker:
         self.renderer: Renderer | None = None
         self.opened = threading.Event()
         # On the physics thread, before the worker starts: the copy and the buffers read the model.
-        self.scene = service.describe(name, private=True, shard=shard)
+        # A renderer in a process of its own loads the model there, so no copy is made here.
+        self.scene = service.describe(name, private=not service.process, shard=shard)
         self.free = [mujoco.MjData(service.model) for _ in range(self.BUFFERS)]
         self.thread = threading.Thread(
             target=self._run, name=f"roqsim-render-{name}-{shard}", daemon=True
@@ -1644,18 +1646,29 @@ class RenderService:
         renderer: str = DEFAULT_RENDERER,
         renderers: Mapping[str, Mapping] | None = None,
         mode: str = "sync",
-        workers: int = 1,
+        workers: int | str = 1,
+        process: bool | str = "auto",
         timeout_s: float = 60.0,
         base_dir=None,
         logger: logging.Logger | None = None,
     ) -> None:
         if mode not in RENDER_MODES:
             raise ValueError(f"render mode {mode!r}; one of {', '.join(RENDER_MODES)}")
-        if int(workers) < 1:
-            raise ValueError(f"render workers {workers!r}: at least 1")
-        #: How many instances of each renderer share its cameras (``sim.render.workers``): one
-        #: context each, and in ``async`` mode one thread each. Cameras are dealt to them in turn.
-        self.workers = int(workers)
+        if workers != "auto" and int(workers) < 1:
+            raise ValueError(f"render workers {workers!r}: at least 1, or auto")
+        if process not in (True, False, "auto"):
+            raise ValueError(f"render process {process!r}: true, false or auto")
+        #: ``sim.render.workers`` and ``sim.render.process`` as the world gave them; settled into
+        #: :attr:`workers` and :attr:`process` before the first batch (:meth:`_settle`).
+        self._workers_setting = workers
+        self._process_setting = process
+        #: How many instances of each renderer share its cameras: one context each, and one thread
+        #: each off the physics thread. Cameras are dealt to them in turn. Final once settled.
+        self.workers = 1 if workers == "auto" else int(workers)
+        #: Whether each instance draws in a process of its own (:mod:`roqsim.render_process`).
+        self.process = process is True
+        self._settled = False
+        self._model_file: ModelFile | None = None
         #: How long a caller waits for a worker to open or to draw a batch it waits for
         #: (``sim.render.timeout_s``); past it, the renderer is named as hung.
         self.timeout_s = float(timeout_s)
@@ -1688,6 +1701,7 @@ class RenderService:
             renderers=config.renderers,
             mode=config.render["mode"],
             workers=config.render["workers"],
+            process=config.render.get("process", "auto"),
             timeout_s=config.render["timeout_s"],
             base_dir=getattr(config, "base_dir", None),
             logger=logger,
@@ -1707,7 +1721,8 @@ class RenderService:
                 renderer=sim.get("renderer") or DEFAULT_RENDERER,
                 renderers=sim.get("renderers") or {},
                 mode=(sim.get("render") or {}).get("mode", "sync"),
-                workers=(sim.get("render") or {}).get("workers", 1),
+                workers=(sim.get("render") or {}).get("workers", "auto"),
+                process=(sim.get("render") or {}).get("process", "auto"),
                 timeout_s=(sim.get("render") or {}).get("timeout_s", 60.0),
                 logger=ctx.logger,
             )
@@ -1907,6 +1922,8 @@ class RenderService:
     def open_timeout_s(self, name: str) -> float:
         """How long renderer *name* may take to open: ``sim.render.timeout_s``, or its own where longer."""
         own = self.renderer_class(name).open_timeout_s(self.settings.get(name, {}))
+        if self.process:
+            own = max(float(own or 0.0), OPEN_TIMEOUT_S)
         return max(self.timeout_s, float(own)) if own is not None else self.timeout_s
 
     def _renderer(self, name: str, shard: int = 0) -> Renderer:
@@ -1932,6 +1949,12 @@ class RenderService:
         errors = validate_renderer_config(cls, settings, self.base_dir)
         if errors:
             raise RenderError("; ".join(f"sim.renderers.{name}: {e}" for e in errors))
+        if self.process and cls.capabilities_for(settings).in_process:
+            if self._model_file is None:
+                self._model_file = ModelFile(self.model)
+            return ProcessRenderer(
+                name, cls, settings, self._model_file, RUNTIME_MODEL_FIELDS, self.timeout_s
+            )
         return cls(settings)
 
     def describe(
@@ -2080,10 +2103,11 @@ class RenderService:
         reach the views when drawn. :meth:`render_now` waits for them in either mode.
         """
         self.raise_worker_error()
+        self._settle()
         by_renderer: dict[tuple[str, int], list] = {}
         for view, images in due:
             by_renderer.setdefault((view.renderer, view.shard), []).append((view, images))
-        if self.mode == "sync":
+        if self.mode == "sync" and not self.process:
             snapshot = self.snapshot(data)
             frames: list[Frame] = []
             for (name, shard), batch in by_renderer.items():
@@ -2100,7 +2124,8 @@ class RenderService:
             job = _Job(snapshot, batch, requests, self._epoch, buffer)
             worker.post(job)
             jobs.append(job)
-        if not wait:
+        # In sync mode the tick waits for every instance's frames, drawn side by side.
+        if not wait and self.mode != "sync":
             return []
         frames = []
         for (name, shard), job in zip(by_renderer, jobs, strict=True):
@@ -2116,6 +2141,57 @@ class RenderService:
                 return self._render(due, data, decorate, wait=True)
             frames += job.frames
         return frames
+
+    def _settle(self) -> None:
+        """Decide ``workers: auto`` and ``process: auto`` once every camera is registered, before
+        the first batch, and deal the cameras to the instances; logged with the reason.
+
+        ``auto`` multiplies only a renderer that draws in roqsim's process: one that draws
+        elsewhere (``socket``) serves its instances itself, and gets one unless the world says how
+        many.
+        """
+        if self._settled:
+            return
+        self._settled = True
+        groups: dict[str, list[str]] = {}
+        for view in self.views:
+            gs = groups.setdefault(view.renderer, [])
+            if view.group not in gs:
+                gs.append(view.group)
+        local = [
+            name
+            for name in groups
+            if self.renderer_class(name).capabilities_for(self.settings.get(name, {})).in_process
+        ]
+        decorated = any(v.spec.decorated for v in self.views if v.renderer in local)
+        process = self._process_setting
+        if process is True and decorated:
+            raise RenderError(
+                "sim.render.process: true, but a camera draws decorations, which are drawn in "
+                "roqsim's process only"
+            )
+        n, why = self.workers, "sim.render.workers"
+        if self._workers_setting == "auto":
+            if process is False or decorated or not local:
+                n, why = 1, "one: in one process a second GL context draws slower, not alongside"
+            else:
+                n, why = auto_workers(max(len(groups[g]) for g in local), model_bytes(self.model))
+        if process == "auto":
+            # Instances side by side draw in parallel only as processes; one alone stays here.
+            process = bool(local) and n > 1 and not decorated
+        self.workers, self.process = n, bool(process)
+        for view in self.views:
+            count = n if (view.renderer in local or self._workers_setting != "auto") else 1
+            view.shard = groups[view.renderer].index(view.group) % count
+        if local:
+            self.logger.info(
+                "render service: %d instance(s) of %s, %s, %s mode (%s)",
+                n,
+                ", ".join(local),
+                "each in a process of its own" if self.process else "in roqsim's process",
+                self.mode,
+                why,
+            )
 
     def _worker(self, name: str, shard: int = 0) -> _Worker:
         if self._closed:
@@ -2200,6 +2276,8 @@ class RenderService:
             worker.stop()  # the worker closes its renderer on its own thread
         renderers, self._renderers = self._renderers, {}
         self._closed = True
+        if self._model_file is not None:
+            self._model_file.remove()
         for name, renderer in renderers.items():
             try:
                 renderer.close()

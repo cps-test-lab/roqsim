@@ -954,7 +954,22 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    ``open_timeout_s`` where that is longer: a renderer slow to start). ``sim.render.workers`` deals each
    renderer's cameras to that many instances (a context each; a thread each in ``async``), one
    camera's views together (a view's ``group``), so its passes of one snapshot arrive as one -- the
-   seam a second GPU or process goes behind, which no camera plugin sees.
+   seam a second GPU or process goes behind, which no camera plugin sees. In ``sync`` the instances
+   draw at once and the tick waits for all of them.
+-  **Instances in processes** (``sim.render.process``, :mod:`roqsim.render_process`). Several GL
+   contexts of one process do not draw in parallel on every driver, while contexts of separate
+   processes do, so an in-process renderer's instances are drawn by children:
+   :class:`~roqsim.render_process.ProcessRenderer` stands in the instance's place, the child opens
+   the real renderer on the model written once as ``.mjb`` under ``/dev/shm``, and each batch
+   copies the state arrays of ``MjData`` and the runtime model values (``RUNTIME_MODEL_FIELDS``)
+   into one shared-memory block laid out by :func:`~roqsim.render_process.state_layout`; only the
+   requests and the frames go through the pipe. A child sees no decorations of the parent, so a
+   camera that draws them refuses ``process: true``, and ``auto`` keeps such a world in one process.
+   ``workers: auto`` (:func:`~roqsim.render_process.auto_workers`) takes the least of the camera
+   groups, the cores less two, and the instances half the free host and GPU memory hold at the
+   model's texture and mesh size; it is one for a single group, a world drawing decorations or
+   renderers that are not in-process (a socket renderer's server is one), and the service logs
+   the count and its reason. A child that dies fails the next batch, naming its renderer.
 -  **MuJoCo's renderer** holds one ``MjrContext`` and one upload per instance, whatever the camera
    count, and sizes its offscreen framebuffer to its largest camera in its own context, never in the
    shared model. Per batch it builds the scene once (``mjv_updateScene``); each camera then sets only

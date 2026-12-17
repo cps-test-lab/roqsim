@@ -17,8 +17,12 @@ The lines a world writes
      render:                 # the render service's own settings
        mode: sync            # sync (default): the tick waits for its due frames, deterministic
                              # async: frames come from a render thread, stamped with their own sim time
-       workers: 1            # instances of each renderer its cameras are dealt to (a context each);
-                             # one camera's views (colour, its own depth optics) go to one instance
+       workers: auto         # instances of each renderer its cameras are dealt to (a context each);
+                             # one camera's views (colour, its own depth optics) go to one instance.
+                             # auto: the least of camera groups, cores, host and GPU memory (logged)
+       process: auto         # true: each instance of an in-process renderer draws in a child process
+                             # auto: so when there is more than one instance and no camera draws
+                             # decorations; sync still waits for every instance before it steps on
        timeout_s: 60         # how long a worker may take to open or to draw a batch waited for
      renderers:              # one settings block per renderer, validated by that renderer
        mujoco: {atlas: true} # `roqsim renderers describe mujoco` lists its keys

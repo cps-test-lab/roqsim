@@ -1,0 +1,412 @@
+# Copyright (C) 2026 Frederik Pasch
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions
+# and limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""An in-process renderer drawn in a process of its own: ``sim.render.mode: process``.
+
+Every instance of a renderer (``sim.render.workers``) gets a process with its own GL context, so the
+physics thread steps on while frames are drawn, and the instances draw side by side. In threads of
+one process they do not: a GPU driver serialises the GL contexts of one process, so a second
+context in a thread draws slower than one alone, and more of them slower still, where contexts in
+separate processes draw in parallel.
+
+:class:`ProcessRenderer` stands in the render service's worker for the renderer it runs, and
+forwards the contract to a child process started with ``spawn``:
+
+* the model goes once, as an ``.mjb`` file the service writes (:class:`ModelFile`), which every
+  child loads;
+* each batch, the snapshot's ``MjData`` arrays of fixed size (:func:`state_layout`) and the model
+  values presence changes at run time go through one block of shared memory, and the requests
+  through a pipe; the child draws them with the renderer and sends the frames back.
+
+What a child draws is the frame the renderer draws in roqsim's process from the same state: the
+model is the same model, and the state is every array of ``MjData`` a drawing reads. A request with
+MuJoCo decorations (``CameraRequest.decorate``, a callable) cannot cross a process: a renderer run
+so declares none.
+
+:func:`auto_workers` is what ``sim.render.workers: auto`` resolves to.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import logging
+import multiprocessing
+import os
+import shutil
+import tempfile
+import threading
+import time
+import traceback
+from collections.abc import Mapping, Sequence
+from multiprocessing import shared_memory
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+from .render_api import (
+    CameraRequest,
+    Frame,
+    Renderer,
+    RendererCapabilities,
+    RenderError,
+    SceneDescription,
+    StateSnapshot,
+)
+
+log = logging.getLogger(__name__)
+
+#: How long a child may take to load the model and open its renderer, and to answer a batch.
+OPEN_TIMEOUT_S = 300.0
+#: The share of the free host memory and of the free GPU memory ``workers: auto`` lets its
+#: instances take, each holding the model once.
+MEMORY_SHARE = 0.5
+#: Cores ``workers: auto`` leaves to the physics thread and the rest of the process.
+CORES_KEPT = 2
+
+# ``MjData`` arrays whose length is the constraint solver's, not the model's: a drawing reads none.
+_VARIABLE_PREFIXES = ("efc_",)
+_ALIGN = 64
+
+
+@dataclasses.dataclass(frozen=True)
+class Field:
+    """One array of the shared state block: its name, shape, dtype and byte offset."""
+
+    name: str
+    shape: tuple[int, ...]
+    dtype: str
+    offset: int
+
+    @property
+    def nbytes(self) -> int:
+        return int(np.prod(self.shape, dtype=np.int64)) * np.dtype(self.dtype).itemsize
+
+
+def state_layout(model: mujoco.MjModel, model_fields: Sequence[str]) -> tuple[list[Field], int]:
+    """The shared block's layout: every ``MjData`` array of fixed size, then *model_fields*.
+
+    An array of fixed size is one whose shape the model decides; the constraint arrays, sized by
+    each step's contacts, are left out. Returns the fields and the block's size in bytes.
+    """
+    data = mujoco.MjData(model)
+    fields: list[Field] = []
+    offset = 0
+
+    def add(name: str, values: np.ndarray) -> None:
+        nonlocal offset
+        fields.append(Field(name, tuple(values.shape), values.dtype.str, offset))
+        offset += -(-values.nbytes // _ALIGN) * _ALIGN
+
+    for name in sorted(dir(data)):
+        if name.startswith("_") or name.startswith(_VARIABLE_PREFIXES):
+            continue
+        try:
+            values = getattr(data, name)
+        except Exception:  # noqa: BLE001,S112 -- a property MjData refuses here is no array
+            continue
+        if isinstance(values, np.ndarray) and values.size:
+            add(name, values)
+    for name in model_fields:
+        add(f"model/{name}", np.asarray(getattr(model, name)))
+    return fields, max(offset, _ALIGN)
+
+
+def _views(fields: Sequence[Field], buf) -> dict[str, np.ndarray]:
+    return {
+        f.name: np.ndarray(f.shape, dtype=np.dtype(f.dtype), buffer=buf, offset=f.offset)
+        for f in fields
+    }
+
+
+class ModelFile:
+    """The compiled model, written once as ``.mjb`` where every child process loads it from.
+
+    Under ``/dev/shm`` where there is one, so a child reads it from memory. Removed by
+    :meth:`remove`, which the service calls when it closes.
+    """
+
+    def __init__(self, model: mujoco.MjModel) -> None:
+        self._model = model
+        self._lock = threading.Lock()
+        self._dir: str | None = None
+        self.path: str | None = None
+
+    def get(self) -> str:
+        with self._lock:
+            if self.path is None:
+                base = "/dev/shm" if os.path.isdir("/dev/shm") else None  # noqa: S108
+                self._dir = tempfile.mkdtemp(prefix="roqsim-model-", dir=base)
+                self.path = os.path.join(self._dir, "model.mjb")
+                mujoco.mj_saveModel(self._model, self.path, None)
+            return self.path
+
+    def remove(self) -> None:
+        with self._lock:
+            if self._dir is not None:
+                shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = self.path = None
+
+
+def process_capabilities(caps: RendererCapabilities) -> RendererCapabilities:
+    """What a renderer can give when it draws in a process of its own: all it can in roqsim's,
+    except decorations, which are callables of the caller's process."""
+    return dataclasses.replace(caps, decorations=False, in_process=False)
+
+
+class ProcessRenderer(Renderer):
+    """The client of one instance of renderer *name* drawing in a child process.
+
+    Constructed by the render service in ``process`` mode in place of the renderer, with the
+    renderer's class and validated settings; opened and called on the service's worker thread,
+    which waits on the child's answer with the GIL released.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        cls: type[Renderer],
+        settings: Mapping | None,
+        model_file: ModelFile,
+        model_fields: Sequence[str],
+        timeout_s: float,
+    ) -> None:
+        super().__init__(None)
+        self.name = name
+        self.cls = cls
+        self.settings = dict(settings or {})
+        self.capabilities = process_capabilities(cls.capabilities_for(self.settings))
+        self._model_file = model_file
+        self._model_fields = tuple(model_fields)
+        self._timeout_s = float(timeout_s)
+        self._process = None
+        self._conn = None
+        self._shm: shared_memory.SharedMemory | None = None
+        self._views: dict[str, np.ndarray] = {}
+        self._fields: list[Field] = []
+
+    def open(self, scene: SceneDescription) -> None:
+        path = self._model_file.get()
+        self._fields, size = state_layout(scene.model, self._model_fields)
+        self._shm = shared_memory.SharedMemory(create=True, size=size)
+        self._views = _views(self._fields, self._shm.buf)
+        ctx = multiprocessing.get_context("spawn")
+        self._conn, child = ctx.Pipe()
+        meta = {
+            "moving": scene.moving,
+            "cameras": scene.cameras,
+            "settings": scene.settings,
+            "base_dir": scene.base_dir,
+            "body_names": scene.body_names,
+        }
+        self._process = ctx.Process(
+            target=serve,
+            args=(child, self.cls, self.settings, meta, path, self._shm.name, self._fields),
+            name=f"roqsim-render-{self.name}",
+            daemon=True,
+        )
+        self._process.start()
+        child.close()
+        self._answer("opened", max(OPEN_TIMEOUT_S, self._timeout_s))
+
+    def render(self, snapshot: StateSnapshot, requests: Sequence[CameraRequest]) -> list[Frame]:
+        if self._conn is None:
+            raise RenderError(f"renderer {self.name!r}: its process was used before open()")
+        for request in requests:
+            if request.decorate is not None:
+                raise RenderError(
+                    f"view {request.id!r}: decorations are drawn in roqsim's process only, and "
+                    f"renderer {self.name!r} draws in a process of its own (sim.render.mode: "
+                    "process)"
+                )
+        data = snapshot.data
+        for f in self._fields:
+            if f.name.startswith("model/"):
+                np.copyto(self._views[f.name], snapshot.model_values[f.name[len("model/") :]])
+            else:
+                np.copyto(self._views[f.name], getattr(data, f.name))
+        self._conn.send(("render", float(data.time), snapshot.sim_time, snapshot.step, requests))
+        return self._answer("frames", self._timeout_s)
+
+    def _answer(self, expected: str, timeout: float):
+        deadline = time.monotonic() + timeout
+        while not self._conn.poll(0.5):
+            if not self._process.is_alive():
+                raise RenderError(
+                    f"renderer {self.name!r}: its process ended (exit code "
+                    f"{self._process.exitcode}) without answering"
+                )
+            if time.monotonic() > deadline:
+                raise RenderError(
+                    f"renderer {self.name!r}: its process did not answer within {timeout:g} s"
+                )
+        try:
+            kind, value = self._conn.recv()
+        except (EOFError, OSError) as err:
+            raise RenderError(f"renderer {self.name!r}: its process closed the pipe") from err
+        if kind == "error":
+            raise RenderError(f"renderer {self.name!r} failed in its process:\n{value}")
+        if kind != expected:
+            raise RenderError(f"renderer {self.name!r}: its process answered {kind!r}")
+        return value
+
+    def close(self) -> None:
+        conn, self._conn = self._conn, None
+        process, self._process = self._process, None
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.send(("close",))
+                if conn.poll(10.0):
+                    conn.recv()
+            conn.close()
+        if process is not None:
+            process.join(timeout=10.0)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5.0)
+        shm, self._shm = self._shm, None
+        self._views = {}
+        if shm is not None:
+            shm.close()
+            with contextlib.suppress(FileNotFoundError):
+                shm.unlink()
+
+
+def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
+    """The child: load the model, open the renderer, then draw each batch the pipe brings."""
+    renderer = None
+    shm = None
+    try:
+        model = mujoco.MjModel.from_binary_path(model_path)
+        data = mujoco.MjData(model)
+        shm = shared_memory.SharedMemory(name=shm_name)
+        views = _views(fields, shm.buf)
+        renderer = cls(settings)
+        renderer.open(SceneDescription(model=model, private_model=True, **meta))
+        conn.send(("opened", None))
+        while True:
+            message = conn.recv()
+            if message[0] == "close":
+                break
+            _, data_time, sim_time, step, requests = message
+            values = {}
+            for f in fields:
+                if f.name.startswith("model/"):
+                    values[f.name[len("model/") :]] = views[f.name]
+                else:
+                    np.copyto(getattr(data, f.name), views[f.name])
+            data.time = data_time
+            snapshot = StateSnapshot(
+                sim_time=sim_time,
+                step=step,
+                xpos=data.xpos,
+                xquat=data.xquat,
+                model_values=values,
+                data=data,
+            )
+            conn.send(("frames", renderer.render(snapshot, requests)))
+    except (EOFError, KeyboardInterrupt):
+        pass
+    except BaseException:  # noqa: BLE001 -- the parent raises it, naming the renderer
+        with contextlib.suppress(Exception):
+            conn.send(("error", traceback.format_exc()))
+    finally:
+        if renderer is not None:
+            with contextlib.suppress(Exception):
+                renderer.close()
+        if shm is not None:
+            shm.close()
+        with contextlib.suppress(Exception):
+            conn.send(("closed", None))
+        conn.close()
+
+
+# -- sim.render.workers: auto --------------------------------------------------------------------
+
+
+def model_bytes(model: mujoco.MjModel) -> int:
+    """What one instance holds of the model: its textures and meshes, which a renderer uploads."""
+    return int(model.tex_data.nbytes + model.mesh_vert.nbytes * 3 + model.mesh_face.nbytes)
+
+
+def _available_memory() -> int | None:
+    with contextlib.suppress(OSError, ValueError):
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    return None
+
+
+def _free_gpu_memory() -> int | None:
+    """The free memory of the GPU with the least free, from ``nvidia-smi``; ``None`` where there is
+    none to ask."""
+    import subprocess  # noqa: PLC0415
+
+    exe = shutil.which("nvidia-smi")
+    if exe is None:
+        return None
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        out = subprocess.run(  # noqa: S603
+            [exe, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout
+        free = [int(v) * 1024 * 1024 for v in out.split() if v.strip()]
+        return min(free) if free else None
+    return None
+
+
+def auto_workers(
+    groups: int,
+    per_instance: int,
+    *,
+    cores: int | None = None,
+    memory: int | None = None,
+    gpu_memory: int | None = None,
+) -> tuple[int, str]:
+    """How many instances ``sim.render.workers: auto`` draws with, and why.
+
+    One per camera group (one camera's views go together), but no more than the cores left after
+    the physics thread's (:data:`CORES_KEPT`), nor than :data:`MEMORY_SHARE` of the free host memory
+    and of the free GPU memory holds, each instance holding the model once (*per_instance* bytes).
+    A figure that cannot be read bounds nothing, and the reason says so.
+    """
+    if groups <= 1:
+        return 1, f"{groups} camera group"
+    bounds = {"camera groups": groups}
+    unknown = []
+    cores = os.cpu_count() if cores is None else cores
+    if cores:
+        bounds["cores"] = max(1, cores - CORES_KEPT)
+    else:
+        unknown.append("cores")
+    per_instance = max(int(per_instance), 1)
+    for label, free in (
+        ("host memory", _available_memory() if memory is None else memory),
+        ("GPU memory", _free_gpu_memory() if gpu_memory is None else gpu_memory),
+    ):
+        if free is None:
+            unknown.append(label)
+        else:
+            bounds[label] = max(1, int(free * MEMORY_SHARE // per_instance))
+    n = min(bounds.values())
+    reason = "the least of " + ", ".join(f"{k} {v}" for k, v in bounds.items())
+    if unknown:
+        reason += f" ({', '.join(unknown)} not known, so not bounding)"
+    return n, reason
