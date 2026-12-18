@@ -318,6 +318,7 @@ class Engine:
         # built-in name (ground + lighting) or a path to an MJCF file (a baked scene, e.g.
         # depot/depot.xml) loaded as the base scene. A scene plugin that provides its own
         # ground+light (provides_world, e.g. the mobile floorplan) fills the same slot instead.
+        self.ctx.report_progress("Loading the world")
         with self._span("world_load"):
             world_name = self.config.sim.get("world")
             self._check_one_world(world_name)
@@ -337,6 +338,7 @@ class Engine:
                 build_world(spec, world_name)  # a built-in name (or None -> empty_room)
 
         for plugin in self.plugins:
+            self._loading(plugin, "build", "Building")
             self._timed(plugin, "build", plugin.build, spec, self.ctx)
 
         # Merge the identical assets that attach duplicated per instance (e.g. 240 copies of one
@@ -347,10 +349,12 @@ class Engine:
         # the duplicates.
         dedup = self.config.sim.get("dedup_assets", True)
         if dedup:
+            self.ctx.report_progress("Merging duplicate assets")
             self._dedup_assets(spec, "dedup_assets")
         files = _file_assets(spec) if dedup else set()
         # Every model is in the spec now, so a plugin can link its own to another's.
         for plugin in self.plugins:
+            self._loading(plugin, "build_late", "Building")
             self._timed(plugin, "build_late", plugin.build_late, spec, self.ctx)
         # A ``build_late`` that brought in file-backed assets gets them merged as well.
         if dedup and _file_assets(spec) - files:
@@ -421,6 +425,7 @@ class Engine:
         # say how the world loaded. After every build hook, which is where conditions are raised.
         write_conditions(spec, self.ctx.conditions)
 
+        self.ctx.report_progress("Compiling the model")
         with self._span("compile"):
             self.ctx.model = spec.compile()
         with self._span("make_data"):
@@ -455,6 +460,7 @@ class Engine:
                 # Stamps the endpoints this plugin registers with its address.
                 self.ctx.interface.producer = plugin.address
                 before = len(self.ctx.interface.all())
+                self._loading(plugin, "configure", "Configuring")
                 self._timed(plugin, "configure", plugin.configure, self.ctx)
                 # After its configure, so an endpoint's options read what configure resolved, and
                 # before the next plugin's: a bridge binds the interface in its own configure, and
@@ -812,6 +818,13 @@ class Engine:
             return
         for plugin in self._stepping[hook]:
             getattr(plugin, hook)(ctx)
+
+    def _loading(self, plugin: Plugin, hook: str, verb: str) -> None:
+        """Report a loading hook of *plugin* (:meth:`SimContext.report_progress`) when it has one."""
+        if self.ctx.progress is not None and getattr(type(plugin), hook) is not getattr(
+            Plugin, hook
+        ):
+            self.ctx.report_progress(f"{verb} {plugin.address}")
 
     def _timed(self, plugin: Plugin, hook: str, fn, *args) -> None:
         # Skip hooks the plugin did not override (no cost, keeps the timing table clean).

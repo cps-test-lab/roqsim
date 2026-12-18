@@ -61,6 +61,7 @@ schema)::
       occluders: null       # the moving geoms (globs) whose shadow is baked; when not set, what
                             #   hangs on a joint to the world does and what floats free does not
       moving_shadows: true  # the key light throws the shadow of what moves (off for software GL)
+      cache: true           # keep the composed bake in $XDG_CACHE_HOME/roqsim/composed, load it from there
       max_mb: 5.0           # the most the bake may take on disk; roqsim bake fails above it
 """
 
@@ -107,6 +108,11 @@ class BakedLightingPlugin(Plugin):
         "exclude": Field(list, default=None, doc="static geoms (glob) left unbaked"),
         "occluders": Field(list, default=None, doc="moving geoms (glob) whose shadow is baked"),
         "moving_shadows": Field(bool, default=True, doc="the key light throws what moves' shadow"),
+        "cache": Field(
+            bool,
+            default=True,
+            doc="keep the composed bake in the user's cache, and load it from there",
+        ),
         "max_mb": Field(
             float, default=5.0, minimum=0.0, unit="MB", doc="the bake's size cap on disk"
         ),
@@ -171,6 +177,7 @@ class BakedLightingPlugin(Plugin):
         t0 = time.perf_counter()
         c = self.config
         settings = self.bake_settings()
+        ctx.report_progress("Matching the world to its baked light")
         try:
             self.analysis, _ = analyse_spec(
                 spec,
@@ -243,6 +250,7 @@ class BakedLightingPlugin(Plugin):
         )
 
     def _compose(self, spec, ctx, meta: dict, verdict: dict, t0: float) -> None:
+        from ..bake import compose_cache
         from ..bake import fingerprint as fp
         from ..bake.compose import ComposeError, compose
 
@@ -257,6 +265,10 @@ class BakedLightingPlugin(Plugin):
                 self.root,
                 meta,
                 moving_shadows=bool(self.config.get("moving_shadows", True)),
+                cache_dir=compose_cache.default_dir() if self.config.get("cache", True) else None,
+                progress=lambda done, total: ctx.report_progress(
+                    "Composing the baked light", done, total
+                ),
             )
         except ComposeError as err:
             self._weaker(
@@ -292,5 +304,6 @@ class BakedLightingPlugin(Plugin):
                 "load_seconds": round(time.perf_counter() - t0, 3),
                 "compose_seconds": stats["seconds"],
                 "geoms": stats["geoms"],
+                "cache": stats["cache"],
             },
         )
