@@ -840,10 +840,12 @@ def test_a_second_load_draws_the_composed_bake_from_the_cache(tmp_path, monkeypa
     assert second == first
 
 
-@pytest.mark.parametrize("change", ["light map", "geometry"])
-def test_a_changed_input_composes_again(tmp_path, change):
+@pytest.mark.parametrize("change", ["light map", "geometry", "code"])
+def test_a_changed_input_composes_again(tmp_path, monkeypatch, change):
     """Any input the composition reads is in the cache's key: a light map's bytes, a prop moved by
-    less than makes the bake stale."""
+    less than makes the bake stale, and the code that composes it."""
+    from roqsim.bake import compose_cache
+
     world = write_world(tmp_path)
     root = synthetic_bake(world, light=0.8)
     assert _drawn(world)[1] == "miss"
@@ -856,6 +858,8 @@ def test_a_changed_input_composes_again(tmp_path, change):
         pixel = img.getpixel((0, 0))
         img.putpixel((0, 0), tuple(v ^ 1 for v in pixel) if isinstance(pixel, tuple) else pixel ^ 1)
         img.save(light)
+    elif change == "code":
+        monkeypatch.setattr(compose_cache, "code_digest", lambda: "another roqsim")
     else:
         # Below what makes the bake stale, and a different triangle to compose.
         xml = (tmp_path / "room.xml").read_text()

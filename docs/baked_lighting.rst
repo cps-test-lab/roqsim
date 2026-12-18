@@ -150,6 +150,7 @@ The keys
        occluders: [...]    # the moving geoms (globs) whose shadow is baked; see below
        moving_shadows: true
        max_mb: 5.0
+       cache: true         # keep the composed pages for the next load; not in the fingerprint
 
 Everything that changes the result is a key, so the world says how it was baked and the bake's
 fingerprint sees it; ``roqsim bake``'s flags (``--device``, ``--jobs``, ``--blender``) change none.
@@ -224,8 +225,8 @@ by every camera, viewer and render before a GL context opens, and ``roqsim check
 Composing is most of what loading a baked world costs, so the composed pages are kept in the user's
 cache (``$XDG_CACHE_HOME/roqsim/composed``, the eight most recently used) and the next load of the
 same world reads them back instead. The entry is keyed on a hash of every input the composition
-reads -- every file of the bake, each entity's triangles, UVs and materials, the textures they name
--- so a change to any of them composes again; ``cache: false`` composes every time and keeps nothing.
+reads -- every file of the bake, each entity's triangles, UVs and materials, the textures they name,
+and roqsim's own code that composes it -- so a change to any of them composes again; ``cache: false`` composes every time and keeps nothing.
 
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not
 declare it draws the bake (``baked_lighting`` in ``roqsim renderers describe``) is refused when the

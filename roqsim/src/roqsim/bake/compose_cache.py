@@ -19,6 +19,7 @@ saves time, it never decides what is drawn.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -32,8 +33,6 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-#: Bumped whenever what a composition makes of the same inputs changes, so no entry outlives it.
-FORMAT = 1
 #: The entries kept: those most recently used.
 KEEP = 8
 META = "composed.json"
@@ -69,12 +68,23 @@ class _Hash:
         return self._h.hexdigest()
 
 
+@functools.cache
+def code_digest() -> str:
+    """A hash of the bake package's source, the code a composition runs: an entry composed by
+    other code is never a hit, whatever its inputs."""
+    h = hashlib.blake2b(digest_size=20)
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        h.update(path.name.encode())
+        h.update(path.read_bytes())
+    return h.hexdigest()
+
+
 def key(root: Path, constants: dict, jobs, materials, textures) -> str:
-    """The key of a composition: a hash of every file of the bake at *root*, the *constants* that
-    shape it, and per job (an entity drawn) its layout and the triangles it reads, with every
-    material and the textures they name."""
+    """The key of a composition: a hash of the code that composes it (:func:`code_digest`), every
+    file of the bake at *root*, the *constants* that shape it, and per job (an entity drawn) its
+    layout and the triangles it reads, with every material and the textures they name."""
     h = _Hash()
-    h.text({"format": FORMAT, "constants": constants})
+    h.text({"code": code_digest(), "constants": constants})
     for path in sorted(p for p in Path(root).rglob("*") if p.is_file()):
         h.text(path.relative_to(root).as_posix())
         h.bytes(path.read_bytes())
