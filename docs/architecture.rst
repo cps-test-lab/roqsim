@@ -952,8 +952,8 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    physics thread at the next tick, and a worker that does not open or draw a batch a caller waits
    for within ``sim.render.timeout_s`` is named as hung (opening waits for the renderer's own
    ``open_timeout_s`` where that is longer: a renderer slow to start). ``sim.render.workers`` deals each
-   renderer's cameras to that many instances (a context and a thread each), one
-   camera's views together (a view's ``group``), so its passes of one snapshot arrive as one -- the
+   renderer's cameras to that many instances (a context each; a thread each off the physics thread
+   in ``async`` or with ``process``), one camera's views together (a view's ``group``), so its passes of one snapshot arrive as one -- the
    seam a second GPU or process goes behind, which no camera plugin sees. In ``sync`` the instances
    draw at once and the tick waits for all of them.
 -  **Instances in processes** (``sim.render.process``, :mod:`roqsim.render_process`). Several GL

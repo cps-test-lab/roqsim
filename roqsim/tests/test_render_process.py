@@ -381,3 +381,23 @@ def test_a_model_file_never_removed_goes_with_its_owner():
 
     gc.collect()
     assert not directory.exists()
+
+
+def test_a_render_process_running_another_roqsim_refuses_to_draw(tmp_path):
+    """The child imports roqsim from where roqsim's process does; were it another copy, it would
+    draw with other code, so it says so instead."""
+    import socket
+    import threading
+    from multiprocessing.connection import Connection
+
+    ours, theirs = socket.socketpair()
+    conn = Connection(ours.detach())
+    child = threading.Thread(target=render_process.main, args=(["-c", str(theirs.detach())],))
+    child.start()
+    try:
+        conn.send((str(tmp_path / "render_process.py"), None, [], {}, {}, "", "", []))
+        kind, message = conn.recv()
+    finally:
+        child.join(10)
+        conn.close()
+    assert kind == "error" and "one roqsim must be importable to both" in message

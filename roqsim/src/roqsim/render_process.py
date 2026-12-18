@@ -302,6 +302,8 @@ class ProcessRenderer(Renderer):
             "body_names": scene.body_names,
         }
         env = dict(os.environ)
+        # The child imports roqsim before anything else: from where this process does.
+        env["PYTHONPATH"] = os.pathsep.join(entry for entry in sys.path if entry)
         if self._raster_threads is not None:
             env["LP_NUM_THREADS"] = str(self._raster_threads)
         ours, theirs = socket.socketpair()
@@ -313,7 +315,7 @@ class ProcessRenderer(Renderer):
             )
         self._conn = Connection(ours.detach())
         self._conn.send(
-            (address, sys.path, self.settings, meta, path, self._shm.name, self._fields)
+            (__file__, address, sys.path, self.settings, meta, path, self._shm.name, self._fields)
         )
         self._answer("opened", max(OPEN_TIMEOUT_S, self._timeout_s))
 
@@ -508,7 +510,6 @@ def _free_shm() -> int | None:
 def _free_gpu_memory() -> int | None:
     """The free memory of the GPU with the least free, from ``nvidia-smi``; ``None`` where there is
     none to ask."""
-    import subprocess  # noqa: PLC0415
 
     exe = shutil.which("nvidia-smi")
     if exe is None:
@@ -584,10 +585,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     argv = sys.argv if argv is None else argv
     conn = Connection(int(argv[1]))
     try:
-        address, path, *args = conn.recv()
+        parent_file, address, path, *args = conn.recv()
     except EOFError:
         return
     try:
+        if Path(parent_file).resolve() != Path(__file__).resolve():
+            raise RuntimeError(
+                f"the render process runs roqsim from {Path(__file__).parent}, roqsim's process "
+                f"from {Path(parent_file).parent}: one roqsim must be importable to both"
+            )
         cls = load_class(address, path)
     except Exception:  # noqa: BLE001 -- reported to the parent, which raises it
         conn.send(("error", traceback.format_exc()))

@@ -1542,7 +1542,13 @@ class _Worker:
         self.opened = threading.Event()
         # On the physics thread, before the worker starts: the copy and the buffers read the model.
         # A renderer in a process of its own loads the model there, so no copy is made here.
-        self.scene = service.describe(name, private=not service.process, shard=shard)
+        in_child = (
+            service.process
+            and service.renderer_class(name)
+            .capabilities_for(service.settings.get(name, {}))
+            .in_process
+        )
+        self.scene = service.describe(name, private=not in_child, shard=shard)
         self.free = [mujoco.MjData(service.model) for _ in range(self.BUFFERS)]
         self.thread = threading.Thread(
             target=self._run, name=f"roqsim-render-{name}-{shard}", daemon=True
@@ -1670,8 +1676,9 @@ class RenderService:
         #: :attr:`workers` and :attr:`process` before the first batch (:meth:`_settle`).
         self._workers_setting = workers
         self._process_setting = process
-        #: How many instances of each renderer share its cameras: one context each, and one thread
-        #: each off the physics thread. Cameras are dealt to them in turn. Final once settled.
+        #: How many instances of each renderer share its cameras: one context each, and a thread
+        #: each off the physics thread in async mode or in processes. Cameras are dealt to them in
+        #: turn. Final once settled.
         self.workers = 1 if workers == "auto" else int(workers)
         #: Whether each instance draws in a process of its own (:mod:`roqsim.render_process`).
         self.process = process is True
@@ -1929,8 +1936,9 @@ class RenderService:
 
     def open_timeout_s(self, name: str) -> float:
         """How long renderer *name* may take to open: ``sim.render.timeout_s``, or its own where longer."""
-        own = self.renderer_class(name).open_timeout_s(self.settings.get(name, {}))
-        if self.process:
+        cls, settings = self.renderer_class(name), self.settings.get(name, {})
+        own = cls.open_timeout_s(settings)
+        if self.process and cls.capabilities_for(settings).in_process:
             own = max(float(own or 0.0), OPEN_TIMEOUT_S)
         return max(self.timeout_s, float(own)) if own is not None else self.timeout_s
 
@@ -2201,9 +2209,7 @@ class RenderService:
                 n, why = auto_workers(
                     max(len(groups[g]) for g in local),
                     child_bytes(self.model, software=gl.software_rendering()),
-                    state_bytes=0
-                    if process is False
-                    else state_layout(self.model, RUNTIME_MODEL_FIELDS)[1],
+                    state_bytes=state_layout(self.model, RUNTIME_MODEL_FIELDS)[1],
                 )
         if process == "auto":
             # Instances side by side draw in parallel only as processes; one alone stays here.
