@@ -67,7 +67,7 @@ from .mcap_format import RECORDING_SUFFIX, recording_path
 from .models import ModelError
 from .override_options import add_override_options, add_renderer_option, overrides_from_options
 from .plugin import PluginError
-from .rendering import GLBackendError, RenderLimitError
+from .rendering import GLBackendError, RenderLimitError, check_render_limits
 from .replay import is_recording
 from .runs import RUN_ENV, RunNames, check_run
 from .seed import resolve_seed
@@ -319,6 +319,8 @@ def adopt_world(viewer, engine: Engine, *, name: str | None = None) -> float:
     sim = viewer._get_sim()  # noqa: SLF001 — the only route to MuJoCo's in-place model load
     if sim is None:
         raise DisplayError("the viewer window was closed before the world finished loading")
+    # Before the window's own thread meets a model its renderer cannot hold.
+    check_render_limits(engine.ctx.model)
     started = time.perf_counter()
     sim.load(engine.ctx.model, engine.ctx.data, "")
     mujoco.mj_forward(engine.ctx.model, engine.ctx.data)

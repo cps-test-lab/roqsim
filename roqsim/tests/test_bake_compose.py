@@ -644,8 +644,8 @@ def test_a_bake_adds_a_texture_per_page_and_a_material_per_page_and_emission(tmp
 def test_what_collides_keeps_its_own_drawn_geom_and_the_rest_is_merged(tmp_path):
     """A geom of a thing something collides with -- the prop's drawn mesh too, when its collision
     shape is a geom of its own -- is drawn by a geom of its own, named for it; the things that collide
-    with nothing and are welded to the world are drawn by one merged geom per material, on the world
-    body."""
+    with nothing and are welded to the world are drawn by one merged geom per material and thing, on
+    the body the thing hangs from, and hidden with it."""
     panel_free = room(
         extra='<geom name="marking" type="box" size="0.3 0.05 0.002" pos="0 0.5 0.002" '
         'contype="0" conaffinity="0" rgba="1 1 0 1"/>'
@@ -679,9 +679,18 @@ def test_what_collides_keeps_its_own_drawn_geom_and_the_rest_is_merged(tmp_path)
             for g in range(m.ngeom)
             if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or "").startswith("baked_merged_")
         ]
-        assert merged and all(m.geom_bodyid[g] == 0 for g in merged)
+        strip = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "strip")
+        assert sorted({int(m.geom_bodyid[g]) for g in merged}) == [0, strip]
         assert all(m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0 for g in merged)
         assert all(m.geom_group[g] == WINDOW_GEOM_GROUP for g in merged)
+        from roqsim.context import Entity
+        from roqsim.presence import set_present
+
+        engine.ctx.entities.add(Entity(name="strip", kind="prop", body="strip"))
+        set_present(engine.ctx, engine.ctx.entities.get("strip"), False)
+        on_strip = [g for g in merged if m.geom_bodyid[g] == strip]
+        assert all(m.geom_group[g] != WINDOW_GEOM_GROUP for g in on_strip)  # hidden with the strip
+        assert all(m.geom_group[g] == WINDOW_GEOM_GROUP for g in merged if g not in on_strip)
     finally:
         engine.shutdown()
 

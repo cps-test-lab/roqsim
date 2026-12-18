@@ -98,3 +98,24 @@ def test_the_limits_are_where_mujoco_refuses(xml, limit):
     renderer.close()
     with pytest.raises(Exception, match="Maximum number"):
         mujoco.Renderer(past, 8, 8)
+
+
+def test_a_loading_window_refuses_a_world_it_cannot_hold_before_loading_it():
+    from roqsim.runner import adopt_world
+
+    loaded = []
+    window = SimpleNamespace(_get_sim=lambda: SimpleNamespace(load=lambda *a: loaded.append(a)))
+    model = mujoco.MjModel.from_xml_string(_crowded_xml(MAX_MATERIALS + 1))
+    engine = SimpleNamespace(ctx=SimpleNamespace(model=model, data=mujoco.MjData(model)))
+    with pytest.raises(RenderLimitError, match=f"{MAX_MATERIALS + 1} materials"):
+        adopt_world(window, engine)
+    assert loaded == []
+
+
+def test_a_scenario_window_says_the_limit_not_how_to_install_gl():
+    from roqsim import viewer
+
+    model = mujoco.MjModel.from_xml_string(_crowded_xml(MAX_MATERIALS + 1))
+    ctx = SimpleNamespace(model=model, data=mujoco.MjData(model))
+    with pytest.raises(RenderLimitError, match=f"{MAX_MATERIALS + 1} materials"):
+        viewer.PassiveViewer(ctx)

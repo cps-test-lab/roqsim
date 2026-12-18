@@ -216,7 +216,8 @@ side), and the entities of a page with the same emission share one material: MuJ
 at most 998 materials and 1000 textures, and a bake adds a handful whatever the number of its
 entities. What collides with nothing and never moves -- a thing whose geoms all collide with nothing,
 welded to the world, such as a suspended ceiling, its lights and the floor markings -- is drawn by one
-merged mesh per material, one draw call each; everything else a robot can touch keeps a drawn geom of
+merged mesh per material and thing it belongs to, on the thing's body, so it is hidden with the thing
+(presence); everything else a robot can touch keeps a drawn geom of
 its own, ``<geom>__baked``. A world with more materials or textures than the renderer holds is refused
 by every camera, viewer and render before a GL context opens, and ``roqsim check`` reports it.
 
