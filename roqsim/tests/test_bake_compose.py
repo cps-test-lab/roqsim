@@ -679,6 +679,10 @@ def test_what_collides_keeps_its_own_drawn_geom_and_the_rest_is_merged(tmp_path)
             for g in range(m.ngeom)
             if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) or "").startswith("baked_merged_")
         ]
+        from roqsim.bake.compose import merged_sources
+
+        drawn = sorted(g for sources in merged_sources(m).values() for g in sources)
+        assert drawn == sorted([gid("marking"), gid("strip_a")])
         strip = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "strip")
         assert sorted({int(m.geom_bodyid[g]) for g in merged}) == [0, strip]
         assert all(m.geom_contype[g] == 0 and m.geom_conaffinity[g] == 0 for g in merged)

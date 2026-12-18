@@ -174,7 +174,9 @@ Contacts and rays are those of the unbaked world: each baked geom keeps collidin
 meets it (it moves to geom group 3), and its bake is drawn by a visual mesh in the window group
 (``presence.WINDOW_GEOM_GROUP``), which rays pass. The visual mesh is recorded as drawing its geom
 (``roqsim.bake.compose.baked_sources``), so a segmentation camera's ``geoms:`` class that names the geom
-labels what the camera sees of it. A camera that draws only chosen groups
+labels what the camera sees of it. A merged mesh draws the geoms of one thing together and takes the
+class of the thing's body or entity; a ``geoms:`` class that names one of them alone is refused,
+saying so (``roqsim.bake.compose.merged_sources``). A camera that draws only chosen groups
 (``geomgroup:``) sees the bake only if group 5 is among them.
 
 Where the light comes from

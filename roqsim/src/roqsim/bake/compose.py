@@ -26,8 +26,9 @@ What the spec gets, per baked geom:
   :func:`baked_sources`), so what labels a geom by its name labels its drawn surface too;
 * the visual meshes of the things that collide with nothing and are welded to the world (a ceiling,
   its lights, floor markings; :func:`_mergeable`) are merged, one geom per material on the body
-  the thing's tree hangs from (``<prefix>_merged_<root>_<page>_<step>``), hidden with the thing:
-  the renderer draws them in one call each;
+  the thing's tree hangs from (``<prefix>_merged_<root body>_<page>_<step>``, recorded as drawing
+  its geoms, :func:`merged_sources`), hidden with the thing: the renderer draws them in one call
+  each;
 * the geom itself moved to group 3: it still collides and every ray still meets it, and it is no
   longer drawn by default, so sensing and contacts are those of the unbaked world;
 * the light sources glow (their material's emission 1); the world's lights are replaced by the rig;
@@ -95,23 +96,46 @@ class ComposeError(Exception):
 DRAWN_FOR_TEXT = "roqsim:baked_drawn_for"
 
 
+#: The geoms each merged mesh draws, ``{merged geom name: [[body, index in body], ...]}``.
+MERGED_FROM_TEXT = "roqsim:baked_merged_from"
+
+
+def _geom_at(model: mujoco.MjModel, text: str, body: str, index: int) -> int:
+    bid = 0 if body == "world" else mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
+    if bid < 0 or index >= int(model.body_geomnum[bid]):
+        raise ValueError(f"{text}: names {body!r}'s geom {index}, not in the model")
+    return int(model.body_geomadr[bid]) + int(index)
+
+
+def _text(model: mujoco.MjModel, name: str):
+    tid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXT, name)
+    if tid < 0:
+        return None
+    adr, size = int(model.text_adr[tid]), int(model.text_size[tid])
+    return json.loads(bytes(model.text_data[adr : adr + size]).split(b"\0", 1)[0].decode())
+
+
+def merged_sources(model: mujoco.MjModel) -> dict[int, list[int]]:
+    """The geoms each merged mesh of a baked world draws, ``{merged geom id: [source geom ids]}``;
+    empty for a world drawn unbaked or with nothing merged."""
+    out = {}
+    for mesh, sources in (_text(model, MERGED_FROM_TEXT) or {}).items():
+        mid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, mesh)
+        if mid < 0:
+            raise ValueError(f"{MERGED_FROM_TEXT}: no merged geom {mesh!r} in the model")
+        out[mid] = [_geom_at(model, MERGED_FROM_TEXT, body, index) for body, index in sources]
+    return out
+
+
 def baked_sources(model: mujoco.MjModel) -> dict[int, int]:
     """The geom each visual mesh of a baked world draws, ``{visual geom id: source geom id}``; empty
     for a world drawn unbaked."""
-    tid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXT, DRAWN_FOR_TEXT)
-    if tid < 0:
-        return {}
-    adr, size = int(model.text_adr[tid]), int(model.text_size[tid])
-    raw = bytes(model.text_data[adr : adr + size]).split(b"\0", 1)[0]
     out = {}
-    for visual, (body, index) in json.loads(raw.decode()).items():
+    for visual, (body, index) in (_text(model, DRAWN_FOR_TEXT) or {}).items():
         vid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, visual)
-        bid = 0 if body == "world" else mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
-        if vid < 0 or bid < 0 or index >= int(model.body_geomnum[bid]):
-            raise ValueError(
-                f"{DRAWN_FOR_TEXT}: {visual!r} names {body!r}'s geom {index}, not in the model"
-            )
-        out[vid] = int(model.body_geomadr[bid]) + int(index)
+        if vid < 0:
+            raise ValueError(f"{DRAWN_FOR_TEXT}: no visual geom {visual!r} in the model")
+        out[vid] = _geom_at(model, DRAWN_FOR_TEXT, body, index)
     return out
 
 
@@ -511,6 +535,7 @@ def compose(
     exposure = float(meta["exposure"])
     stats = {"entities": {}, "geoms": 0, "missing": []}
     drawn_for: dict[str, list] = {}
+    merged_from: dict[str, list] = {}
     replaced: dict[str, mujoco.MjsGeom] = {}
     # What each entity draws, matched to the world as it loads.
     jobs = []
@@ -732,7 +757,7 @@ def compose(
             if rec.key in merged:
                 root_id = int(analysis.model.body_rootid[analysis.model.geom_bodyid[rec.id]])
                 pooled.setdefault((root_id, tname), []).append(
-                    (cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows])
+                    (cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows], rec)
                 )
                 continue
             # Its visual mesh in its body's frame.
@@ -752,8 +777,10 @@ def compose(
             )
             drawn_for[gname] = [rec.body, rec.index_in_body]
     for (root_id, tname), parts in sorted(pooled.items()):
-        name = f"{prefix}_merged_{root_id}_{tname[len(prefix) + len('_atlas') :]}"
+        root_name = "world" if root_id == 0 else analysis.model.body(root_id).name
+        name = f"{prefix}_merged_{root_name}_{tname[len(prefix) + len('_atlas') :]}"
         pos, nrm, uv, flip = (np.concatenate([part[k] for part in parts]) for k in range(4))
+        merged_from[name] = sorted({(part[4].body, part[4].index_in_body) for part in parts})
         if root_id == 0:
             body = spec.worldbody
         else:
@@ -784,6 +811,10 @@ def compose(
         if text.name == DRAWN_FOR_TEXT:
             spec.delete(text)
     spec.add_text(name=DRAWN_FOR_TEXT, data=json.dumps(drawn_for, sort_keys=True))
+    for text in list(spec.texts):
+        if text.name == MERGED_FROM_TEXT:
+            spec.delete(text)
+    spec.add_text(name=MERGED_FROM_TEXT, data=json.dumps(merged_from, sort_keys=True))
     stats["seconds"] = round(time.perf_counter() - t0, 3)
     stats["textures_bytes_gpu"] = int(sum(w * h * 3 * 4 / 3 for w, h in page_dims))
     return stats
