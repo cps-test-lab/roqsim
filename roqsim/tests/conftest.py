@@ -32,6 +32,13 @@ def _no_gl_reexec(monkeypatch):
     monkeypatch.setenv("ROQSIM_GL_PRELOADED", "1")
 
 
+@pytest.fixture(autouse=True)
+def _private_cache(monkeypatch, tmp_path_factory):
+    """Each test's own ``XDG_CACHE_HOME``: what a test keeps in the user's cache (a composed bake, a
+    bake's passes) neither reaches the machine's cache nor another test."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("cache")))
+
+
 @pytest.fixture
 def make_engine():
     """Factory: build an Engine from a plugins list (dicts of ref/name/config).
