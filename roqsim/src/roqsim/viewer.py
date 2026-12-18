@@ -52,7 +52,13 @@ from . import env, keys, overlay
 from .exit_status import NO_GL
 from .gl import DEFAULT_MUJOCO_GL
 from .key_state import KeyState
-from .rendering import RUNTIME_MODEL_FIELDS, set_orbit_radius, walk_delta
+from .rendering import (
+    RUNTIME_MODEL_FIELDS,
+    RenderLimitError,
+    check_render_limits,
+    set_orbit_radius,
+    walk_delta,
+)
 from .window_branding import brand_window_async
 
 log = logging.getLogger(__name__)
@@ -561,8 +567,10 @@ def launch_viewer(
 
     MuJoCo runs the window on its own daemon threads and hands back only a ``Handle``, so an ordered
     shutdown has to get at those threads; diffing ``threading.enumerate()`` around the call is the way
-    to do that without reaching into ``mujoco.viewer`` internals. GL init failures propagate unchanged
-    -- callers decide whether to translate them into :class:`DisplayError` or fall back.
+    to do that without reaching into ``mujoco.viewer`` internals. A model the renderer cannot hold
+    raises :class:`roqsim.rendering.RenderLimitError` before the window opens; GL init failures
+    propagate unchanged -- callers decide whether to translate them into :class:`DisplayError` or
+    fall back.
 
     ``walk`` (default on) adds the arrow-key camera travel of :class:`WalkKeys`, chaining to
     ``key_callback`` when the caller passes one. The driver must call :func:`apply_viewer_keys` once
@@ -576,6 +584,8 @@ def launch_viewer(
     """
     import mujoco.viewer  # lazy: headless never needs a display
 
+    # MuJoCo opens the window's context on its own thread, where a model it cannot hold kills it.
+    check_render_limits(model)
     walker = WalkKeys(chain=key_callback) if walk else None
     if walker is not None:
         key_callback = walker.key_callback
@@ -833,6 +843,8 @@ class PassiveViewer:
     ):
         try:
             self._handle = launch_viewer(ctx.model, ctx.data, left_ui=left_ui, right_ui=right_ui)
+        except RenderLimitError:
+            raise
         except Exception as err:  # noqa: BLE001 — any GL init failure maps to the same guidance
             raise DisplayError(GL_HELP.format(err=err)) from err
         brand_window_async(ctx.model, name=name)
