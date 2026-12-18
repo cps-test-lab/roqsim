@@ -273,6 +273,12 @@ def select_raster_threads() -> int | None:
     return _threads_chosen
 
 
+def chosen_raster_threads() -> int | None:
+    """The ``LP_NUM_THREADS`` :func:`select_raster_threads` chose, or ``None`` where it chose none
+    (set by the user, opted out, or not run)."""
+    return _threads_chosen
+
+
 def raster_threads() -> int | None:
     """The rasteriser thread count in effect for llvmpipe (``LP_NUM_THREADS``), or ``None`` where it
     is unset and Mesa counts the CPUs itself."""

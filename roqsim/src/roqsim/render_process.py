@@ -14,7 +14,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""An in-process renderer drawn in a process of its own: ``sim.render.mode: process``.
+"""An in-process renderer drawn in a process of its own: ``sim.render.process``.
 
 Every instance of a renderer (``sim.render.workers``) gets a process with its own GL context, so the
 physics thread steps on while frames are drawn, and the instances draw side by side. In threads of
@@ -23,7 +23,8 @@ context in a thread draws slower than one alone, and more of them slower still, 
 separate processes draw in parallel.
 
 :class:`ProcessRenderer` stands in the render service's worker for the renderer it runs, and
-forwards the contract to a child process started with ``spawn``:
+forwards the contract to a child process, a fresh interpreter running this module
+(:func:`main`), which imports nothing of the script that started roqsim:
 
 * the model goes once, as an ``.mjb`` file the service writes (:class:`ModelFile`), which every
   child loads;
@@ -44,20 +45,24 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import logging
-import multiprocessing
 import os
 import shutil
+import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import traceback
 from collections.abc import Mapping, Sequence
-from multiprocessing import shared_memory
+from multiprocessing import resource_tracker, shared_memory
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import mujoco
 import numpy as np
 
+from . import gl
 from .render_api import (
     CameraRequest,
     Frame,
@@ -72,13 +77,6 @@ log = logging.getLogger(__name__)
 
 #: How long a child may take to load the model and open its renderer, and to answer a batch.
 OPEN_TIMEOUT_S = 300.0
-#: A child starts by importing the parent's ``__main__``; a script that starts the engine at import
-#: level, outside ``if __name__ == "__main__":``, would start it again there, which spawn refuses.
-_SPAWN_HINT = (
-    '; a script that starts roqsim must do so under `if __name__ == "__main__":`, '
-    "or set sim.render.process: false"
-)
-
 #: The share of the free host memory and of the free GPU memory ``workers: auto`` lets its
 #: instances take, each holding the model once.
 MEMORY_SHARE = 0.5
@@ -143,8 +141,9 @@ def _views(fields: Sequence[Field], buf) -> dict[str, np.ndarray]:
 class ModelFile:
     """The compiled model, written once as ``.mjb`` where every child process loads it from.
 
-    Under ``/dev/shm`` where there is one, so a child reads it from memory. Removed by
-    :meth:`remove`, which the service calls when it closes.
+    In the temporary directory (``TMPDIR``), not ``/dev/shm``: a container's ``/dev/shm`` is small
+    by default, and a baked model's textures do not fit it; each child reads the file once, at
+    open. Removed by :meth:`remove`, which the service calls when it closes.
     """
 
     def __init__(self, model: mujoco.MjModel) -> None:
@@ -156,8 +155,7 @@ class ModelFile:
     def get(self) -> str:
         with self._lock:
             if self.path is None:
-                base = "/dev/shm" if os.path.isdir("/dev/shm") else None  # noqa: S108
-                self._dir = tempfile.mkdtemp(prefix="roqsim-model-", dir=base)
+                self._dir = tempfile.mkdtemp(prefix="roqsim-model-")
                 self.path = os.path.join(self._dir, "model.mjb")
                 mujoco.mj_saveModel(self._model, self.path, None)
             return self.path
@@ -167,6 +165,11 @@ class ModelFile:
             if self._dir is not None:
                 shutil.rmtree(self._dir, ignore_errors=True)
             self._dir = self.path = None
+
+
+#: What the child runs: this module's :func:`main`, in a fresh interpreter that imports nothing of
+#: the script that started roqsim.
+_CHILD = "from roqsim.render_process import main; main()"
 
 
 def process_capabilities(caps: RendererCapabilities) -> RendererCapabilities:
@@ -191,6 +194,7 @@ class ProcessRenderer(Renderer):
         model_file: ModelFile,
         model_fields: Sequence[str],
         timeout_s: float,
+        raster_threads: int | None = None,
     ) -> None:
         super().__init__(None)
         self.name = name
@@ -200,7 +204,10 @@ class ProcessRenderer(Renderer):
         self._model_file = model_file
         self._model_fields = tuple(model_fields)
         self._timeout_s = float(timeout_s)
-        self._process = None
+        #: ``LP_NUM_THREADS`` of the child, where roqsim chose it: a software rasteriser's share of
+        #: the CPUs, so that the instances together start no more threads than there are CPUs.
+        self._raster_threads = raster_threads
+        self._process: subprocess.Popen | None = None
         self._conn = None
         self._shm: shared_memory.SharedMemory | None = None
         self._views: dict[str, np.ndarray] = {}
@@ -209,10 +216,15 @@ class ProcessRenderer(Renderer):
     def open(self, scene: SceneDescription) -> None:
         path = self._model_file.get()
         self._fields, size = state_layout(scene.model, self._model_fields)
-        self._shm = shared_memory.SharedMemory(create=True, size=size)
+        try:
+            self._shm = shared_memory.SharedMemory(create=True, size=size)
+        except OSError as err:
+            raise RenderError(
+                f"renderer {self.name!r}: no {size / 1e6:.1f} MB of shared memory for its process "
+                f"({err}); give the container a larger /dev/shm (docker --shm-size, a memory "
+                "emptyDir on Kubernetes) or set sim.render.process: false"
+            ) from err
         self._views = _views(self._fields, self._shm.buf)
-        ctx = multiprocessing.get_context("spawn")
-        self._conn, child = ctx.Pipe()
         meta = {
             "moving": scene.moving,
             "cameras": scene.cameras,
@@ -220,14 +232,18 @@ class ProcessRenderer(Renderer):
             "base_dir": scene.base_dir,
             "body_names": scene.body_names,
         }
-        self._process = ctx.Process(
-            target=serve,
-            args=(child, self.cls, self.settings, meta, path, self._shm.name, self._fields),
-            name=f"roqsim-render-{self.name}",
-            daemon=True,
-        )
-        self._process.start()
-        child.close()
+        env = dict(os.environ)
+        if self._raster_threads is not None:
+            env["LP_NUM_THREADS"] = str(self._raster_threads)
+        ours, theirs = socket.socketpair()
+        with theirs:
+            self._process = subprocess.Popen(  # noqa: S603 -- this interpreter, this module
+                [sys.executable, "-c", _CHILD, str(theirs.fileno())],
+                pass_fds=(theirs.fileno(),),
+                env=env,
+            )
+        self._conn = Connection(ours.detach())
+        self._conn.send((self.cls, self.settings, meta, path, self._shm.name, self._fields))
         self._answer("opened", max(OPEN_TIMEOUT_S, self._timeout_s))
 
     def render(self, snapshot: StateSnapshot, requests: Sequence[CameraRequest]) -> list[Frame]:
@@ -251,10 +267,10 @@ class ProcessRenderer(Renderer):
     def _answer(self, expected: str, timeout: float):
         deadline = time.monotonic() + timeout
         while not self._conn.poll(0.5):
-            if not self._process.is_alive():
+            if self._process.poll() is not None:
                 raise RenderError(
                     f"renderer {self.name!r}: its process ended (exit code "
-                    f"{self._process.exitcode}) without answering{_SPAWN_HINT}"
+                    f"{self._process.returncode}) without answering"
                 )
             if time.monotonic() > deadline:
                 raise RenderError(
@@ -263,9 +279,7 @@ class ProcessRenderer(Renderer):
         try:
             kind, value = self._conn.recv()
         except (EOFError, OSError) as err:
-            raise RenderError(
-                f"renderer {self.name!r}: its process closed the pipe{_SPAWN_HINT}"
-            ) from err
+            raise RenderError(f"renderer {self.name!r}: its process closed the pipe") from err
         if kind == "error":
             raise RenderError(f"renderer {self.name!r} failed in its process:\n{value}")
         if kind != expected:
@@ -282,10 +296,11 @@ class ProcessRenderer(Renderer):
                     conn.recv()
             conn.close()
         if process is not None:
-            process.join(timeout=10.0)
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=5.0)
+            try:
+                process.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5.0)
         shm, self._shm = self._shm, None
         self._views = {}
         if shm is not None:
@@ -302,6 +317,8 @@ def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
         model = mujoco.MjModel.from_binary_path(model_path)
         data = mujoco.MjData(model)
         shm = shared_memory.SharedMemory(name=shm_name)
+        # The parent owns the block: the child's resource tracker must not unlink it at exit.
+        resource_tracker.unregister(shm._name, "shared_memory")  # noqa: SLF001
         views = _views(fields, shm.buf)
         renderer = cls(settings)
         renderer.open(SceneDescription(model=model, private_model=True, **meta))
@@ -351,11 +368,42 @@ def model_bytes(model: mujoco.MjModel) -> int:
     return int(model.tex_data.nbytes + model.mesh_vert.nbytes * 3 + model.mesh_face.nbytes)
 
 
+#: Where a cgroup states this process's memory limit and use: v2, then v1.
+_CGROUP_MEMORY = (
+    ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+    ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+)
+
+
+def _cgroup_memory_free() -> int | None:
+    """What this process's cgroup still lets it take, or ``None`` without a limit."""
+    for limit_path, used_path in _CGROUP_MEMORY:
+        with contextlib.suppress(OSError, ValueError):
+            limit = Path(limit_path).read_text().strip()
+            if limit == "max":
+                return None
+            return max(0, int(limit) - int(Path(used_path).read_text().strip()))
+    return None
+
+
 def _available_memory() -> int | None:
+    """The memory this process can still take: the host's available memory, or less where its
+    cgroup's limit leaves less (a container's)."""
+    host = None
     with contextlib.suppress(OSError, ValueError):
         for line in Path("/proc/meminfo").read_text().splitlines():
             if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) * 1024
+                host = int(line.split()[1]) * 1024
+    group = _cgroup_memory_free()
+    known = [v for v in (host, group) if v is not None]
+    return min(known) if known else None
+
+
+def _free_shm() -> int | None:
+    """The free space of ``/dev/shm``, where :class:`ProcessRenderer` puts each instance's state."""
+    with contextlib.suppress(OSError):
+        st = os.statvfs("/dev/shm")  # noqa: S108
+        return st.f_bavail * st.f_frsize
     return None
 
 
@@ -387,19 +435,24 @@ def auto_workers(
     cores: int | None = None,
     memory: int | None = None,
     gpu_memory: int | None = None,
+    state_bytes: int = 0,
+    shm: int | None = None,
 ) -> tuple[int, str]:
     """How many instances ``sim.render.workers: auto`` draws with, and why.
 
     One per camera group (one camera's views go together), but no more than the cores left after
-    the physics thread's (:data:`CORES_KEPT`), nor than :data:`MEMORY_SHARE` of the free host memory
-    and of the free GPU memory holds, each instance holding the model once (*per_instance* bytes).
+    the physics thread's (:data:`CORES_KEPT`) of those this process may use (its affinity and its
+    cgroup's quota, :func:`roqsim.gl.cpu_budget`), nor than :data:`MEMORY_SHARE` of the free host memory
+    (within its cgroup's limit) and of the free GPU memory holds, each instance holding the model once (*per_instance* bytes).
+    Where each instance draws in a process, its state block of *state_bytes* must fit
+    :data:`MEMORY_SHARE` of the free ``/dev/shm`` too, which a container keeps small.
     A figure that cannot be read bounds nothing, and the reason says so.
     """
     if groups <= 1:
         return 1, f"{groups} camera group"
     bounds = {"camera groups": groups}
     unknown = []
-    cores = os.cpu_count() if cores is None else cores
+    cores = gl.cpu_budget() if cores is None else cores
     if cores:
         bounds["cores"] = max(1, cores - CORES_KEPT)
     else:
@@ -413,8 +466,27 @@ def auto_workers(
             unknown.append(label)
         else:
             bounds[label] = max(1, int(free * MEMORY_SHARE // per_instance))
+    if state_bytes > 0:
+        free = _free_shm() if shm is None else shm
+        if free is None:
+            unknown.append("/dev/shm")
+        else:
+            bounds["/dev/shm"] = max(1, int(free * MEMORY_SHARE // state_bytes))
     n = min(bounds.values())
     reason = "the least of " + ", ".join(f"{k} {v}" for k, v in bounds.items())
     if unknown:
         reason += f" ({', '.join(unknown)} not known, so not bounding)"
     return n, reason
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """The child's entry: the parent's end of the socket is the one argument, and its first message
+    says what to draw."""
+    argv = sys.argv if argv is None else argv
+    conn = Connection(int(argv[1]))
+    try:
+        args = conn.recv()
+    except EOFError:
+        return
+    serve(conn, *args)
+

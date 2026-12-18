@@ -32,7 +32,7 @@ from collections.abc import Collection, Mapping, Sequence
 import mujoco
 import numpy as np
 
-from . import raycast
+from . import gl, raycast
 from .conditions import of_model as conditions_of_model
 from .exit_status import NO_GL
 from .plugin import PluginError
@@ -61,7 +61,14 @@ from .render_api import (
     image_mismatch,
     validate_renderer_config,
 )
-from .render_process import OPEN_TIMEOUT_S, ModelFile, ProcessRenderer, auto_workers, model_bytes
+from .render_process import (
+    OPEN_TIMEOUT_S,
+    ModelFile,
+    ProcessRenderer,
+    auto_workers,
+    model_bytes,
+    state_layout,
+)
 from .scene_content import resolved_rgba
 
 _logger = logging.getLogger(__name__)
@@ -1952,8 +1959,16 @@ class RenderService:
         if self.process and cls.capabilities_for(settings).in_process:
             if self._model_file is None:
                 self._model_file = ModelFile(self.model)
+            # A software rasteriser's threads, where roqsim chose their count, are shared out.
+            chosen = gl.chosen_raster_threads()
             return ProcessRenderer(
-                name, cls, settings, self._model_file, RUNTIME_MODEL_FIELDS, self.timeout_s
+                name,
+                cls,
+                settings,
+                self._model_file,
+                RUNTIME_MODEL_FIELDS,
+                self.timeout_s,
+                raster_threads=None if chosen is None else max(1, chosen // self.workers),
             )
         return cls(settings)
 
@@ -2175,7 +2190,13 @@ class RenderService:
             if process is False or decorated or not local:
                 n, why = 1, "one: in one process a second GL context draws slower, not alongside"
             else:
-                n, why = auto_workers(max(len(groups[g]) for g in local), model_bytes(self.model))
+                n, why = auto_workers(
+                    max(len(groups[g]) for g in local),
+                    model_bytes(self.model),
+                    state_bytes=0
+                    if process is False
+                    else state_layout(self.model, RUNTIME_MODEL_FIELDS)[1],
+                )
         if process == "auto":
             # Instances side by side draw in parallel only as processes; one alone stays here.
             process = bool(local) and n > 1 and not decorated

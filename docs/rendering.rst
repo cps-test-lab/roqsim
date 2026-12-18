@@ -33,8 +33,10 @@ The lines a world writes
        components:
          - realsense_d435: {renderer: mujoco}   # this camera only: overrides sim.renderer
 
-A child process starts by importing the script that started roqsim, so a script that builds an
-``Engine`` itself does so under ``if __name__ == "__main__":`` -- or sets ``process: false``.
+``workers: auto`` counts what the process may use, so a container's limits bound it: the CPUs of
+its quota, the memory of its limit, and a small ``/dev/shm`` (each instance's state goes through a
+block there, of a few MB). The log line ``render service: N instance(s) ...`` says what it chose
+and why; ``workers: N`` sets the count.
 
 A renderer another package adds is chosen the same way: ``sim.renderer: splat`` draws every
 camera's view of a room captured as a Gaussian splat (:doc:`splat_rendering`).

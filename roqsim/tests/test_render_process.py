@@ -13,6 +13,9 @@ import dataclasses
 import logging
 import os
 import signal
+import subprocess
+import sys
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -131,7 +134,7 @@ def test_a_child_that_dies_fails_the_next_tick_naming_its_renderer():
         engine.step()
         renderer = next(iter(engine.ctx.render._workers.values())).renderer
         os.kill(renderer._process.pid, signal.SIGKILL)
-        renderer._process.join(10)
+        renderer._process.wait(10)
         with pytest.raises(RenderError, match="mujoco"):
             for _ in range(5):
                 engine.step()
@@ -144,10 +147,12 @@ def test_auto_is_one_instance_where_it_would_share_a_process(caplog):
     engine = _engine(mode="sync")
     try:
         engine.ctx.render._settle()
-        assert (engine.ctx.render.workers, engine.ctx.render.process) in ((1, False), (4, True))
+        service = engine.ctx.render
+        # As many as this machine allows, up to the four cameras; in processes only if more than one.
+        assert 1 <= service.workers <= 4 and service.process == (service.workers > 1)
     finally:
         engine.shutdown()
-    assert "render service:" in caplog.text
+    assert "render service:" in caplog.text and "camera groups 4" in caplog.text
 
 
 def test_auto_takes_the_least_of_groups_cores_and_memory_and_says_so(monkeypatch):
@@ -187,5 +192,81 @@ def test_process_true_refuses_a_camera_with_decorations():
         view.spec = dataclasses.replace(view.spec, decorated=True)
         with pytest.raises(RenderError, match="decorations"):
             engine.ctx.render._settle()
+    finally:
+        engine.shutdown()
+
+
+@GL
+def test_a_script_without_a_main_guard_draws_in_processes(tmp_path):
+    """The child is a fresh interpreter: it never imports the script that started roqsim, so a
+    script that builds its engine at import level is not started a second time."""
+    script = tmp_path / "unguarded.py"
+    script.write_text(
+        "from roqsim.config import load_config_from_dict\n"
+        "from roqsim.engine import Engine\n"
+        "cfg = load_config_from_dict({'sim': {'render': {'workers': 2, 'process': True}},\n"
+        f"    'components': [{{'{Path(__file__)}:Scene': {{}}}}]}})\n"
+        "engine = Engine(cfg)\n"
+        "engine.setup()\n"
+        "engine.reset()\n"
+        "for _ in range(3):\n"
+        "    engine.step()\n"
+        "assert engine.ctx.render.process\n"
+        "engine.shutdown()\n"
+        "print('drawn')\n"
+    )
+    out = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=300, check=False
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().endswith("drawn")
+
+
+def test_a_containers_limits_bound_auto(monkeypatch, tmp_path):
+    """In a container the cgroup's CPU quota, its memory limit and a small /dev/shm bound the
+    instances, not the node's cores and memory."""
+    gb = 1 << 30
+    limit, used = tmp_path / "memory.max", tmp_path / "memory.current"
+    limit.write_text(str(4 * gb))
+    used.write_text(str(gb))
+    monkeypatch.setattr(render_process, "_CGROUP_MEMORY", ((str(limit), str(used)),))
+    assert render_process._available_memory() <= 3 * gb
+    monkeypatch.setattr(render_process, "_available_memory", lambda: 3 * gb)
+    monkeypatch.setattr(render_process, "_free_gpu_memory", lambda: None)
+    monkeypatch.setattr(render_process.gl, "cpu_budget", lambda: 4)
+    n, why = auto_workers(8, gb // 4)
+    assert n == 2 and "cores 2" in why  # four CPUs of the quota, two kept
+    n, why = auto_workers(8, gb // 4, cores=16, state_bytes=8 << 20, shm=64 << 20)
+    assert n == 4 and "/dev/shm 4" in why  # half of a 64 MB /dev/shm, 8 MB a block
+
+
+def test_no_shared_memory_is_refused_with_what_to_do(monkeypatch):
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(render_process.shared_memory, "SharedMemory", full)
+    engine = _engine(mode="sync", workers=2, process=True)
+    try:
+        with pytest.raises(RenderError, match="shm-size"):
+            engine.step()
+    finally:
+        engine.shutdown()
+
+
+def test_a_software_rasterisers_threads_are_shared_out(monkeypatch):
+    """Where roqsim chose LP_NUM_THREADS, the instances together start no more threads than it."""
+    monkeypatch.setattr(render_process.gl, "chosen_raster_threads", lambda: 8)
+    engine = _engine(mode="sync", workers=4, process=True)
+    try:
+        engine.ctx.render._settle()
+        renderer = engine.ctx.render._construct("mujoco")
+        assert renderer._raster_threads == 2
+    finally:
+        engine.shutdown()
+    monkeypatch.setattr(render_process.gl, "chosen_raster_threads", lambda: None)
+    engine = _engine(mode="sync", workers=4, process=True)
+    try:
+        engine.ctx.render._settle()
+        assert engine.ctx.render._construct("mujoco")._raster_threads is None  # the user's own
     finally:
         engine.shutdown()
