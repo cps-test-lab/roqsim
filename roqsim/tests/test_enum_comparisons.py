@@ -18,10 +18,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 #: ``<name>.<model or data array> ==/!= mujoco.mjt<Enum>.<value>``, either way round, the array
-#: not indexed first.
-_ARRAY = r"\b\w+\.(geom|body|jnt|light|cam|site|actuator|sensor|tendon|eq|efc|contact)_\w+"
+#: not indexed first; a slice (``[:n]``) is an array still.
+_ARRAY = r"\b\w+\.(geom|body|jnt|light|cam|site|actuator|sensor|tendon|eq|efc|contact)_\w+(\[\s*:[^\]]*\])?"
 _ENUM = r"mujoco\.mjt\w+\.\w+"
-WHOLE_ARRAY = re.compile(rf"{_ARRAY}\s*[!=]=\s*{_ENUM}|{_ENUM}\s*[!=]=\s*{_ARRAY}\b(?!\s*\[)")
+WHOLE_ARRAY = re.compile(rf"{_ARRAY}\s*[!=]=\s*{_ENUM}|{_ENUM}\s*[!=]=\s*{_ARRAY}(?!\w|\s*\[)")
 
 
 def test_no_model_array_is_compared_with_an_enum_object():
