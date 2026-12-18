@@ -2176,7 +2176,6 @@ class RenderService:
         """
         if self._settled:
             return
-        self._settled = True
         groups: dict[str, list[str]] = {}
         for view in self.views:
             gs = groups.setdefault(view.renderer, [])
@@ -2239,6 +2238,8 @@ class RenderService:
             # Instances side by side draw in parallel only as processes; one alone stays here.
             process = bool(spread) and n > 1 and not held
         self.workers, self.process, self._spread = n, bool(process), frozenset(spread)
+        # Only now: a refusal above is raised again by the next batch.
+        self._settled = True
         for view in self.views:
             count = n if (view.renderer in spread or self._workers_setting != "auto") else 1
             view.shard = groups[view.renderer].index(view.group) % count

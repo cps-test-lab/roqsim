@@ -290,8 +290,8 @@ class ProcessRenderer(Renderer):
                 self._shm = None
             raise RenderError(
                 f"renderer {self.name!r}: no {size:,} bytes of shared memory for its process "
-                f"({err}); give the container a larger /dev/shm (docker --shm-size, a memory "
-                "emptyDir on Kubernetes) or set sim.render.process: false"
+                f"({err}); give the container a larger /dev/shm (docker --shm-size, a memory-backed "
+                "volume at /dev/shm) or set sim.render.process: false"
             ) from err
         self._views = _views(self._fields, self._shm.buf)
         meta = {

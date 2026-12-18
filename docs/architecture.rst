@@ -940,8 +940,8 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    and a consumer of the raw topic alone does not pay for the JPEG (or, for depth published as
    ``16UC1``, for the RVL of its ``compressedDepth`` companion -- an order dearer than the JPEG,
    since RVL has no C library behind it).
--  **Two modes** (``sim.render.mode``). ``sync``, the default, draws on the physics thread and the
-   tick waits for its frames: deterministic, and what lockstep (§10) requires -- a world with
+-  **Two modes** (``sim.render.mode``). ``sync``, the default, draws on the physics thread (or in
+   render processes, below) and the tick waits for its frames: deterministic, and what lockstep (§10) requires -- a world with
    ``sim.sync.enabled`` cannot ask for ``async``. ``async`` gives each renderer a worker thread that
    opens, drives and closes it (a GL context is thread-affine) and draws its own copy of the model,
    updated from each snapshot; the physics thread hands it the batch and steps on. A slot of one:
