@@ -881,3 +881,33 @@ def test_the_offset_can_be_set_without_being_read_as_a_drag(ctx):
     assert v.cam.azimuth == pytest.approx(90.0)
     cam.update(v)  # a second frame with nothing changed holds; no drift
     assert v.cam.azimuth == pytest.approx(90.0)
+
+
+class _SyncLog:
+    def __init__(self):
+        self.calls = []
+
+    def sync(self, state_only=False):
+        self.calls.append("state" if state_only else "full")
+
+
+def test_a_frame_syncs_the_state_alone_until_a_drawn_model_value_changes():
+    """A full sync copies the whole model into the window, which a large world cannot afford every
+    frame; a frame syncs the state alone, and fully at once when a value a camera draws changed."""
+    from roqsim.viewer import FrameSync
+
+    model = mujoco.MjModel.from_xml_string(
+        '<mujoco><worldbody><geom type="box" size="1 1 1"/><geom type="sphere" size="1"/>'
+        "</worldbody></mujoco>"
+    )
+    sync, handle = FrameSync(model), _SyncLog()
+    sync(handle)
+    sync(handle)
+    model.geom_group[1] = 3  # hidden, as presence hides an absent entity
+    sync(handle)
+    sync(handle)
+    model.geom_rgba[0, 0] = 0.25  # recoloured
+    sync(handle)
+    model.geom_margin[0] = 0.1  # not drawn: no full sync
+    sync(handle)
+    assert handle.calls == ["full", "state", "full", "state", "full", "state"]

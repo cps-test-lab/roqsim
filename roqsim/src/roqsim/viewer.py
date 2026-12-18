@@ -52,7 +52,13 @@ from . import env, keys, overlay
 from .exit_status import NO_GL
 from .gl import DEFAULT_MUJOCO_GL
 from .key_state import KeyState
-from .rendering import RenderLimitError, check_render_limits, set_orbit_radius, walk_delta
+from .rendering import (
+    RUNTIME_MODEL_FIELDS,
+    RenderLimitError,
+    check_render_limits,
+    set_orbit_radius,
+    walk_delta,
+)
 from .window_branding import brand_window_async
 
 log = logging.getLogger(__name__)
@@ -788,6 +794,32 @@ def setup_camera(handle, view: dict | None, ctx, *, preview: bool = False) -> Tr
     return None
 
 
+class FrameSync:
+    """Brings a window up to date with the run, once per drawn frame, at the cost of what changed.
+
+    MuJoCo's full ``sync`` copies the model into the window every time, which on a large world (a
+    baked one, thousands of meshes) takes longer than the physics of many steps and holds the run
+    below real time. The model's drawn values change at run time only in the fields a camera takes
+    with each frame (:data:`roqsim.rendering.RUNTIME_MODEL_FIELDS`: a geom shown, hidden or
+    recoloured), so a frame syncs the state alone, and syncs fully, at once, when one of those
+    fields differs from what the window was last given. The window then draws what the cameras do.
+    """
+
+    def __init__(self, model) -> None:
+        self.model = model
+        self._given: list | None = None
+
+    def __call__(self, handle) -> None:
+        current = [getattr(self.model, name) for name in RUNTIME_MODEL_FIELDS]
+        if self._given is not None and all(
+            np.array_equal(now, given) for now, given in zip(current, self._given, strict=True)
+        ):
+            handle.sync(state_only=True)
+            return
+        handle.sync()
+        self._given = [np.array(values) for values in current]
+
+
 class PassiveViewer:
     """A persistent passive viewer for a driver that doesn't own a ``with`` block.
 
@@ -817,6 +849,7 @@ class PassiveViewer:
             raise DisplayError(GL_HELP.format(err=err)) from err
         brand_window_async(ctx.model, name=name)
         self._camera = setup_camera(self._handle, view, ctx)
+        self._sync = FrameSync(ctx.model)
 
     def is_running(self) -> bool:
         return self._handle.is_running()
@@ -825,7 +858,7 @@ class PassiveViewer:
         if self._camera is not None:
             self._camera.update(self._handle)
         apply_viewer_keys(self._handle)
-        self._handle.sync()
+        self._sync(self._handle)
 
     def close(self) -> None:
         close_viewer(self._handle)
