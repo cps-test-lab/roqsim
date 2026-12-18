@@ -150,6 +150,7 @@ The keys
        occluders: [...]    # the moving geoms (globs) whose shadow is baked; see below
        moving_shadows: true
        max_mb: 5.0
+       cache: true         # keep the composed pages for the next load; not in the fingerprint
 
 Everything that changes the result is a key, so the world says how it was baked and the bake's
 fingerprint sees it; ``roqsim bake``'s flags (``--device``, ``--jobs``, ``--blender``) change none.
@@ -173,7 +174,9 @@ Contacts and rays are those of the unbaked world: each baked geom keeps collidin
 meets it (it moves to geom group 3), and its bake is drawn by a visual mesh in the window group
 (``presence.WINDOW_GEOM_GROUP``), which rays pass. The visual mesh is recorded as drawing its geom
 (``roqsim.bake.compose.baked_sources``), so a segmentation camera's ``geoms:`` class that names the geom
-labels what the camera sees of it. A camera that draws only chosen groups
+labels what the camera sees of it. A merged mesh draws the geoms of one thing together and takes the
+class of the thing's body or entity; a ``geoms:`` class that names one of them alone is refused,
+saying so (``roqsim.bake.compose.merged_sources``). A camera that draws only chosen groups
 (``geomgroup:``) sees the bake only if group 5 is among them.
 
 Where the light comes from
@@ -210,6 +213,22 @@ layout, as the classic renderer's composition does, multiplies the indirect ligh
 colour from the chroma map, and lights directly with the world's lights where they stand for the baked
 sources -- and a glTF export can carry the same files: each is an adapter over this format, not a
 rebake. The format is documented in ``python -m pydoc roqsim.bake.store``.
+
+For the classic renderer the composed textures are tiles of a few atlas pages (at most 4096 texels a
+side), and the entities of a page with the same emission share one material: MuJoCo's renderer holds
+at most 998 materials and 1000 textures, and a bake adds a handful whatever the number of its
+entities. What collides with nothing and never moves -- a thing whose geoms all collide with nothing,
+welded to the world, such as a suspended ceiling, its lights and the floor markings -- is drawn by one
+merged mesh per material and thing it belongs to, on the thing's body, so it is hidden with the thing
+(presence); everything else a robot can touch keeps a drawn geom of
+its own, ``<geom>__baked``. A world with more materials or textures than the renderer holds is refused
+by every camera, viewer and render before a GL context opens, and ``roqsim check`` reports it.
+
+Composing is most of what loading a baked world costs, so the composed pages are kept in the user's
+cache (``$XDG_CACHE_HOME/roqsim/composed``, the eight most recently used) and the next load of the
+same world reads them back instead. The entry is keyed on a hash of every input the composition
+reads -- every file of the bake, each entity's triangles, UVs and materials, the textures they name,
+and roqsim's own code that composes it -- so a change to any of them composes again; ``cache: false`` composes every time and keeps nothing.
 
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not
 declare it draws the bake (``baked_lighting`` in ``roqsim renderers describe``) is refused when the

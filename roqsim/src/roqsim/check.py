@@ -304,6 +304,21 @@ def check_world(target: str, overrides: dict | None = None, instants: bool = Tru
         report["warnings"].extend(rate_snap_warnings(report["world"]["endpoints"]))
         report["derived"], flex_warnings = _derive(engine)
         report["warnings"].extend(_warning(**warning) for warning in flex_warnings)
+        # A world MuJoCo's renderer cannot hold loads and steps, and then no camera, viewer or
+        # render of it opens.
+        from roqsim.rendering import render_limit_problems
+
+        limits = render_limit_problems(engine.ctx.model)
+        if limits:
+            report["problems"].extend(
+                _problem(
+                    "configure",
+                    f"{problem}: no camera, viewer or render of this world can open",
+                    hint="share materials and textures between the world's models, or leave some out",
+                )
+                for problem in limits
+            )
+            return report
         report["ok"] = True
         if instants:
             # Last, on the engine already set up: everything above describes the reset state, and
