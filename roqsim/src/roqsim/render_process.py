@@ -363,9 +363,19 @@ def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
 # -- sim.render.workers: auto --------------------------------------------------------------------
 
 
+#: What a child holds besides the model: the interpreter, MuJoCo, NumPy and the GL driver.
+CHILD_BASE_BYTES = 640 << 20
+
+
 def model_bytes(model: mujoco.MjModel) -> int:
     """What one instance holds of the model: its textures and meshes, which a renderer uploads."""
     return int(model.tex_data.nbytes + model.mesh_vert.nbytes * 3 + model.mesh_face.nbytes)
+
+
+def child_bytes(model: mujoco.MjModel, *, software: bool) -> int:
+    """The host memory one child takes: the model it loads, once more where a software rasteriser
+    keeps the uploaded textures in host memory too, and :data:`CHILD_BASE_BYTES`."""
+    return model_bytes(model) * (2 if software else 1) + CHILD_BASE_BYTES
 
 
 #: Where a cgroup states this process's memory limit and use: v2, then v1.
@@ -376,13 +386,30 @@ _CGROUP_MEMORY = (
 
 
 def _cgroup_memory_free() -> int | None:
-    """What this process's cgroup still lets it take, or ``None`` without a limit."""
+    """What this process's cgroup still lets it take, or ``None`` without a limit.
+
+    Its use is what cannot be reclaimed (``anon`` and ``shmem`` of ``memory.stat``), not
+    ``memory.current``, which counts the page cache of every file just read and so moves with it.
+    """
     for limit_path, used_path in _CGROUP_MEMORY:
         with contextlib.suppress(OSError, ValueError):
             limit = Path(limit_path).read_text().strip()
-            if limit == "max":
+            if limit == "max" or int(limit) >= 1 << 60:  # v1 states no limit as a huge number
                 return None
-            return max(0, int(limit) - int(Path(used_path).read_text().strip()))
+            used = _cgroup_unreclaimable(Path(limit_path).with_name("memory.stat"))
+            if used is None:
+                used = int(Path(used_path).read_text().strip())
+            return max(0, int(limit) - used)
+    return None
+
+
+def _cgroup_unreclaimable(stat: Path) -> int | None:
+    """``anon`` + ``shmem`` of a v2 ``memory.stat`` (``total_rss`` + ``total_shmem`` in v1)."""
+    with contextlib.suppress(OSError, ValueError):
+        values = dict(line.split() for line in stat.read_text().splitlines() if line.strip())
+        for keys in (("anon", "shmem"), ("total_rss", "total_shmem")):
+            if all(k in values for k in keys):
+                return sum(int(values[k]) for k in keys)
     return None
 
 
@@ -443,7 +470,8 @@ def auto_workers(
     One per camera group (one camera's views go together), but no more than the cores left after
     the physics thread's (:data:`CORES_KEPT`) of those this process may use (its affinity and its
     cgroup's quota, :func:`roqsim.gl.cpu_budget`), nor than :data:`MEMORY_SHARE` of the free host memory
-    (within its cgroup's limit) and of the free GPU memory holds, each instance holding the model once (*per_instance* bytes).
+    (within its cgroup's limit) and of the free GPU memory holds, an instance taking *per_instance*
+    bytes of each (:func:`child_bytes`).
     Where each instance draws in a process, its state block of *state_bytes* must fit
     :data:`MEMORY_SHARE` of the free ``/dev/shm`` too, which a container keeps small.
     A figure that cannot be read bounds nothing, and the reason says so.
@@ -489,4 +517,3 @@ def main(argv: Sequence[str] | None = None) -> None:
     except EOFError:
         return
     serve(conn, *args)
-

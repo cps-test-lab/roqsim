@@ -270,3 +270,30 @@ def test_a_software_rasterisers_threads_are_shared_out(monkeypatch):
         assert engine.ctx.render._construct("mujoco")._raster_threads is None  # the user's own
     finally:
         engine.shutdown()
+
+
+def test_a_cgroup_counts_what_it_cannot_reclaim_not_its_page_cache(monkeypatch, tmp_path):
+    gb = 1 << 30
+    (tmp_path / "memory.max").write_text(str(8 * gb))
+    (tmp_path / "memory.current").write_text(str(7 * gb))  # most of it page cache
+    (tmp_path / "memory.stat").write_text(f"anon {2 * gb}\nfile {5 * gb}\nshmem {gb}\n")
+    monkeypatch.setattr(
+        render_process,
+        "_CGROUP_MEMORY",
+        ((str(tmp_path / "memory.max"), str(tmp_path / "memory.current")),),
+    )
+    assert render_process._cgroup_memory_free() == 5 * gb
+    (tmp_path / "memory.max").write_text("max")
+    assert render_process._cgroup_memory_free() is None
+
+
+def test_a_child_on_a_software_rasteriser_holds_the_model_twice():
+    model = mujoco.MjModel.from_xml_string(
+        "<mujoco><asset><texture name='t' type='2d' builtin='checker' width='512' height='512'/>"
+        "</asset><worldbody><geom size='1'/></worldbody></mujoco>"
+    )
+    base = render_process.CHILD_BASE_BYTES
+    gpu = render_process.child_bytes(model, software=False)
+    cpu = render_process.child_bytes(model, software=True)
+    assert gpu - base == render_process.model_bytes(model) > 0
+    assert cpu - base == 2 * (gpu - base)

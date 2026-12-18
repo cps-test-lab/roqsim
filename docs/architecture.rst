@@ -971,8 +971,10 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    keeps such a world in one process. ``workers: auto``
    (:func:`~roqsim.render_process.auto_workers`) takes the least of the camera groups, the CPUs the
    process may use less two (its affinity and its cgroup's quota), and the instances half the free
-   host memory (within its cgroup's limit), half the free GPU memory and half the free
-   ``/dev/shm`` hold; it is one for a single group, a world drawing decorations or renderers that
+   host memory (within its cgroup's limit, counting what it cannot reclaim, not its page cache),
+   half the free GPU memory and half the free ``/dev/shm`` hold -- a child taking the model's
+   textures and meshes, twice on a software rasteriser, which keeps them in host memory too, and
+   a fixed base (:func:`~roqsim.render_process.child_bytes`); it is one for a single group, a world drawing decorations or renderers that
    are not in-process (a socket renderer's server is one), and the service logs the count and its
    reason. So it fits a container as it is: no flag, no larger ``/dev/shm``. A child that dies
    fails the next batch, naming its renderer.

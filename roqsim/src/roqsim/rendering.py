@@ -66,7 +66,7 @@ from .render_process import (
     ModelFile,
     ProcessRenderer,
     auto_workers,
-    model_bytes,
+    child_bytes,
     state_layout,
 )
 from .scene_content import resolved_rgba
@@ -2192,7 +2192,7 @@ class RenderService:
             else:
                 n, why = auto_workers(
                     max(len(groups[g]) for g in local),
-                    model_bytes(self.model),
+                    child_bytes(self.model, software=gl.software_rendering()),
                     state_bytes=0
                     if process is False
                     else state_layout(self.model, RUNTIME_MODEL_FIELDS)[1],
