@@ -551,7 +551,9 @@ class FrankaFCIPlugin(Plugin):
         )
         friction = np.zeros(7)
         if d.nefc:
-            rows = np.nonzero(d.efc_type[: d.nefc] == mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF)[0]
+            rows = np.nonzero(
+                d.efc_type[: d.nefc] == int(mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF)
+            )[0]
             index = {int(dof): k for k, dof in enumerate(dofs)}
             for r in rows:
                 k = index.get(int(d.efc_id[r]))
