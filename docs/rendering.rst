@@ -22,8 +22,9 @@ The lines a world writes
                              # auto: the least of camera groups, cores, host and GPU memory (logged)
        process: auto         # true: each instance of a renderer that declares it (MuJoCo's does)
                              # draws in a child process
-                             # auto: so when there is more than one instance and no camera draws
-                             # decorations; sync still waits for every instance before it steps on
+                             # auto: so when there is more than one instance and no view draws
+                             # decorations or looks through an MjvCamera object; sync still waits
+                             # for every instance before it steps on
        timeout_s: 60         # how long a worker may take to open or to draw a batch waited for
      renderers:              # one settings block per renderer, validated by that renderer
        mujoco: {atlas: true} # `roqsim renderers describe mujoco` lists its keys

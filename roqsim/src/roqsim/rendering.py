@@ -2195,12 +2195,24 @@ class RenderService:
             if self.renderer_class(name).capabilities_for(self.settings.get(name, {})).processes
             and class_address(self.renderer_class(name)) is not None
         ]
-        decorated = any(v.spec.decorated for v in self.views if v.renderer in spread)
+        # What cannot cross to a child: a caller's decorations (callables) and a MuJoCo camera
+        # object (``MjvCamera``), which the view holds in roqsim's process.
+        held = next(
+            (
+                f"view {v.id!r} draws decorations"
+                if v.spec.decorated
+                else f"view {v.id!r} looks through an MjvCamera object"
+                for v in self.views
+                if v.renderer in spread
+                and (v.spec.decorated or isinstance(v.spec.mujoco_camera, mujoco.MjvCamera))
+            ),
+            None,
+        )
         process = self._process_setting
-        if process is True and decorated:
+        if process is True and held:
             raise RenderError(
-                "sim.render.process: true, but a camera draws decorations, which are drawn in "
-                "roqsim's process only"
+                f"sim.render.process: true, but {held}, which a process of its own cannot be "
+                "given: set sim.render.process: false"
             )
         for name in local if process is True else ():
             if class_address(self.renderer_class(name)) is None:
@@ -2215,7 +2227,7 @@ class RenderService:
                 )
         n, why = self.workers, "sim.render.workers"
         if self._workers_setting == "auto":
-            if process is False or decorated or not spread:
+            if process is False or held or not spread:
                 n, why = 1, "one: in one process a second GL context draws slower, not alongside"
             else:
                 n, why = auto_workers(
@@ -2225,7 +2237,7 @@ class RenderService:
                 )
         if process == "auto":
             # Instances side by side draw in parallel only as processes; one alone stays here.
-            process = bool(spread) and n > 1 and not decorated
+            process = bool(spread) and n > 1 and not held
         self.workers, self.process, self._spread = n, bool(process), frozenset(spread)
         for view in self.views:
             count = n if (view.renderer in spread or self._workers_setting != "auto") else 1

@@ -196,6 +196,31 @@ def test_process_true_refuses_a_camera_with_decorations():
         engine.shutdown()
 
 
+def test_a_view_through_an_mjvcamera_object_keeps_the_world_in_one_process():
+    """A free camera object lives in roqsim's process and cannot cross to a child: ``auto`` keeps
+    the world here, and ``process: true`` refuses it by the view's name."""
+
+    def free_camera(engine):
+        view = engine.ctx.render.views[0]
+        view.spec = dataclasses.replace(view.spec, mujoco_camera=mujoco.MjvCamera())
+        return view.id
+
+    engine = _engine(mode="sync")
+    try:
+        free_camera(engine)
+        engine.ctx.render._settle()
+        assert (engine.ctx.render.workers, engine.ctx.render.process) == (1, False)
+    finally:
+        engine.shutdown()
+    engine = _engine(mode="sync", workers=2, process=True)
+    try:
+        name = free_camera(engine)
+        with pytest.raises(RenderError, match=f"{name}.*MjvCamera"):
+            engine.ctx.render._settle()
+    finally:
+        engine.shutdown()
+
+
 @GL
 def test_a_script_without_a_main_guard_draws_in_processes(tmp_path):
     """The child is a fresh interpreter: it never imports the script that started roqsim, so a

@@ -334,7 +334,15 @@ class ProcessRenderer(Renderer):
                 np.copyto(self._views[f.name], snapshot.model_values[f.name[len("model/") :]])
             else:
                 np.copyto(self._views[f.name], getattr(data, f.name))
-        self._conn.send(("render", float(data.time), snapshot.sim_time, snapshot.step, requests))
+        try:
+            self._conn.send(
+                ("render", float(data.time), snapshot.sim_time, snapshot.step, requests)
+            )
+        except OSError as err:
+            raise RenderError(
+                f"renderer {self.name!r}: its process ended (exit code {self._process.poll()}) "
+                "before this batch"
+            ) from err
         return self._answer("frames", self._timeout_s)
 
     def _answer(self, expected: str, timeout: float):
