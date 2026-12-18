@@ -1457,8 +1457,6 @@ class RenderView:
         self.pose: tuple[np.ndarray, np.ndarray] | None = None
         self._frame: Frame | None = None
         self._fresh = False
-        #: The tick (:attr:`RenderService.ticks`) that last put this view in a batch.
-        self._posted = -1
 
     @property
     def id(self) -> str:
@@ -1468,12 +1466,6 @@ class RenderView:
     def frame(self) -> Frame | None:
         """The newest frame delivered to this view, taken or not."""
         return self._frame
-
-    def posted_this_tick(self) -> bool:
-        """Whether the service's latest tick put this view in a batch. Its frame is then on its way:
-        drawn by the time ``post_step`` reads it in ``sync`` mode, a step or more later in ``async``,
-        and a camera waits for it rather than drawing the same state again."""
-        return self._posted == self.service.ticks
 
     def take(self) -> Frame | None:
         """The newest frame delivered since the last ``take``, else ``None``.
@@ -1492,12 +1484,10 @@ class RenderView:
         self._fresh = True
 
     def clear(self) -> None:
-        """Forget the frames and the tick that last posted this view: a reset restarts sim time, and
-        an old frame would carry a future stamp."""
+        """Forget the frames: a reset restarts sim time, and an old frame would carry a future stamp."""
         with self.service._lock:
             self._frame = None
             self._fresh = False
-            self._posted = -1
 
 
 class _Job:
@@ -1688,8 +1678,6 @@ class RenderService:
         #: Batches and frames since construction; ``dropped`` counts stale batches an ``async``
         #: worker never drew because a newer one replaced them.
         self.stats = {"batches": 0, "frames": 0, "ticks": 0, "dropped": 0}
-        #: Ticks taken; a view remembers the one that last put it in a batch.
-        self.ticks = 0
 
     @classmethod
     def for_config(cls, model: mujoco.MjModel, config, logger=None) -> RenderService:
@@ -2052,7 +2040,6 @@ class RenderService:
     def tick(self, data: mujoco.MjData) -> int:
         """Render every view due now; the engine calls it after the physics step. Returns how many."""
         self.stats["ticks"] += 1
-        self.ticks += 1
         due = []
         for view in self.views:
             if view.wants is None:
@@ -2060,7 +2047,6 @@ class RenderService:
             images = view.wants()
             if images:
                 due.append((view, images))
-                view._posted = self.ticks
         if not due:
             return 0
         self._render(due, data, wait=False)
