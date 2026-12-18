@@ -313,6 +313,9 @@ class ProcessRenderer(Renderer):
                 [sys.executable, "-P", "-c", _CHILD, str(theirs.fileno())],
                 pass_fds=(theirs.fileno(),),
                 env=env,
+                # Out of roqsim's process group: a Ctrl-C or SIGTERM to the group asks roqsim to
+                # stop cleanly, and roqsim closes its children; they end at its socket's EOF.
+                start_new_session=True,
             )
         self._conn = Connection(ours.detach())
         self._conn.send(

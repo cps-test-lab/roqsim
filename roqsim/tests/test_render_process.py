@@ -196,6 +196,20 @@ def test_process_true_refuses_a_camera_with_decorations():
         engine.shutdown()
 
 
+@GL
+def test_a_signal_to_roqsims_process_group_does_not_reach_its_render_processes():
+    """A Ctrl-C or SIGTERM to the group is roqsim's to answer by stopping cleanly; a child it
+    reached would end mid-tick and fail the run."""
+    engine = _engine(mode="sync", workers=2, process=True)
+    try:
+        engine.step()
+        children = [w.renderer._process for w in engine.ctx.render._workers.values()]
+        assert len(children) == 2
+        assert all(os.getpgid(c.pid) != os.getpgid(0) for c in children)
+    finally:
+        engine.shutdown()
+
+
 def test_a_view_through_an_mjvcamera_object_keeps_the_world_in_one_process():
     """A free camera object lives in roqsim's process and cannot cross to a child: ``auto`` keeps
     the world here, and ``process: true`` refuses it by the view's name."""
