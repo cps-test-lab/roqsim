@@ -289,6 +289,25 @@ def test_nothing_is_read_per_step_until_someone_subscribes(uri):
         assert run.tank.reads - reads <= 1, "still read after the subscriber left"
 
 
+def test_a_subscription_claims_its_endpoint_while_it_lasts(uri):
+    # A producer that works only when asked (an on_demand camera) asks for a claim or a transport
+    # subscriber; with no other transport, the subscription must be that claim.
+    with Sim(uri) as run, Client(uri) as sim:
+        bridge = next(p for p in run.engine.plugins if isinstance(p, IpcBridge))
+        level = bridge._paths["box/tank/level"]
+        report = bridge._paths["box/tank/report"]
+        assert level.claims == 0
+        with sim.subscribe("box/tank/lev") as sub:
+            deadline = time.monotonic() + 5
+            while level.claims == 0 and time.monotonic() < deadline:
+                sub.get(timeout=0.1)
+            assert level.claims == 1 and report.claims == 0
+        deadline = time.monotonic() + 5
+        while level.claims and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert level.claims == 0, "still claimed after the subscriber left"
+
+
 def test_pause_step_n_and_resume(uri):
     with Sim(uri) as run, Client(uri) as sim:
         paused = sim.pause()

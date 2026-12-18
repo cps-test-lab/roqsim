@@ -6,6 +6,7 @@ import threading
 
 from roqsim.config import load_config_from_dict
 from roqsim.engine import Engine
+from roqsim.plugin import Plugin
 
 
 def _dummy_engine(n=1, size=0.1, profile=False):
@@ -27,6 +28,33 @@ def test_dummy_builds_nonempty_model_and_counts_hooks():
     assert counts["on_reset"] == 1
     engine.shutdown()
     assert engine.ctx.blackboard.get("dummy_counts::d0")["shutdown"] == 1
+
+
+class _Still(Plugin):
+    """A plugin that does nothing per step, and counts each time a step looks it up for a hook."""
+
+    asked = 0
+
+    def __getattribute__(self, name):
+        if name in ("pre_step", "post_step"):
+            type(self).asked += 1
+        return super().__getattribute__(name)
+
+
+def test_a_step_asks_only_the_plugins_that_step():
+    # A world of furniture has hundreds of plugins with nothing to do per step: a step runs the
+    # hooks of the plugins that override them and leaves the rest alone.
+    _Still.asked = 0
+    cfg = load_config_from_dict({"sim": {}, "components": [{"dummy": {}, "name": "d0"}]})
+    stepper = Engine(cfg).plugins[0]
+    engine = Engine(cfg, plugins=[stepper, *(_Still({}, name=f"s{i}") for i in range(50))])
+    engine.setup()
+    engine.reset()
+    for _ in range(5):
+        engine.step()
+    assert engine.ctx.blackboard.get("dummy_counts::d0")["pre_step"] == 5
+    assert _Still.asked == 0
+    engine.shutdown()
 
 
 def test_timing_report_populated():

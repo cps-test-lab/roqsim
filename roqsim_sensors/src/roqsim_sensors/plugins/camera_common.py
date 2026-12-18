@@ -633,9 +633,11 @@ class CameraPlugin(Plugin):
 
     def post_step(self, ctx: SimContext) -> None:
         frames = self._take()
-        if frames is None and self._due(ctx):
-            # Nothing ticked this camera's views -- a harness driving plugins by hand rather than
-            # an engine -- so render now, through the same service, as a tick would have.
+        if frames is None and self._due(ctx) and self._plan_at != ctx.sim_time:
+            # Nothing ticked this camera's views at this state -- a harness driving plugins by hand
+            # rather than an engine -- so render now, through the same service, as a tick would
+            # have. A state the tick planned has its frame on the way (a step or more later under
+            # `sim.render.mode: async`); drawing it here too would draw it twice and wait for it.
             self.capture(ctx)
             return
         if frames is not None:
