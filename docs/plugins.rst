@@ -878,6 +878,13 @@ and the world for a thing that moves with none, also tells the model where its b
 ``give_way`` reads which way to give way from that, and from where the other is and how it moves,
 never from its preferred velocity, and ``orca`` ignores it.
 
+A mover that perceives and is steered by a model **looks before it sets off** from a hold its
+model kept it in. Held, it drifts as its model moves it and faces where it drifts, which can turn
+its back on what it gave way to for longer than ``memory``. Leaving by a way more than ``fov`` off
+its heading, it first turns on the spot to that way and walks once the way has been in view for
+``reaction``, as a person turns and looks before stepping off; a way it already sees, it leaves by
+at once. A mover on its route, steered by no model, is not held so.
+
 .. code-block:: yaml
 
    perception:

@@ -637,6 +637,10 @@ class NavigatorPlugin(Plugin):
         self._last_pose: tuple[float, np.ndarray] | None = None
         #: The speed the probe's pace has reached (m/s), or ``None`` while nothing paces it.
         self._paced_speed: float | None = None
+        #: Whether it is leaving a hold its model kept it in, and since when the way it leaves by
+        #: has been in its view after it turned to it, or ``None`` (:meth:`_looks_first`).
+        self._setting_off = False
+        self._facing_since: float | None = None
         self._pose_snapshot = (0.0, 0.0, 0.0)
         self._failure_logged = ""
 
@@ -1084,6 +1088,7 @@ class NavigatorPlugin(Plugin):
         self._covered = set()  # the goals reported as covered this run (_report_covered)
         self._cover_looked = -math.inf
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
+        self._setting_off, self._facing_since = False, None
         self._aside, self._side, self._chosen = 0.0, 0, None
         self._boxed = None
         self._state.waypoints[0] = (x, y)
@@ -1248,7 +1253,47 @@ class NavigatorPlugin(Plugin):
             self._paced_speed = 0.0
             return
 
+        if self._looks_first(float(ctx.sim_time), wanted, steering, model_holds):
+            # Turning to the way it leaves by, and looking along it: waiting, not stuck.
+            self._core.forget_progress()
+            self._output.hold(ctx, step_dt, wanted)
+            self._paced_speed = 0.0
+            return
+
         self._output.emit(ctx, self._paced(wanted, step_dt), yaw, step_dt)
+
+    def _looks_first(self, now: float, wanted, steering: bool, model_holds: bool) -> bool:
+        """Whether a mover that perceives, leaving a hold its steering model kept it in, still turns
+        on the spot to the way it leaves by and looks along it before it walks.
+
+        Held, a steered mover drifts as its model moves it and faces where it drifts, which may turn
+        its back on what it gave way to; past ``perception.memory`` it has forgotten that thing, and
+        neither its model nor its probe give way to what it does not perceive. Leaving by a way more
+        than ``perception.fov`` off its heading, it first turns to it and walks once that way has
+        been in view for ``perception.reaction``, the time a thing there needs to be perceived, as a
+        person turns and looks before stepping off. A way it already sees it leaves by at once, and
+        a mover on its route (not steered by a model) or one that perceives everything is never
+        held here."""
+        sight = self._sight
+        if sight is None or not steering:
+            self._setting_off, self._facing_since = False, None
+            return False
+        if model_holds:
+            self._setting_off, self._facing_since = True, None
+            return False
+        if not self._setting_off:
+            return False
+        if float(np.hypot(wanted[0], wanted[1])) < STOPPED:
+            return False
+        heading = math.atan2(float(wanted[1]), float(wanted[0]))
+        off = abs((heading - float(self._state.yaw) + math.pi) % (2.0 * math.pi) - math.pi)
+        if off > sight.fov:
+            self._facing_since = now
+            return True
+        if self._facing_since is not None and now - self._facing_since < sight.reaction - 1e-9:
+            return True
+        self._setting_off, self._facing_since = False, None
+        return False
 
     def _report_covered(self, ctx) -> None:
         """Say, once per goal and run, that its goal lies inside the body of something standing:
