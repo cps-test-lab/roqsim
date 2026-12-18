@@ -521,12 +521,14 @@ def compose(
     moving_shadows: bool = True,
     prefix: str = "baked",
     cache_dir: Path | None = None,
+    progress=None,
 ) -> dict:
     """Draw the bake at *root* (its ``bake.json`` *meta*) into *spec*. *analysis* is the world as it
     loads (:func:`roqsim.bake.analysis.analyse_spec`), *d* its data at the pose analysed. Returns what
     was composed and what it cost. With *cache_dir*, the atlas pages are loaded from the entry of
     the same inputs there, else composed and kept there (:mod:`.compose_cache`); ``cache`` in what
-    is returned says which (``hit``, ``miss``, ``off``)."""
+    is returned says which (``hit``, ``miss``, ``off``). *progress*, when given, is called with the
+    number of entities composed and their total as each one is done."""
     t0 = time.perf_counter()
     export = analysis.export
     by_key = {g.key: g for g in export.geoms}
@@ -675,7 +677,11 @@ def compose(
             order = sorted(
                 range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"])
             )
-            results = dict(zip(order, pool.map(one, [jobs[i] for i in order]), strict=True))
+            results = {}
+            for i, result in zip(order, pool.map(one, [jobs[i] for i in order]), strict=True):
+                results[i] = result
+                if progress is not None:
+                    progress(len(results), len(jobs))
         composed = {
             jobs[i][0]: (int(results[i][0].shape[0]), results[i][1], results[i][2])
             for i in range(len(jobs))
