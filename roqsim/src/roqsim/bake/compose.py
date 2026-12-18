@@ -11,12 +11,24 @@ normal (:func:`roqsim.bake.settings.rig_light`): MuJoCo multiplies it back and d
 entity's texture carries more detail than its light map, the composed texture is finer (up to
 :data:`MAX_UPSCALE` and :data:`MAX_TEXTURE`), the light resampled to it.
 
+The composed textures are packed as tiles onto a few atlas pages (:func:`pack`), and the entities of
+one page whose emission (quantised to :data:`EMISSION_STEP`) is the same share one material. MuJoCo's
+classic renderer holds at most 998 materials and 1000 textures
+(:data:`roqsim.rendering.MAX_MATERIALS`), so what a bake adds grows with the area it covers, not with
+the number of entities.
+
 What the spec gets, per baked geom:
 
-* a visual mesh of the same surface carrying the lightmap UVs and its entity's composed texture, in
-  geom group :data:`roqsim.presence.WINDOW_GEOM_GROUP` (drawn, passed by every ray, colliding with
-  nothing), named ``<geom>__baked`` and recorded as drawing it (:data:`DRAWN_FOR_TEXT`,
+* a visual mesh of the same surface carrying its tile's UVs on the atlas page, in geom group
+  :data:`roqsim.presence.WINDOW_GEOM_GROUP` (drawn, passed by every ray, colliding with nothing);
+* for a geom of a thing something can collide with, or of one that moves, that mesh is a geom of its
+  own, named ``<geom>__baked`` and recorded as drawing it (:data:`DRAWN_FOR_TEXT`,
   :func:`baked_sources`), so what labels a geom by its name labels its drawn surface too;
+* the visual meshes of the things that collide with nothing and are welded to the world (a ceiling,
+  its lights, floor markings; :func:`_mergeable`) are merged, one geom per material on the body
+  the thing's tree hangs from (``<prefix>_merged_<root body>_<page>_<step>``, recorded as drawing
+  its geoms, :func:`merged_sources`), hidden with the thing: the renderer draws them in one call
+  each;
 * the geom itself moved to group 3: it still collides and every ray still meets it, and it is no
   longer drawn by default, so sensing and contacts are those of the unbaked world;
 * the light sources glow (their material's emission 1); the world's lights are replaced by the rig;
@@ -27,6 +39,7 @@ What the spec gets, per baked geom:
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +50,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .. import presence
+from . import compose_cache
 from .analysis import Analysis
 from .settings import RIG, fill_direction, rig_light
 from .store import (
@@ -62,6 +76,14 @@ MAX_DETAIL_PER_M = 512.0
 #: How far (texels) a composed texture's islands are extended into the space between them, so filtering
 #: and mip levels read the island's own colour.
 PAD_TEXELS = 8
+#: The largest side of an atlas page (texels): as large as the largest composed texture, and within
+#: the texture size every OpenGL 4 device draws.
+ATLAS_PAGE = MAX_TEXTURE
+#: Texels left empty between two tiles of a page, so filtering and mip levels read a tile's own texels.
+ATLAS_GUTTER = PAD_TEXELS
+#: An entity's emission is a multiple of this (rounded up): the entities of a page with the same one
+#: share a material.
+EMISSION_STEP = 1.0 / 32
 
 
 class ComposeError(Exception):
@@ -74,23 +96,46 @@ class ComposeError(Exception):
 DRAWN_FOR_TEXT = "roqsim:baked_drawn_for"
 
 
+#: The geoms each merged mesh draws, ``{merged geom name: [[body, index in body], ...]}``.
+MERGED_FROM_TEXT = "roqsim:baked_merged_from"
+
+
+def _geom_at(model: mujoco.MjModel, text: str, body: str, index: int) -> int:
+    bid = 0 if body == "world" else mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
+    if bid < 0 or index >= int(model.body_geomnum[bid]):
+        raise ValueError(f"{text}: names {body!r}'s geom {index}, not in the model")
+    return int(model.body_geomadr[bid]) + int(index)
+
+
+def _text(model: mujoco.MjModel, name: str):
+    tid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXT, name)
+    if tid < 0:
+        return None
+    adr, size = int(model.text_adr[tid]), int(model.text_size[tid])
+    return json.loads(bytes(model.text_data[adr : adr + size]).split(b"\0", 1)[0].decode())
+
+
+def merged_sources(model: mujoco.MjModel) -> dict[int, list[int]]:
+    """The geoms each merged mesh of a baked world draws, ``{merged geom id: [source geom ids]}``;
+    empty for a world drawn unbaked or with nothing merged."""
+    out = {}
+    for mesh, sources in (_text(model, MERGED_FROM_TEXT) or {}).items():
+        mid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, mesh)
+        if mid < 0:
+            raise ValueError(f"{MERGED_FROM_TEXT}: no merged geom {mesh!r} in the model")
+        out[mid] = [_geom_at(model, MERGED_FROM_TEXT, body, index) for body, index in sources]
+    return out
+
+
 def baked_sources(model: mujoco.MjModel) -> dict[int, int]:
     """The geom each visual mesh of a baked world draws, ``{visual geom id: source geom id}``; empty
     for a world drawn unbaked."""
-    tid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXT, DRAWN_FOR_TEXT)
-    if tid < 0:
-        return {}
-    adr, size = int(model.text_adr[tid]), int(model.text_size[tid])
-    raw = bytes(model.text_data[adr : adr + size]).split(b"\0", 1)[0]
     out = {}
-    for visual, (body, index) in json.loads(raw.decode()).items():
+    for visual, (body, index) in (_text(model, DRAWN_FOR_TEXT) or {}).items():
         vid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, visual)
-        bid = 0 if body == "world" else mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
-        if vid < 0 or bid < 0 or index >= int(model.body_geomnum[bid]):
-            raise ValueError(
-                f"{DRAWN_FOR_TEXT}: {visual!r} names {body!r}'s geom {index}, not in the model"
-            )
-        out[vid] = int(model.body_geomadr[bid]) + int(index)
+        if vid < 0:
+            raise ValueError(f"{DRAWN_FOR_TEXT}: no visual geom {visual!r} in the model")
+        out[vid] = _geom_at(model, DRAWN_FOR_TEXT, body, index)
     return out
 
 
@@ -279,6 +324,50 @@ def _material_tables(materials):
     return rgb, textured
 
 
+def quantise_emission(emission: float) -> float:
+    """*emission* rounded up to a multiple of :data:`EMISSION_STEP`, at most 1."""
+    steps = math.ceil(max(0.0, emission) / EMISSION_STEP - 1e-9)
+    return min(1.0, steps * EMISSION_STEP)
+
+
+def pack(sizes: dict[str, int], page: int = ATLAS_PAGE, gutter: int = ATLAS_GUTTER):
+    """Square tiles of the given sides onto pages at most *page* wide and high, in shelves, the
+    largest first (ties by name, so a packing is a function of its tiles).
+
+    Returns ``(places, pages)``: ``{name: (page index, x, y)}`` and each page's ``(width, height)``,
+    cut to the tiles it holds. A tile larger than *page* is refused."""
+    order = sorted(sizes, key=lambda n: (-sizes[n], n))
+    pages: list[dict] = []  # {"shelves": [[y, height, next x]], "top": next y}
+    places = {}
+    for name in order:
+        s = int(sizes[name])
+        if s > page:
+            raise ComposeError(f"{name}'s composed texture ({s} texels) exceeds a page ({page})")
+        placed = None
+        for pi, pg in enumerate(pages):
+            for shelf in pg["shelves"]:
+                if s <= shelf[1] and shelf[2] + s <= page:
+                    placed = (pi, shelf[2], shelf[0])
+                    shelf[2] += s + gutter
+                    break
+            if placed is None and pg["top"] + s <= page:
+                pg["shelves"].append([pg["top"], s, s + gutter])
+                placed = (pi, 0, pg["top"])
+                pg["top"] += s + gutter
+            if placed is not None:
+                break
+        if placed is None:
+            pages.append({"shelves": [[0, s, s + gutter]], "top": s + gutter})
+            placed = (len(pages) - 1, 0, 0)
+        places[name] = placed
+    dims = [[0, 0] for _ in pages]
+    for name, (pi, x, y) in places.items():
+        s = int(sizes[name])
+        dims[pi][0] = max(dims[pi][0], x + s)
+        dims[pi][1] = max(dims[pi][1], y + s)
+    return places, [tuple(d) for d in dims]
+
+
 def _bands(rows: int, width: int) -> list[tuple[int, int]]:
     """The bands of rows a ``rows x width`` image is composed in: about :data:`BAND_TEXELS` each."""
     step = max(1, BAND_TEXELS // max(width, 1))
@@ -320,7 +409,7 @@ def compose_entity(
 
     parts = list(map_bands(normals, _bands(S, S)))
     lit = np.concatenate([part[3] for part in parts])
-    emission = float(max(0.0, 1.0 - np.percentile(lit, 99.5))) if len(lit) else 0.0
+    emission = quantise_emission(float(1.0 - np.percentile(lit, 99.5)) if len(lit) else 0.0)
     del lit
     rig_map = np.ones((S, S), np.float32)
 
@@ -431,12 +520,15 @@ def compose(
     *,
     moving_shadows: bool = True,
     prefix: str = "baked",
+    cache_dir: Path | None = None,
     progress=None,
 ) -> dict:
     """Draw the bake at *root* (its ``bake.json`` *meta*) into *spec*. *analysis* is the world as it
     loads (:func:`roqsim.bake.analysis.analyse_spec`), *d* its data at the pose analysed. Returns what
-    was composed and what it cost. *progress*, when given, is called with the number of entities
-    composed and their total as each one is done."""
+    was composed and what it cost. With *cache_dir*, the atlas pages are loaded from the entry of
+    the same inputs there, else composed and kept there (:mod:`.compose_cache`); ``cache`` in what
+    is returned says which (``hit``, ``miss``, ``off``). *progress*, when given, is called with the
+    number of entities composed and their total as each one is done."""
     t0 = time.perf_counter()
     export = analysis.export
     by_key = {g.key: g for g in export.geoms}
@@ -445,6 +537,7 @@ def compose(
     exposure = float(meta["exposure"])
     stats = {"entities": {}, "geoms": 0, "missing": []}
     drawn_for: dict[str, list] = {}
+    merged_from: dict[str, list] = {}
     replaced: dict[str, mujoco.MjsGeom] = {}
     # What each entity draws, matched to the world as it loads.
     jobs = []
@@ -495,16 +588,33 @@ def compose(
             if light.name and not _welded_to_world(light.parent, spec)
         },
     }
+    # The atlas pages and the merged meshes are counted once the textures are composed: every name
+    # under their prefixes is the bake's.
+    for kind, stem in (
+        ("texture", f"{prefix}_atlas"),
+        ("material", f"{prefix}_atlas"),
+        ("material", f"{prefix}_emitter_"),
+        ("geom", f"{prefix}_merged_"),
+        ("mesh", f"{prefix}_merged_"),
+    ):
+        for name in sorted(taken[kind]):
+            if name.startswith(stem):
+                raise ComposeError(
+                    f"the {kind} name {name!r} is in the bake's names ({stem}...): rename that {kind}"
+                )
+    mergeable = _mergeable(analysis.model)
+    merged = set()  # the keys of the geoms drawn in a merged mesh
+    for *_, present_geoms in jobs:
+        for _gi, rec, _mine in present_geoms:
+            if mergeable[rec.id]:
+                merged.add(rec.key)
     adds = []
     for ename, *_, present_geoms in jobs:
-        adds += [("texture", f"{prefix}_{ename}"), ("material", f"{prefix}_{ename}")]
         for _gi, rec, _mine in present_geoms:
+            if rec.key in merged:
+                continue
             gname = _visual_name(rec, ename)
             adds += [("geom", gname), ("mesh", f"{prefix}_{gname}")]
-    adds += [
-        ("material", f"{prefix}_emitter_{i}")
-        for i in range(len(meta.get("light", {}).get("emitters", [])))
-    ]
     adds += [("light", f"{prefix}_key")] + [
         ("light", f"{prefix}_fill{i}") for i in range(len(RIG["fills"]))
     ]
@@ -524,96 +634,169 @@ def compose(
         if rec is not None and rec.kind == "emitter":
             emitters.append((i, src, rec, _spec_geom(spec, rec)))
 
-    # Composed side by side: the work is numpy's, which runs outside the interpreter's lock. The
-    # entities share one pool and the bands of a large entity another, so an entity waiting for its
-    # bands never holds a thread a band needs.
-    threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
-    with (
-        ThreadPoolExecutor(max_workers=threads) as pool,
-        ThreadPoolExecutor(max_workers=threads) as band_pool,
-    ):
+    # What the composition makes is a function of exact inputs: kept in the user's cache, it is
+    # loaded again rather than composed (:mod:`.compose_cache`).
+    entry_key = cached = None
+    if cache_dir is not None:
+        entry_key = compose_cache.key(root, _constants(), jobs, export.materials, export.textures)
+        cached = compose_cache.load(cache_dir, entry_key)
+    if cached is not None:
+        atlases, saved = cached
+        page_dims = [tuple(dims) for dims in saved["pages"]]
+        places = {e: tuple(v["tile"]) for e, v in saved["entities"].items()}
+        composed = {e: (v["size"], v["emission"], v["info"]) for e, v in saved["entities"].items()}
+        stats["cache"] = "hit"
+    else:
+        # Composed side by side: the work is numpy's, which runs outside the interpreter's lock. The
+        # entities share one pool and the bands of a large entity another, so an entity waiting for its
+        # bands never holds a thread a band needs.
+        threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
+        with (
+            ThreadPoolExecutor(max_workers=threads) as pool,
+            ThreadPoolExecutor(max_workers=threads) as band_pool,
+        ):
 
-        def one(job):
-            ename, cur, sub, ci, _, _ = job
-            try:
-                light = read_light(root, ename, meta["entities"][ename])
-            except (BakeError, OSError) as err:
-                raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
-            return compose_entity(
-                EntityMaps(*light, sub.uv, sub.geom, sub.flip),
-                cur.pos[ci],
-                cur.nrm[ci],
-                cur.uv1[ci],
-                cur.mat[ci],
-                export.materials,
-                export.textures,
-                exposure,
-                map_bands=band_pool.map,
+            def one(job):
+                ename, cur, sub, ci, _, _ = job
+                try:
+                    light = read_light(root, ename, meta["entities"][ename])
+                except (BakeError, OSError) as err:
+                    raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
+                return compose_entity(
+                    EntityMaps(*light, sub.uv, sub.geom, sub.flip),
+                    cur.pos[ci],
+                    cur.nrm[ci],
+                    cur.uv1[ci],
+                    cur.mat[ci],
+                    export.materials,
+                    export.textures,
+                    exposure,
+                    map_bands=band_pool.map,
+                )
+
+            order = sorted(
+                range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"])
             )
-
-        order = sorted(range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"]))
-        results = {}
-        for i, result in zip(order, pool.map(one, [jobs[i] for i in order]), strict=True):
-            results[i] = result
-            if progress is not None:
-                progress(len(results), len(jobs))
-    for i, (ename, cur, sub, ci, keep, present_geoms) in enumerate(jobs):
-        tex, emission, info = results[i]
-        C = tex.shape[0]
-        tname = f"{prefix}_{ename}"
+            results = {}
+            for i, result in zip(order, pool.map(one, [jobs[i] for i in order]), strict=True):
+                results[i] = result
+                if progress is not None:
+                    progress(len(results), len(jobs))
+        composed = {
+            jobs[i][0]: (int(results[i][0].shape[0]), results[i][1], results[i][2])
+            for i in range(len(jobs))
+        }
+        # The composed textures as tiles of the atlas pages.
+        places, page_dims = pack({e: size for e, (size, _, _) in composed.items()})
+        atlases = [np.zeros((h, w, 3), np.uint8) for w, h in page_dims]
+        for i, (ename, *_) in enumerate(jobs):
+            pi, x, y = places[ename]
+            C = composed[ename][0]
+            atlases[pi][y : y + C, x : x + C] = results[i][0]
+        del results
+        stats["cache"] = "off" if cache_dir is None else "miss"
+        if cache_dir is not None:
+            compose_cache.save(
+                cache_dir,
+                entry_key,
+                atlases,
+                {
+                    "pages": [list(dims) for dims in page_dims],
+                    "entities": {
+                        e: {"tile": list(places[e]), "size": c, "emission": em, "info": info}
+                        for e, (c, em, info) in composed.items()
+                    },
+                },
+            )
+    for ename, (_, emission, info) in composed.items():
+        stats["entities"][ename] = {
+            **info,
+            "emission": round(emission, 4),
+            "tile": list(places[ename]),
+        }
+    # A material per page and emission.
+    for pi, atlas in enumerate(atlases):
+        h, w = atlas.shape[:2]
         spec.add_texture(
-            name=tname,
+            name=f"{prefix}_atlas{pi}",
             type=mujoco.mjtTexture.mjTEXTURE_2D,
-            width=C,
-            height=C,
+            width=w,
+            height=h,
             nchannel=3,
             colorspace=mujoco.mjtColorSpace.mjCOLORSPACE_LINEAR,
-        ).data = tex.tobytes()
-        material = spec.add_material(
-            name=tname,
-            rgba=[1, 1, 1, 1],
-            emission=emission,
-            specular=0.0,
-            shininess=0.0,
-            reflectance=0.0,
-        )
-        material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = tname
-        stats["entities"][ename] = {**info, "emission": round(emission, 4)}
-        # Per geom: its visual mesh in its body's frame.
+        ).data = atlas.tobytes()
+    del atlases
+    materials: dict[tuple[int, int], str] = {}
+
+    def material_for(pi: int, emission: float) -> str:
+        step = round(emission / EMISSION_STEP)
+        if (pi, step) not in materials:
+            name = f"{prefix}_atlas{pi}_e{step}"
+            m = spec.add_material(
+                name=name,
+                rgba=[1, 1, 1, 1],
+                emission=step * EMISSION_STEP,
+                specular=0.0,
+                shininess=0.0,
+                reflectance=0.0,
+            )
+            m.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = f"{prefix}_atlas{pi}"
+            materials[(pi, step)] = name
+        return materials[(pi, step)]
+
+    # What merges, by the tree it belongs to and material: its triangles in the world's frame. A
+    # tree's merged meshes hang on its root body, so hiding the thing (presence) hides them too.
+    pooled: dict[tuple[int, str], list] = {}
+    for ename, cur, sub, ci, keep, present_geoms in jobs:
+        C, emission, _ = composed[ename]
+        pi, x, y = places[ename]
+        w, h = page_dims[pi]
+        tname = material_for(pi, emission)
+        # A tile's UVs: its texel square on the page.
+        offset = np.array([x / w, y / h])
+        scale = np.array([C / w, C / h])
         new_index = {int(j): i for i, j in enumerate(np.nonzero(keep)[0])}
         for _gi, rec, mine in present_geoms:
             rows = np.array([new_index[int(j)] for j in mine])
+            uv = offset + sub.uv[rows].astype(np.float64) * scale
+            stats["geoms"] += 1
+            if rec.key in merged:
+                root_id = int(analysis.model.body_rootid[analysis.model.geom_bodyid[rec.id]])
+                pooled.setdefault((root_id, tname), []).append(
+                    (cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows], rec)
+                )
+                continue
+            # Its visual mesh in its body's frame.
             body_id = int(analysis.model.geom_bodyid[rec.id])
             R, p = d.xmat[body_id].reshape(3, 3), d.xpos[body_id]
             pos = (cur.pos[ci[rows]] - p) @ R
             nrm = cur.nrm[ci[rows]] @ R
-            pos, nrm, uv = _mesh_arrays(pos, nrm, sub.uv[rows].astype(np.float64), sub.flip[rows])
             gname = _visual_name(rec, ename)
-            mesh = spec.add_mesh(name=f"{prefix}_{gname}")
-            mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
-            k = len(pos) * 3
-            mesh.uservert = pos.reshape(-1).tolist()
-            mesh.usernormal = nrm.reshape(-1).tolist()
-            mesh.usertexcoord = uv.reshape(-1).tolist()
-            mesh.userface = list(range(k))
-            mesh.userfacenormal = list(range(k))
-            mesh.userfacetexcoord = list(range(k))
             body = spec.worldbody if rec.body == "world" else spec.body(rec.body)
-            visual = body.add_geom(
-                name=gname,
-                type=mujoco.mjtGeom.mjGEOM_MESH,
-                meshname=mesh.name,
-                material=tname,
-                contype=0,
-                conaffinity=0,
-                group=presence.WINDOW_GEOM_GROUP,
-                density=0.0,
-                pos=[0, 0, 0],
-                quat=[1, 0, 0, 0],
+            _add_visual(
+                spec,
+                body,
+                gname,
+                f"{prefix}_{gname}",
+                tname,
+                *_mesh_arrays(pos, nrm, uv, sub.flip[rows]),
             )
-            visual.castshadow = False
             drawn_for[gname] = [rec.body, rec.index_in_body]
-            stats["geoms"] += 1
+    for (root_id, tname), parts in sorted(pooled.items()):
+        root_name = "world" if root_id == 0 else analysis.model.body(root_id).name
+        name = f"{prefix}_merged_{root_name}_{tname[len(prefix) + len('_atlas') :]}"
+        pos, nrm, uv, flip = (np.concatenate([part[k] for part in parts]) for k in range(4))
+        merged_from[name] = sorted({(part[4].body, part[4].index_in_body) for part in parts})
+        if root_id == 0:
+            body = spec.worldbody
+        else:
+            # Welded, so its pose at the analysed state is its pose for good.
+            R, p = d.xmat[root_id].reshape(3, 3), d.xpos[root_id]
+            pos, nrm = (pos - p) @ R, nrm @ R
+            body = spec.body(analysis.model.body(root_id).name)
+        _add_visual(spec, body, name, name, tname, *_mesh_arrays(pos, nrm, uv, flip))
+    stats["merged"] = {"geoms": len(merged), "meshes": len(pooled)}
+    stats["atlas"] = {"pages": [list(dims) for dims in page_dims], "materials": len(materials)}
     for g in replaced.values():
         g.group = 3  # still collides, still met by every ray; drawn as its bake
     # The light sources glow, in their own colour or the one the world named.
@@ -634,11 +817,80 @@ def compose(
         if text.name == DRAWN_FOR_TEXT:
             spec.delete(text)
     spec.add_text(name=DRAWN_FOR_TEXT, data=json.dumps(drawn_for, sort_keys=True))
+    for text in list(spec.texts):
+        if text.name == MERGED_FROM_TEXT:
+            spec.delete(text)
+    spec.add_text(name=MERGED_FROM_TEXT, data=json.dumps(merged_from, sort_keys=True))
     stats["seconds"] = round(time.perf_counter() - t0, 3)
-    stats["textures_bytes_gpu"] = int(
-        sum(v["size"] ** 2 * 3 * 4 / 3 for v in stats["entities"].values())
-    )
+    stats["textures_bytes_gpu"] = int(sum(w * h * 3 * 4 / 3 for w, h in page_dims))
     return stats
+
+
+def _mergeable(model: mujoco.MjModel) -> np.ndarray:
+    """Per geom of *model*, whether its drawn surface goes into a merged mesh: the thing it belongs
+    to collides with nothing, so no contact and no drawn surface needs to name it, and it is welded
+    to the world, so it never moves. The thing is the tree of the body below the world it hangs from
+    (a prop whose drawn meshes collide with nothing and whose collision shapes are geoms of their
+    own collides), or, for a geom on the world body, the geom alone. A thing's merged meshes hang
+    on the body its tree hangs from, so hiding the thing hides them."""
+    collides = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    root = model.body_rootid[model.geom_bodyid]
+    root_collides = np.zeros(model.nbody, bool)
+    root_collides[root[collides]] = True
+    # Welded: no joint and no mocap body on the way to the world (a parent precedes its children).
+    welded = np.zeros(model.nbody, bool)
+    welded[0] = True
+    for b in range(1, model.nbody):
+        welded[b] = (
+            welded[model.body_parentid[b]]
+            and model.body_jntnum[b] == 0
+            and model.body_mocapid[b] < 0
+        )
+    loose = np.where(root == 0, ~collides, ~root_collides[root])
+    # A thing's merged meshes hang on its root body, found again by name.
+    named = np.array([b == 0 or bool(model.body(b).name) for b in range(model.nbody)])
+    return welded[model.geom_bodyid] & loose & named[root]
+
+
+def _add_visual(spec, body, gname: str, mname: str, material: str, pos, nrm, uv) -> None:
+    """A visual mesh geom on *body*: per-corner arrays, drawn in the window group, colliding with
+    nothing, throwing no shadow."""
+    mesh = spec.add_mesh(name=mname)
+    mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
+    k = len(pos) * 3
+    mesh.uservert = pos.reshape(-1).tolist()
+    mesh.usernormal = nrm.reshape(-1).tolist()
+    mesh.usertexcoord = uv.reshape(-1).tolist()
+    mesh.userface = list(range(k))
+    mesh.userfacenormal = list(range(k))
+    mesh.userfacetexcoord = list(range(k))
+    visual = body.add_geom(
+        name=gname,
+        type=mujoco.mjtGeom.mjGEOM_MESH,
+        meshname=mname,
+        material=material,
+        contype=0,
+        conaffinity=0,
+        group=presence.WINDOW_GEOM_GROUP,
+        density=0.0,
+        pos=[0, 0, 0],
+        quat=[1, 0, 0, 0],
+    )
+    visual.castshadow = False
+
+
+def _constants() -> dict:
+    """What shapes a composition beyond its inputs: part of its cache key."""
+    return {
+        "max_upscale": MAX_UPSCALE,
+        "max_texture": MAX_TEXTURE,
+        "max_detail_per_m": MAX_DETAIL_PER_M,
+        "pad_texels": PAD_TEXELS,
+        "atlas_page": ATLAS_PAGE,
+        "atlas_gutter": ATLAS_GUTTER,
+        "emission_step": EMISSION_STEP,
+        "rig": RIG,
+    }
 
 
 def _welded_to_world(body, spec: mujoco.MjSpec) -> bool:

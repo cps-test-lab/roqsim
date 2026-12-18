@@ -345,6 +345,10 @@ class _FakeHandle:
         self.stop.set()
 
 
+#: What a viewer reads of a model before the (patched) window opens: within the renderer's limits.
+_MODEL = SimpleNamespace(nmat=0, ntex=0)
+
+
 def _fake_launch(monkeypatch, *, stop: threading.Event):
     """Patch ``launch_passive`` with one that spawns a render-loop-ish thread. Returns the kwargs."""
     seen = {}
@@ -364,7 +368,7 @@ def _fake_launch(monkeypatch, *, stop: threading.Event):
 def test_close_viewer_waits_for_the_render_thread(monkeypatch):
     stop = threading.Event()
     seen = _fake_launch(monkeypatch, stop=stop)
-    handle = launch_viewer(object(), object(), right_ui=True)
+    handle = launch_viewer(_MODEL, object(), right_ui=True)
     panels = {k: v for k, v in seen.items() if k != "key_callback"}
     assert panels == ui_kwargs(False, True)  # panel switches still reach launch_passive
     assert callable(seen["key_callback"])  # ... alongside the WASD walk callback
@@ -380,7 +384,7 @@ def test_a_viewer_draws_the_window_group_as_every_render_does(monkeypatch):
 
     stop = threading.Event()
     _fake_launch(monkeypatch, stop=stop)
-    handle = launch_viewer(object(), object())
+    handle = launch_viewer(_MODEL, object())
     try:
         assert handle.opt.geomgroup[WINDOW_GEOM_GROUP] == 1
         assert handle.opt.geomgroup[ABSENT_GEOM_GROUP] == 0
@@ -391,7 +395,7 @@ def test_a_viewer_draws_the_window_group_as_every_render_does(monkeypatch):
 def test_close_viewer_forgets_the_handle_and_is_idempotent(monkeypatch):
     stop = threading.Event()
     _fake_launch(monkeypatch, stop=stop)
-    handle = launch_viewer(object(), object())
+    handle = launch_viewer(_MODEL, object())
     close_viewer(handle)
     close_viewer(handle)  # nothing left to join; a second close must not raise
     assert handle.closed == 2
@@ -405,7 +409,7 @@ def test_close_viewer_swallows_a_failing_close():
 def test_close_viewer_gives_up_on_a_wedged_thread(monkeypatch, capsys):
     never = threading.Event()
     _fake_launch(monkeypatch, stop=never)
-    handle = launch_viewer(object(), object())
+    handle = launch_viewer(_MODEL, object())
     handle.stop = threading.Event()  # close() no longer releases the thread: it stays wedged
     close_viewer(handle, timeout=0.05)  # returns instead of blocking the process forever
     assert "did not shut down" in capsys.readouterr().err
