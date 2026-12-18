@@ -27,6 +27,7 @@ import math
 import os
 import sys
 import threading
+import weakref
 from collections.abc import Collection, Mapping, Sequence
 
 import mujoco
@@ -1565,13 +1566,17 @@ class _Worker:
     snapshot's runtime values, so it never reads the shared model while the physics thread writes it.
     A renderer that raises ends the worker; the error is raised on the physics thread at the next
     tick or read.
+
+    The thread holds the service only while it draws: a service nobody else holds is collected and
+    closes its workers, so a dropped engine does not keep its renderers, their contexts and a
+    renderer's processes until the interpreter exits.
     """
 
     #: Snapshot buffers: one being drawn, one waiting, one being filled.
     BUFFERS = 3
 
     def __init__(self, service: RenderService, name: str, shard: int = 0) -> None:
-        self.service = service
+        self._service = weakref.ref(service)
         self.name = name
         self.shard = shard
         self.cv = threading.Condition()
@@ -1598,6 +1603,13 @@ class _Worker:
             )
         if self.error is not None:
             raise RenderError(f"renderer {name!r} failed to open: {self.error}") from self.error
+
+    @property
+    def service(self) -> RenderService:
+        service = self._service()
+        if service is None:
+            raise RenderError("the render service is closed")
+        return service
 
     def buffer(self) -> mujoco.MjData:
         with self.cv:
@@ -1651,6 +1663,8 @@ class _Worker:
                     with self.cv:
                         self.free.append(job.buffer)
                     job.done.set()
+                    # The job's views hold the service: not while the thread waits for the next.
+                    job = None
         finally:
             with self.cv:
                 # A batch posted while the last one failed is answered, not left waiting.
@@ -1671,7 +1685,9 @@ class _Worker:
             if pending is not None:
                 pending.done.set()
             self.cv.notify()
-        self.thread.join(timeout=30)
+        # A service collected on this thread stops it from here: it ends once this draw returns.
+        if threading.current_thread() is not self.thread:
+            self.thread.join(timeout=30)
 
 
 class RenderService:

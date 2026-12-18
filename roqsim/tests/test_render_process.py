@@ -575,3 +575,39 @@ def test_the_frame_blocks_bound_auto_beside_the_state_blocks():
         frame_bytes=16 << 20,
     )
     assert n == 2 and "/dev/shm 2" in why  # (32 MB - 16 MB of images) / 8 MB a state block
+
+
+@GL
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_an_engine_dropped_without_shutdown_ends_its_render_processes(monkeypatch, mode):
+    """The worker threads do not keep the service alive: collecting it closes the children and
+    frees their shared memory, as shutdown() would."""
+    import gc  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    started = []
+    popen = render_process.subprocess.Popen
+
+    def record(*args, **kwargs):
+        started.append(popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(render_process.subprocess, "Popen", record)
+    engine = _engine(mode=mode, workers=2, process=True)
+    for _ in range(3):
+        engine.step()
+    blocks = [
+        name
+        for worker in engine.ctx.render._workers.values()
+        for name in (worker.renderer._shm.name, worker.renderer._frames.name)
+    ]
+    assert len(started) == 2 and len(blocks) == 4
+    del engine
+    # An async worker may still be drawing the last batch, holding the service until it returns:
+    # the cycle collector, which runs on its own as a program allocates, collects it after that.
+    deadline = time.monotonic() + 30
+    while any(p.poll() is None for p in started) and time.monotonic() < deadline:
+        gc.collect()
+        time.sleep(0.1)
+    assert all(p.poll() is not None for p in started)
+    assert not [b for b in blocks if Path("/dev/shm", b.lstrip("/")).exists()]
