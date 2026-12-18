@@ -310,6 +310,32 @@ def test_a_ticked_camera_never_draws_its_frame_again_on_the_physics_thread(mode)
         engine.shutdown()
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_reset_forgets_that_the_last_tick_posted_a_camera(mode):
+    """A camera the last tick posted, then reset and driven by hand (``post_step`` with no tick in
+    between, as a replay or a test does), draws its frame itself rather than wait for one that no
+    tick will bring."""
+    from roqsim_sensors.plugins.camera_common import CameraPlugin
+
+    engine = _engine([*_props(), *_ring(1)], sim={"render": {"mode": mode}})
+    for ep in _images(engine):
+        ep.claim()
+    camera = next(p for p in engine.plugins if isinstance(p, CameraPlugin))
+    try:
+        engine.step()
+        assert camera._views["color"].posted_this_tick()
+        engine.reset()
+        assert not camera._views["color"].posted_this_tick()
+        drawn_now = []
+        render_now = engine.ctx.render.render_now
+        engine.ctx.render.render_now = lambda *a, **k: drawn_now.append(1) or render_now(*a, **k)
+        mujoco.mj_step(engine.ctx.model, engine.ctx.data)
+        camera.post_step(engine.ctx)
+        assert drawn_now == [1]
+    finally:
+        engine.shutdown()
+
+
 def test_two_mujoco_workers_hold_two_contexts_and_draw_the_same_frames():
     def frames(workers: int):
         before = _gl_contexts()
