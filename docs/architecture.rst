@@ -970,14 +970,19 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    temporary directory, and each batch copies the state arrays of ``MjData`` and the runtime model
    values (``RUNTIME_MODEL_FIELDS``) into one shared-memory block laid out by
    :func:`~roqsim.render_process.state_layout`, its pages reserved when it is made, so a full
-   ``/dev/shm`` refuses the block with what to change; only the requests and the frames go through the
-   socket. Where roqsim chose ``LP_NUM_THREADS``, the children share it out. A child sees no
+   ``/dev/shm`` refuses the block with what to change. The images come back through a second
+   block, laid out for each batch's requests by :func:`~roqsim.render_process.frame_layout` and
+   grown to the largest batch, and the parent copies each out of it; only the requests and what
+   describes the frames go through the socket, and an image of another size or format than its
+   camera's goes through it as it is, for the service to refuse. Where roqsim chose
+   ``LP_NUM_THREADS``, the children share it out. A child sees no
    decorations of the parent and no ``MjvCamera`` object a view looks through, so a view with
    either refuses ``process: true``, and ``auto`` keeps such a world in one process. ``workers: auto``
    (:func:`~roqsim.render_process.auto_workers`) takes the least of the camera groups, the CPUs the
    process may use less two (its affinity and its cgroup's quota), and the instances half the free
    host memory (within its cgroup's limit, counting what it cannot reclaim, not its page cache),
-   half the free GPU memory and half the free ``/dev/shm`` hold -- a child taking the model's
+   half the free GPU memory and half the free ``/dev/shm``, beside every camera's images once,
+   hold -- a child taking the model's
    textures and meshes, twice on a software rasteriser, which keeps them in host memory too, and
    a fixed base (:func:`~roqsim.render_process.child_bytes`); it is one for a single group, a
    world with such a view, a renderer no child can import or renderers that are not

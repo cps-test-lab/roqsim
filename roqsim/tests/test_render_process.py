@@ -493,3 +493,85 @@ def test_a_renderer_that_does_not_declare_processes_keeps_one_instance_here():
             engine.ctx.render._settle()
     finally:
         engine.shutdown()
+
+
+@GL
+def test_images_come_back_through_shared_memory_not_the_pipe(monkeypatch):
+    """The pipe carries frames without their images, and each image comes out of the frame block
+    as a copy that the next batch does not overwrite."""
+    piped = []
+    answer = ProcessRenderer._answer
+
+    def spy(self, expected, timeout):
+        value = answer(self, expected, timeout)
+        if expected == "frames":  # as it came through the pipe, before render() fills it in
+            frames, placed = value
+            piped.append(([(f.rgb, f.depth) for f in frames], list(placed)))
+        return value
+
+    monkeypatch.setattr(ProcessRenderer, "_answer", spy)
+    engine = _engine(mode="sync", workers=2, process=True)
+    try:
+        engine.step()
+        plugin = next(p for p in engine.plugins if isinstance(p, Scene))
+        first = {v.id: (v.frame, v.frame.rgb.copy(), v.frame.depth.copy()) for v in plugin.views}
+        for _ in range(10):
+            engine.step()
+        for view in plugin.views:
+            frame, rgb, depth = first[view.id]
+            assert view.frame is not frame  # a newer batch came through the same block
+            np.testing.assert_array_equal(frame.rgb, rgb, err_msg=view.id)
+            np.testing.assert_array_equal(frame.depth, depth, err_msg=view.id)
+    finally:
+        engine.shutdown()
+    assert piped
+    for images, placed in piped:
+        assert len(placed) == 2 * len(images)
+        assert all(rgb is None and depth is None for rgb, depth in images)
+
+
+def test_an_image_that_does_not_fit_its_slot_stays_in_its_frame():
+    """A wrong size or dtype, an image nobody asked for and a second frame for the same view go
+    through the pipe as they are, so the service names what is wrong with them."""
+    camera = rendering.CameraSpec(id="a", width=4, height=3)
+    request = rendering.CameraRequest(
+        camera=camera,
+        images=frozenset({"rgb", "depth"}),
+        pos=np.zeros(3),
+        quat=np.array([1.0, 0, 0, 0]),
+        fovy=45.0,
+    )
+    slots, size = render_process.frame_layout([request])
+    assert size == 128  # 36 bytes of colour and 48 of depth, each in 64-byte blocks
+    buf = bytearray(size)
+    rgb = np.arange(36, dtype=np.uint8).reshape(3, 4, 3)
+    frames = [
+        rendering.Frame("a", 0.0, 0, rgb=rgb, depth=np.zeros((3, 4), np.float64)),
+        rendering.Frame("a", 0.0, 0, rgb=rgb + 1),
+        rendering.Frame("b", 0.0, 0, rgb=rgb),
+        rendering.Frame("a", 0.0, 0, segmentation=np.zeros((3, 4, 2), np.int32)),
+    ]
+    placed = render_process.place_images(frames, slots, buf)
+    assert placed == [(0, "rgb")]
+    slot = slots[("a", "rgb")]
+    np.testing.assert_array_equal(
+        np.ndarray(slot.shape, dtype=slot.dtype, buffer=buf, offset=slot.offset), rgb
+    )
+    assert frames[0].rgb is None and frames[0].depth.dtype == np.float64
+    assert frames[1].rgb is not None and frames[2].rgb is not None
+    assert frames[3].segmentation is not None
+
+
+def test_the_frame_blocks_bound_auto_beside_the_state_blocks():
+    gb = 1 << 30
+    n, why = auto_workers(
+        8,
+        1,
+        cores=16,
+        memory=8 * gb,
+        gpu_memory=None,
+        state_bytes=8 << 20,
+        shm=64 << 20,
+        frame_bytes=16 << 20,
+    )
+    assert n == 2 and "/dev/shm 2" in why  # (32 MB - 16 MB of images) / 8 MB a state block

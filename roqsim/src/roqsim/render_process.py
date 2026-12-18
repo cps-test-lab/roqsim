@@ -30,7 +30,10 @@ forwards the contract to a child process, a fresh interpreter running this modul
   child loads;
 * each batch, the snapshot's ``MjData`` arrays of fixed size (:func:`state_layout`) and the model
   values presence changes at run time go through one block of shared memory, and the requests
-  through a pipe; the child draws them with the renderer and sends the frames back.
+  through a pipe; the child draws them with the renderer;
+* the images come back through a second block, laid out for the batch's requests
+  (:func:`frame_layout`), and only what describes them through the pipe: pickled, a frame's images
+  would be copied through the socket in pieces.
 
 What a child draws is the frame the renderer draws in roqsim's process from the same state: the
 model is the same model, and the state is every array of ``MjData`` a drawing reads. A request with
@@ -67,6 +70,8 @@ import numpy as np
 
 from . import gl
 from .render_api import (
+    IMAGE_FORMATS,
+    IMAGES,
     CameraRequest,
     Frame,
     Renderer,
@@ -132,6 +137,73 @@ def state_layout(model: mujoco.MjModel, model_fields: Sequence[str]) -> tuple[li
     for name in model_fields:
         add(f"model/{name}", np.asarray(getattr(model, name)))
     return fields, max(offset, _ALIGN)
+
+
+def frame_layout(requests: Sequence[CameraRequest]) -> tuple[dict[tuple[str, str], Field], int]:
+    """Where each image a batch asks for goes in the frame block: ``{(view id, kind): Field}`` and
+    the block's size, each image of its camera's size and its kind's format (:data:`IMAGE_FORMATS`)."""
+    slots: dict[tuple[str, str], Field] = {}
+    offset = 0
+    for request in requests:
+        for kind in IMAGES:
+            if kind not in request.images:
+                continue
+            channels, dtype = IMAGE_FORMATS[kind]
+            shape = (int(request.camera.height), int(request.camera.width), *channels)
+            slot = Field(f"{request.id}/{kind}", shape, dtype.str, offset)
+            slots[(request.id, kind)] = slot
+            offset += -(-slot.nbytes // _ALIGN) * _ALIGN
+    return slots, offset
+
+
+def image_bytes(width: int, height: int, kinds) -> int:
+    """The frame block's bytes for one camera of *width* x *height* drawing the images *kinds*."""
+    return sum(
+        int(width)
+        * int(height)
+        * int(np.prod(IMAGE_FORMATS[k][0], dtype=np.int64))
+        * IMAGE_FORMATS[k][1].itemsize
+        for k in kinds
+        if k in IMAGE_FORMATS
+    )
+
+
+def _shared_block(name: str, size: int) -> shared_memory.SharedMemory:
+    """A new block of *size* bytes with its pages reserved, or a :class:`RenderError` saying how to
+    give a container more."""
+    shm = None
+    try:
+        shm = shared_memory.SharedMemory(create=True, size=size)
+        # A tmpfs grants a block of any size and fails only the first write to a page it cannot
+        # back, with SIGBUS: the pages are reserved here, where a failure is an error.
+        os.posix_fallocate(shm._fd, 0, size)  # noqa: SLF001
+    except OSError as err:
+        if shm is not None:
+            shm.close()
+            shm.unlink()
+        raise RenderError(
+            f"renderer {name!r}: no {size:,} bytes of shared memory for its process ({err}); give "
+            "the container a larger /dev/shm (docker --shm-size, a memory-backed volume at "
+            "/dev/shm) or set sim.render.process: false"
+        ) from err
+    return shm
+
+
+def _attach(name: str) -> shared_memory.SharedMemory:
+    """The child's handle on a block the parent owns, which its resource tracker must not unlink
+    at exit."""
+    shm = shared_memory.SharedMemory(name=name)
+    resource_tracker.unregister(shm._name, "shared_memory")  # noqa: SLF001
+    return shm
+
+
+def _close(shm: shared_memory.SharedMemory | None, *, unlink: bool) -> None:
+    if shm is None:
+        return
+    shm.close()
+    if unlink:
+        with contextlib.suppress(FileNotFoundError):
+            shm.unlink()
 
 
 def _views(fields: Sequence[Field], buf) -> dict[str, np.ndarray]:
@@ -267,6 +339,8 @@ class ProcessRenderer(Renderer):
         self._shm: shared_memory.SharedMemory | None = None
         self._views: dict[str, np.ndarray] = {}
         self._fields: list[Field] = []
+        #: The block the child writes the images into, grown to the largest batch yet.
+        self._frames: shared_memory.SharedMemory | None = None
 
     def open(self, scene: SceneDescription) -> None:
         address = class_address(self.cls)
@@ -278,21 +352,7 @@ class ProcessRenderer(Renderer):
             )
         path = self._model_file.get()
         self._fields, size = state_layout(scene.model, self._model_fields)
-        try:
-            self._shm = shared_memory.SharedMemory(create=True, size=size)
-            # A tmpfs grants a block of any size and fails only the first write to a page it
-            # cannot back, with SIGBUS: the pages are reserved here, where a failure is an error.
-            os.posix_fallocate(self._shm._fd, 0, size)  # noqa: SLF001
-        except OSError as err:
-            if self._shm is not None:
-                self._shm.close()
-                self._shm.unlink()
-                self._shm = None
-            raise RenderError(
-                f"renderer {self.name!r}: no {size:,} bytes of shared memory for its process "
-                f"({err}); give the container a larger /dev/shm (docker --shm-size, a memory-backed "
-                "volume at /dev/shm) or set sim.render.process: false"
-            ) from err
+        self._shm = _shared_block(self.name, size)
         self._views = _views(self._fields, self._shm.buf)
         meta = {
             "moving": scene.moving,
@@ -338,16 +398,39 @@ class ProcessRenderer(Renderer):
                 np.copyto(self._views[f.name], snapshot.model_values[f.name[len("model/") :]])
             else:
                 np.copyto(self._views[f.name], getattr(data, f.name))
+        slots, size = frame_layout(requests)
+        grown = None
+        if size and (self._frames is None or self._frames.size < size):
+            _close(self._frames, unlink=True)
+            self._frames = None
+            self._frames = _shared_block(self.name, size)
+            grown = self._frames.name
         try:
             self._conn.send(
-                ("render", float(data.time), snapshot.sim_time, snapshot.step, requests)
+                (
+                    "render",
+                    float(data.time),
+                    snapshot.sim_time,
+                    snapshot.step,
+                    requests,
+                    slots,
+                    grown,
+                )
             )
         except OSError as err:
             raise RenderError(
                 f"renderer {self.name!r}: its process ended (exit code {self._process.poll()}) "
                 "before this batch"
             ) from err
-        return self._answer("frames", self._timeout_s)
+        frames, placed = self._answer("frames", self._timeout_s)
+        for i, kind in placed:
+            slot = slots[(frames[i].id, kind)]
+            # A copy: the next batch writes the block again while this frame is still read.
+            image = np.ndarray(
+                slot.shape, dtype=np.dtype(slot.dtype), buffer=self._frames.buf, offset=slot.offset
+            ).copy()
+            frames[i] = dataclasses.replace(frames[i], **{kind: image})
+        return frames
 
     def _answer(self, expected: str, timeout: float):
         deadline = time.monotonic() + timeout
@@ -387,23 +470,51 @@ class ProcessRenderer(Renderer):
                 process.kill()
                 process.wait(timeout=5.0)
         shm, self._shm = self._shm, None
+        frames, self._frames = self._frames, None
         self._views = {}
-        if shm is not None:
-            shm.close()
-            with contextlib.suppress(FileNotFoundError):
-                shm.unlink()
+        _close(shm, unlink=True)
+        _close(frames, unlink=True)
+
+
+def place_images(frames: list[Frame], slots: Mapping[tuple[str, str], Field], buf) -> list:
+    """Write each image of *frames* that fits its slot (:func:`frame_layout`) into *buf* and take
+    it out of its frame, in place; returns ``[(frame index, kind)]`` of those written.
+
+    An image of another size or format, or a second one for the same slot, stays in its frame and
+    goes through the pipe as it is, for the service to name what is wrong with it.
+    """
+    placed = []
+    used = set()
+    for i, frame in enumerate(frames):
+        for kind in IMAGES:
+            image = getattr(frame, kind, None)
+            key = (getattr(frame, "id", None), kind)
+            slot = slots.get(key)
+            if (
+                slot is None
+                or key in used
+                or not isinstance(image, np.ndarray)
+                or image.shape != slot.shape
+                or image.dtype != np.dtype(slot.dtype)
+            ):
+                continue
+            target = np.ndarray(slot.shape, dtype=image.dtype, buffer=buf, offset=slot.offset)
+            np.copyto(target, image)
+            frames[i] = frame = dataclasses.replace(frame, **{kind: None})
+            placed.append((i, kind))
+            used.add(key)
+    return placed
 
 
 def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
     """The child: load the model, open the renderer, then draw each batch the pipe brings."""
     renderer = None
     shm = None
+    frames_shm = None
     try:
         model = mujoco.MjModel.from_binary_path(model_path)
         data = mujoco.MjData(model)
-        shm = shared_memory.SharedMemory(name=shm_name)
-        # The parent owns the block: the child's resource tracker must not unlink it at exit.
-        resource_tracker.unregister(shm._name, "shared_memory")  # noqa: SLF001
+        shm = _attach(shm_name)
         views = _views(fields, shm.buf)
         renderer = cls(settings)
         renderer.open(SceneDescription(model=model, private_model=True, **meta))
@@ -412,7 +523,11 @@ def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
             message = conn.recv()
             if message[0] == "close":
                 break
-            _, data_time, sim_time, step, requests = message
+            _, data_time, sim_time, step, requests, slots, grown = message
+            if grown is not None:
+                _close(frames_shm, unlink=False)
+                frames_shm = None
+                frames_shm = _attach(grown)
             values = {}
             for f in fields:
                 if f.name.startswith("model/"):
@@ -428,7 +543,9 @@ def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
                 model_values=values,
                 data=data,
             )
-            conn.send(("frames", renderer.render(snapshot, requests)))
+            frames = list(renderer.render(snapshot, requests))
+            placed = place_images(frames, slots, frames_shm.buf if frames_shm else None)
+            conn.send(("frames", (frames, placed)))
     except (EOFError, KeyboardInterrupt):
         pass
     except BaseException:  # noqa: BLE001 -- the parent raises it, naming the renderer
@@ -438,8 +555,8 @@ def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
         if renderer is not None:
             with contextlib.suppress(Exception):
                 renderer.close()
-        if shm is not None:
-            shm.close()
+        _close(shm, unlink=False)
+        _close(frames_shm, unlink=False)
         with contextlib.suppress(Exception):
             conn.send(("closed", None))
         conn.close()
@@ -547,6 +664,7 @@ def auto_workers(
     memory: int | None = None,
     gpu_memory: int | None = None,
     state_bytes: int = 0,
+    frame_bytes: int = 0,
     shm: int | None = None,
 ) -> tuple[int, str]:
     """How many instances ``sim.render.workers: auto`` draws with, and why.
@@ -557,7 +675,8 @@ def auto_workers(
     (within its cgroup's limit) and of the free GPU memory holds, an instance taking *per_instance*
     bytes of each (:func:`child_bytes`).
     Where each instance draws in a process, its state block of *state_bytes* must fit
-    :data:`MEMORY_SHARE` of the free ``/dev/shm`` too, which a container keeps small.
+    :data:`MEMORY_SHARE` of the free ``/dev/shm`` too, which a container keeps small, beside the
+    frame blocks, which together hold *frame_bytes*, the images of every camera once.
     A figure that cannot be read bounds nothing, and the reason says so.
     """
     if groups <= 1:
@@ -583,7 +702,8 @@ def auto_workers(
         if free is None:
             unknown.append("/dev/shm")
         else:
-            bounds["/dev/shm"] = max(1, int(free * MEMORY_SHARE // state_bytes))
+            room = free * MEMORY_SHARE - frame_bytes
+            bounds["/dev/shm"] = max(1, int(room // state_bytes))
     n = min(bounds.values())
     reason = "the least of " + ", ".join(f"{k} {v}" for k, v in bounds.items())
     if unknown:

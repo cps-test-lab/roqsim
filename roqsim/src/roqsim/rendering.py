@@ -68,6 +68,7 @@ from .render_process import (
     auto_workers,
     child_bytes,
     class_address,
+    image_bytes,
     state_layout,
 )
 from .scene_content import resolved_rgba
@@ -2233,6 +2234,11 @@ class RenderService:
                     max(len(groups[g]) for g in spread),
                     child_bytes(self.model, software=gl.software_rendering()),
                     state_bytes=state_layout(self.model, RUNTIME_MODEL_FIELDS)[1],
+                    frame_bytes=sum(
+                        image_bytes(v.spec.width, v.spec.height, v.spec.images)
+                        for v in self.views
+                        if v.renderer in spread
+                    ),
                 )
         if process == "auto":
             # Instances side by side draw in parallel only as processes; one alone stays here.
