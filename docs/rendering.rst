@@ -19,7 +19,8 @@ The lines a world writes
                              # async: frames come from a render thread, stamped with their own sim time
        workers: auto         # instances of each renderer its cameras are dealt to (a context each);
                              # one camera's views (colour, its own depth optics) go to one instance.
-                             # auto: the least of camera groups, cores, host and GPU memory (logged)
+                             # auto: the least of camera groups, cores, host and GPU memory,
+                             # and /dev/shm (logged)
        process: auto         # true: each instance of a renderer that declares it (MuJoCo's does)
                              # draws in a child process
                              # auto: so when there is more than one instance and no view draws

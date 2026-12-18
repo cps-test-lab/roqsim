@@ -2247,9 +2247,7 @@ class RenderService:
                 "render service: %d instance(s) of %s, %s, %s mode (%s)",
                 n,
                 ", ".join(local),
-                f"{', '.join(sorted(self._spread))} each in a process of its own"
-                if self.process
-                else "in roqsim's process",
+                "each in a process of its own" if self.process else "in roqsim's process",
                 self.mode,
                 why,
             )

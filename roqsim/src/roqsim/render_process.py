@@ -309,7 +309,8 @@ class ProcessRenderer(Renderer):
         ours, theirs = socket.socketpair()
         with theirs:
             self._process = subprocess.Popen(  # noqa: S603 -- this interpreter, this module
-                [sys.executable, "-c", _CHILD, str(theirs.fileno())],
+                # -P: the working directory is not searched first, so its files shadow nothing.
+                [sys.executable, "-P", "-c", _CHILD, str(theirs.fileno())],
                 pass_fds=(theirs.fileno(),),
                 env=env,
             )

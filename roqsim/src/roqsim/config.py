@@ -1542,8 +1542,8 @@ def _validate_pacing(pacing) -> None:
 
 #: ``sim.render`` -- the render service's settings -- and their defaults: the mode, how many
 #: instances of each renderer its cameras are dealt to (one context each; a thread each off the
-#: physics thread in async mode or in processes), whether each draws in a process of its own, and how long a caller waits for a
-#: worker to open or to draw a batch before naming it hung. ``auto`` is settled when the first
+#: physics thread in async mode or in processes), whether each draws in a process of its own,
+#: and how long a caller waits for a worker to open or to draw a batch before naming it hung. ``auto`` is settled when the first
 #: batch is drawn (:mod:`roqsim.render_process`).
 RENDER_DEFAULTS = {"mode": "sync", "workers": "auto", "process": "auto", "timeout_s": 60.0}
 

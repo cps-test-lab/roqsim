@@ -222,6 +222,22 @@ def test_a_view_through_an_mjvcamera_object_keeps_the_world_in_one_process():
 
 
 @GL
+def test_a_roqsim_in_the_working_directory_is_not_the_one_a_render_process_runs(
+    tmp_path, monkeypatch
+):
+    decoy = tmp_path / "roqsim"
+    decoy.mkdir()
+    (decoy / "__init__.py").write_text("raise ImportError('the decoy in the working directory')\n")
+    monkeypatch.chdir(tmp_path)
+    engine = _engine(mode="sync", workers=2, process=True)
+    try:
+        engine.step()
+        assert all(view.frame is not None for view in engine.plugins[0].views)
+    finally:
+        engine.shutdown()
+
+
+@GL
 def test_a_script_without_a_main_guard_draws_in_processes(tmp_path):
     """The child is a fresh interpreter: it never imports the script that started roqsim, so a
     script that builds its engine at import level is not started a second time."""
