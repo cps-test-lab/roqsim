@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """The composition of a bake as it was first written, one entity per task and every entity read before
-the pool starts: the oracle the tests hold :mod:`roqsim.bake.compose` to, texel for texel."""
+the pool starts: the oracle the tests hold :mod:`roqsim.bake.compose` to, texel for texel. Its emission is quantised as
+:mod:`roqsim.bake.compose` quantises it, so entities can share an atlas material."""
 
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from roqsim.bake.compose import (
     affine_uv,
     barycentric,
     detail_upscale,
+    quantise_emission,
     rasterize,
     resize,
     sample,
@@ -64,7 +66,7 @@ def compose_entity(
     n = np.where(maps.flip[tri][:, None], -n, n)
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
     lit = rig_light(n)
-    emission = float(max(0.0, 1.0 - np.percentile(lit, 99.5))) if len(lit) else 0.0
+    emission = quantise_emission(float(1.0 - np.percentile(lit, 99.5)) if len(lit) else 0.0)
     rig_map = np.ones((S, S), np.float32)
     rig_map[yy, xx] = rig_light(n, emission)
     q = (exposure * maps.light).astype(np.float32)

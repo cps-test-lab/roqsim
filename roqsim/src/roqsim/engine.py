@@ -222,6 +222,9 @@ class Engine:
         # Timing is strictly opt-in: with profile=False neither hooks, the physics step nor load
         # phases pay for a perf_counter call (pre_step/post_step run once per plugin per step).
         self._profile = profile
+        # The plugins that override pre_step and post_step, worked out per plugin list (`_stepping`).
+        self._stepping_of: tuple[int, int] | None = None
+        self._stepping: dict[str, list[Plugin]] = {}
         # timing[group][label] -> [total_seconds, call_count, max_seconds]; groups are plugin
         # names plus the reserved _ENGINE_GROUP and PHYSICS_GROUP. Max is tracked at record time
         # because unnamed plugin instances share their class name as key (240 spawn_models -> one
@@ -315,6 +318,7 @@ class Engine:
         # built-in name (ground + lighting) or a path to an MJCF file (a baked scene, e.g.
         # depot/depot.xml) loaded as the base scene. A scene plugin that provides its own
         # ground+light (provides_world, e.g. the mobile floorplan) fills the same slot instead.
+        self.ctx.report_progress("Loading the world")
         with self._span("world_load"):
             world_name = self.config.sim.get("world")
             self._check_one_world(world_name)
@@ -334,6 +338,7 @@ class Engine:
                 build_world(spec, world_name)  # a built-in name (or None -> empty_room)
 
         for plugin in self.plugins:
+            self._loading(plugin, "build", "Building")
             self._timed(plugin, "build", plugin.build, spec, self.ctx)
 
         # Merge the identical assets that attach duplicated per instance (e.g. 240 copies of one
@@ -344,10 +349,12 @@ class Engine:
         # the duplicates.
         dedup = self.config.sim.get("dedup_assets", True)
         if dedup:
+            self.ctx.report_progress("Merging duplicate assets")
             self._dedup_assets(spec, "dedup_assets")
         files = _file_assets(spec) if dedup else set()
         # Every model is in the spec now, so a plugin can link its own to another's.
         for plugin in self.plugins:
+            self._loading(plugin, "build_late", "Building")
             self._timed(plugin, "build_late", plugin.build_late, spec, self.ctx)
         # A ``build_late`` that brought in file-backed assets gets them merged as well.
         if dedup and _file_assets(spec) - files:
@@ -418,6 +425,7 @@ class Engine:
         # say how the world loaded. After every build hook, which is where conditions are raised.
         write_conditions(spec, self.ctx.conditions)
 
+        self.ctx.report_progress("Compiling the model")
         with self._span("compile"):
             self.ctx.model = spec.compile()
         with self._span("make_data"):
@@ -452,6 +460,7 @@ class Engine:
                 # Stamps the endpoints this plugin registers with its address.
                 self.ctx.interface.producer = plugin.address
                 before = len(self.ctx.interface.all())
+                self._loading(plugin, "configure", "Configuring")
                 self._timed(plugin, "configure", plugin.configure, self.ctx)
                 # After its configure, so an endpoint's options read what configure resolved, and
                 # before the next plugin's: a bridge binds the interface in its own configure, and
@@ -618,8 +627,7 @@ class Engine:
         # 1) apply all externally-posted mutations on this (physics) thread.
         self.ctx.drain_commands()
         # 2) controllers write actuators.
-        for plugin in self.plugins:
-            self._timed(plugin, "pre_step", plugin.pre_step, self.ctx)
+        self._run_step_hook("pre_step")
         # Between the controllers and the physics: the state this step starts from, as mj_step
         # receives it -- for whoever asked to see it (a recorder's extra state samples) and, unless
         # the integrator leaves the poses at the step's end, as the instant every output of this
@@ -660,8 +668,7 @@ class Engine:
             else:
                 render.tick(d)
         # 5) sensors/transport/recording read state.
-        for plugin in self.plugins:
-            self._timed(plugin, "post_step", plugin.post_step, self.ctx)
+        self._run_step_hook("post_step")
         # 6) snapshot for cross-thread readers.
         self.ctx.publish_snapshot({"time": self.ctx.sim_time})
 
@@ -787,6 +794,37 @@ class Engine:
                 merged["textures_removed"],
                 merged["materials_merged"],
             )
+
+    def _run_step_hook(self, hook: str) -> None:
+        """Run *hook* (``pre_step`` or ``post_step``) of every plugin that overrides it, in order.
+
+        A world of furniture has hundreds of plugins that do nothing per step; asking each of them
+        on every step costs more than the physics of a small robot, so the ones that override the
+        hook are listed once per plugin list.
+        """
+        key = (id(self.plugins), len(self.plugins))
+        if self._stepping_of != key:
+            self._stepping = {
+                name: [
+                    p for p in self.plugins if getattr(type(p), name) is not getattr(Plugin, name)
+                ]
+                for name in ("pre_step", "post_step")
+            }
+            self._stepping_of = key
+        ctx = self.ctx
+        if self._profile:
+            for plugin in self._stepping[hook]:
+                self._timed(plugin, hook, getattr(plugin, hook), ctx)
+            return
+        for plugin in self._stepping[hook]:
+            getattr(plugin, hook)(ctx)
+
+    def _loading(self, plugin: Plugin, hook: str, verb: str) -> None:
+        """Report a loading hook of *plugin* (:meth:`SimContext.report_progress`) when it has one."""
+        if self.ctx.progress is not None and getattr(type(plugin), hook) is not getattr(
+            Plugin, hook
+        ):
+            self.ctx.report_progress(f"{verb} {plugin.address}")
 
     def _timed(self, plugin: Plugin, hook: str, fn, *args) -> None:
         # Skip hooks the plugin did not override (no cost, keeps the timing table clean).
