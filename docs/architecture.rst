@@ -959,7 +959,9 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
 -  **Instances in processes** (``sim.render.process``, :mod:`roqsim.render_process`). Several GL
    contexts of one process do not draw in parallel on every driver, and a software rasteriser's
    threads do not fill a machine's cores from one context, while separate processes do both, so an
-   in-process renderer's instances are drawn by children:
+   in-process renderer's instances are drawn by children where it declares they may be
+   (``RendererCapabilities.processes``: no state beyond its settings, and one instance costs MuJoCo's
+   upload of the model, which ``auto`` counts; MuJoCo's renderer declares it):
    :class:`~roqsim.render_process.ProcessRenderer` stands in the instance's place, and its child is
    a fresh interpreter (``python -c``, a socket pair) that imports nothing of the script that
    started roqsim: it imports the renderer's class by its module's name with the parent's

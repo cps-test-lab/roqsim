@@ -20,7 +20,8 @@ The lines a world writes
        workers: auto         # instances of each renderer its cameras are dealt to (a context each);
                              # one camera's views (colour, its own depth optics) go to one instance.
                              # auto: the least of camera groups, cores, host and GPU memory (logged)
-       process: auto         # true: each instance of an in-process renderer draws in a child process
+       process: auto         # true: each instance of a renderer that declares it (MuJoCo's does)
+                             # draws in a child process
                              # auto: so when there is more than one instance and no camera draws
                              # decorations; sync still waits for every instance before it steps on
        timeout_s: 60         # how long a worker may take to open or to draw a batch waited for
@@ -38,7 +39,9 @@ its quota, the memory of its limit, and a small ``/dev/shm`` (each instance's st
 block there, of a few MB). The log line ``render service: N instance(s) ...`` says what it chose
 and why; ``workers: N`` sets the count. A ``/dev/shm`` too small for the count set fails the first
 tick, saying what to change. A renderer whose class is defined in the script that starts roqsim
-draws in roqsim's process: a process of its own cannot import it.
+draws in roqsim's process: a process of its own cannot import it. So does a renderer that does not
+declare its instances may draw in processes (MuJoCo's renderer declares it): ``auto`` gives it one
+instance, and ``process: true`` refuses it.
 
 A renderer another package adds is chosen the same way: ``sim.renderer: splat`` draws every
 camera's view of a room captured as a Gaussian splat (:doc:`splat_rendering`).
@@ -123,7 +126,7 @@ What is installed, and what each takes
 
 A renderer **declares** what it can give: which images (``rgb``, ``depth``, ``segmentation``),
 which camera models (``pinhole``, ``orthographic``, ``free``), whether it is deterministic, whether
-it runs in roqsim's process, whether it draws only the geom groups a camera names, whether it can
+it runs in roqsim's process, whether its instances may draw in processes of their own, whether it draws only the geom groups a camera names, whether it can
 draw the moving bodies alone (robots and moved props, with nothing static: what a renderer that
 brings its own static world, such as a captured splat, composites into it). When the world loads, every camera is checked against its renderer; a
 camera asking for what its renderer cannot give fails the load, naming the camera, the renderer,

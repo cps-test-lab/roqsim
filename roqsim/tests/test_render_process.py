@@ -401,3 +401,40 @@ def test_a_render_process_running_another_roqsim_refuses_to_draw(tmp_path):
         child.join(10)
         conn.close()
     assert kind == "error" and "one roqsim must be importable to both" in message
+
+
+class _Undeclared(rendering.MujocoRenderer):
+    """MuJoCo's renderer, as a renderer that does not declare it may draw in processes."""
+
+    capabilities = dataclasses.replace(rendering.MujocoRenderer.capabilities, processes=False)
+
+
+def _undeclared_engine(**render) -> Engine:
+    cfg = load_config_from_dict(
+        {
+            "sim": {"renderer": f"{__name__}:_Undeclared", "render": render},
+            "components": [{f"{__name__}:Scene": {}}],
+        }
+    )
+    engine = Engine(cfg)
+    engine.ctx.seed = 1
+    engine.setup()
+    engine.reset()
+    return engine
+
+
+def test_a_renderer_that_does_not_declare_processes_keeps_one_instance_here():
+    """What one instance of another renderer costs is its own to say, so ``auto`` multiplies only a
+    renderer that declares it may draw in processes; ``process: true`` refuses the rest by name."""
+    engine = _undeclared_engine(mode="sync")
+    try:
+        engine.ctx.render._settle()
+        assert (engine.ctx.render.workers, engine.ctx.render.process) == (1, False)
+    finally:
+        engine.shutdown()
+    engine = _undeclared_engine(mode="sync", workers=2, process=True)
+    try:
+        with pytest.raises(RenderError, match="RendererCapabilities.processes"):
+            engine.ctx.render._settle()
+    finally:
+        engine.shutdown()

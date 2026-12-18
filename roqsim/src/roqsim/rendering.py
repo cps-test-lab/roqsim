@@ -1092,6 +1092,7 @@ class MujocoRenderer(Renderer):
         batched=True,
         deterministic=True,
         in_process=True,
+        processes=True,
         decorations=True,
         geom_groups=True,
         principal_point=True,
@@ -1542,13 +1543,7 @@ class _Worker:
         self.opened = threading.Event()
         # On the physics thread, before the worker starts: the copy and the buffers read the model.
         # A renderer in a process of its own loads the model there, so no copy is made here.
-        in_child = (
-            service.process
-            and service.renderer_class(name)
-            .capabilities_for(service.settings.get(name, {}))
-            .in_process
-        )
-        self.scene = service.describe(name, private=not in_child, shard=shard)
+        self.scene = service.describe(name, private=not service.in_child(name), shard=shard)
         self.free = [mujoco.MjData(service.model) for _ in range(self.BUFFERS)]
         self.thread = threading.Thread(
             target=self._run, name=f"roqsim-render-{name}-{shard}", daemon=True
@@ -1682,6 +1677,8 @@ class RenderService:
         self.workers = 1 if workers == "auto" else int(workers)
         #: Whether each instance draws in a process of its own (:mod:`roqsim.render_process`).
         self.process = process is True
+        #: The renderers whose instances draw in processes of their own once settled.
+        self._spread: frozenset[str] = frozenset()
         self._settled = False
         self._model_file: ModelFile | None = None
         #: How long a caller waits for a worker to open or to draw a batch it waits for
@@ -1934,11 +1931,14 @@ class RenderService:
         if problems:
             raise PluginError("; ".join(problems))
 
+    def in_child(self, name: str) -> bool:
+        """Whether renderer *name*'s instances draw in processes of their own."""
+        return self.process and name in self._spread
+
     def open_timeout_s(self, name: str) -> float:
         """How long renderer *name* may take to open: ``sim.render.timeout_s``, or its own where longer."""
-        cls, settings = self.renderer_class(name), self.settings.get(name, {})
-        own = cls.open_timeout_s(settings)
-        if self.process and cls.capabilities_for(settings).in_process:
+        own = self.renderer_class(name).open_timeout_s(self.settings.get(name, {}))
+        if self.in_child(name):
             own = max(float(own or 0.0), OPEN_TIMEOUT_S)
         return max(self.timeout_s, float(own)) if own is not None else self.timeout_s
 
@@ -1965,7 +1965,7 @@ class RenderService:
         errors = validate_renderer_config(cls, settings, self.base_dir)
         if errors:
             raise RenderError("; ".join(f"sim.renderers.{name}: {e}" for e in errors))
-        if self.process and cls.capabilities_for(settings).in_process:
+        if self.in_child(name):
             if self._model_file is None:
                 self._model_file = ModelFile(self.model)
             # A software rasteriser's threads, where roqsim chose their count, are shared out.
@@ -2187,43 +2187,57 @@ class RenderService:
             for name in groups
             if self.renderer_class(name).capabilities_for(self.settings.get(name, {})).in_process
         ]
-        decorated = any(v.spec.decorated for v in self.views if v.renderer in local)
-        # A renderer whose class a fresh interpreter cannot import draws in this process only.
-        unmovable = [r for r in local if class_address(self.renderer_class(r)) is None]
+        # The renderers whose instances may draw in processes of their own: those that declare it
+        # and whose class a fresh interpreter can import.
+        spread = [
+            name
+            for name in local
+            if self.renderer_class(name).capabilities_for(self.settings.get(name, {})).processes
+            and class_address(self.renderer_class(name)) is not None
+        ]
+        decorated = any(v.spec.decorated for v in self.views if v.renderer in spread)
         process = self._process_setting
         if process is True and decorated:
             raise RenderError(
                 "sim.render.process: true, but a camera draws decorations, which are drawn in "
                 "roqsim's process only"
             )
-        if process is True and unmovable:
-            raise RenderError(
-                f"sim.render.process: true, but renderer {unmovable[0]!r} is a class of the script "
-                "or of a function, which a process of its own cannot import; move it to a module"
-            )
+        for name in local if process is True else ():
+            if class_address(self.renderer_class(name)) is None:
+                raise RenderError(
+                    f"sim.render.process: true, but renderer {name!r} is a class of the script or "
+                    "of a function, which a process of its own cannot import; move it to a module"
+                )
+            if name not in spread:
+                raise RenderError(
+                    f"sim.render.process: true, but renderer {name!r} does not declare that its "
+                    "instances may draw in processes of their own (RendererCapabilities.processes)"
+                )
         n, why = self.workers, "sim.render.workers"
         if self._workers_setting == "auto":
-            if process is False or decorated or unmovable or not local:
+            if process is False or decorated or not spread:
                 n, why = 1, "one: in one process a second GL context draws slower, not alongside"
             else:
                 n, why = auto_workers(
-                    max(len(groups[g]) for g in local),
+                    max(len(groups[g]) for g in spread),
                     child_bytes(self.model, software=gl.software_rendering()),
                     state_bytes=state_layout(self.model, RUNTIME_MODEL_FIELDS)[1],
                 )
         if process == "auto":
             # Instances side by side draw in parallel only as processes; one alone stays here.
-            process = bool(local) and n > 1 and not decorated and not unmovable
-        self.workers, self.process = n, bool(process)
+            process = bool(spread) and n > 1 and not decorated
+        self.workers, self.process, self._spread = n, bool(process), frozenset(spread)
         for view in self.views:
-            count = n if (view.renderer in local or self._workers_setting != "auto") else 1
+            count = n if (view.renderer in spread or self._workers_setting != "auto") else 1
             view.shard = groups[view.renderer].index(view.group) % count
         if local:
             self.logger.info(
                 "render service: %d instance(s) of %s, %s, %s mode (%s)",
                 n,
                 ", ".join(local),
-                "each in a process of its own" if self.process else "in roqsim's process",
+                f"{', '.join(sorted(self._spread))} each in a process of its own"
+                if self.process
+                else "in roqsim's process",
                 self.mode,
                 why,
             )
