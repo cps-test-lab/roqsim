@@ -21,7 +21,7 @@ import mujoco
 import numpy as np
 import pytest
 
-from roqsim import render_process
+from roqsim import render_process, rendering
 from roqsim.config import load_config_from_dict
 from roqsim.engine import Engine
 from roqsim.plugin import Plugin
@@ -241,14 +241,65 @@ def test_a_containers_limits_bound_auto(monkeypatch, tmp_path):
 
 
 def test_no_shared_memory_is_refused_with_what_to_do(monkeypatch):
-    def full(*args, **kwargs):
+    """A tmpfs grants a block of any size; reserving its pages is where a full one fails."""
+
+    def full(fd, offset, length):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(render_process.shared_memory, "SharedMemory", full)
+    monkeypatch.setattr(render_process.os, "posix_fallocate", full)
     engine = _engine(mode="sync", workers=2, process=True)
     try:
         with pytest.raises(RenderError, match="shm-size"):
             engine.step()
+    finally:
+        engine.shutdown()
+
+
+@GL
+def test_a_renderer_from_a_file_draws_in_its_own_process(tmp_path):
+    (tmp_path / "my_renderer.py").write_text(
+        "from roqsim.rendering import MujocoRenderer\n\n\nclass Mine(MujocoRenderer):\n    pass\n"
+    )
+    cfg = load_config_from_dict(
+        {
+            "sim": {
+                "renderer": f"{tmp_path / 'my_renderer.py'}:Mine",
+                "render": {"mode": "sync", "workers": 2, "process": True},
+            },
+            "components": [{f"{__name__}:Scene": {}}],
+        }
+    )
+    engine = Engine(cfg)
+    engine.ctx.seed = 1
+    engine.setup()
+    engine.reset()
+    try:
+        engine.step()
+        assert engine.ctx.render.process
+        assert all(view.frame is not None for view in engine.plugins[0].views)
+    finally:
+        engine.shutdown()
+
+
+def test_a_renderer_no_other_interpreter_imports_stays_in_roqsims_process(monkeypatch):
+    def local():
+        class Mine:
+            pass
+
+        return Mine
+
+    assert render_process.class_address(local()) is None
+    monkeypatch.setattr(rendering, "class_address", lambda cls: None)
+    engine = _engine(mode="sync")
+    try:
+        engine.ctx.render._settle()
+        assert (engine.ctx.render.workers, engine.ctx.render.process) == (1, False)
+    finally:
+        engine.shutdown()
+    engine = _engine(mode="sync", process=True)
+    try:
+        with pytest.raises(RenderError, match="cannot import"):
+            engine.ctx.render._settle()
     finally:
         engine.shutdown()
 

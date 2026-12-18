@@ -36,7 +36,9 @@ The lines a world writes
 ``workers: auto`` counts what the process may use, so a container's limits bound it: the CPUs of
 its quota, the memory of its limit, and a small ``/dev/shm`` (each instance's state goes through a
 block there, of a few MB). The log line ``render service: N instance(s) ...`` says what it chose
-and why; ``workers: N`` sets the count.
+and why; ``workers: N`` sets the count. A ``/dev/shm`` too small for the count set fails the first
+tick, saying what to change. A renderer whose class is defined in the script that starts roqsim
+draws in roqsim's process: a process of its own cannot import it.
 
 A renderer another package adds is chosen the same way: ``sim.renderer: splat`` draws every
 camera's view of a room captured as a Gaussian splat (:doc:`splat_rendering`).

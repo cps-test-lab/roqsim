@@ -952,7 +952,7 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    physics thread at the next tick, and a worker that does not open or draw a batch a caller waits
    for within ``sim.render.timeout_s`` is named as hung (opening waits for the renderer's own
    ``open_timeout_s`` where that is longer: a renderer slow to start). ``sim.render.workers`` deals each
-   renderer's cameras to that many instances (a context each; a thread each in ``async``), one
+   renderer's cameras to that many instances (a context and a thread each), one
    camera's views together (a view's ``group``), so its passes of one snapshot arrive as one -- the
    seam a second GPU or process goes behind, which no camera plugin sees. In ``sync`` the instances
    draw at once and the tick waits for all of them.
@@ -962,10 +962,13 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    in-process renderer's instances are drawn by children:
    :class:`~roqsim.render_process.ProcessRenderer` stands in the instance's place, and its child is
    a fresh interpreter (``python -c``, a socket pair) that imports nothing of the script that
-   started roqsim. The child opens the real renderer on the model written once as ``.mjb`` in the
+   started roqsim: it imports the renderer's class by its module's name with the parent's
+   module search path, or from its module's file (a ``file.py:Class`` renderer); a class of the
+   script or of a function stays in roqsim's process. The child opens the real renderer on the model written once as ``.mjb`` in the
    temporary directory, and each batch copies the state arrays of ``MjData`` and the runtime model
    values (``RUNTIME_MODEL_FIELDS``) into one shared-memory block laid out by
-   :func:`~roqsim.render_process.state_layout`; only the requests and the frames go through the
+   :func:`~roqsim.render_process.state_layout`, its pages reserved when it is made, so a full
+   ``/dev/shm`` refuses the block with what to change; only the requests and the frames go through the
    socket. Where roqsim chose ``LP_NUM_THREADS``, the children share it out. A child sees no
    decorations of the parent, so a camera that draws them refuses ``process: true``, and ``auto``
    keeps such a world in one process. ``workers: auto``
@@ -974,9 +977,10 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    host memory (within its cgroup's limit, counting what it cannot reclaim, not its page cache),
    half the free GPU memory and half the free ``/dev/shm`` hold -- a child taking the model's
    textures and meshes, twice on a software rasteriser, which keeps them in host memory too, and
-   a fixed base (:func:`~roqsim.render_process.child_bytes`); it is one for a single group, a world drawing decorations or renderers that
-   are not in-process (a socket renderer's server is one), and the service logs the count and its
-   reason. So it fits a container as it is: no flag, no larger ``/dev/shm``. A child that dies
+   a fixed base (:func:`~roqsim.render_process.child_bytes`); it is one for a single group, a
+   world drawing decorations, a renderer no child can import or renderers that are not
+   in-process (a socket renderer's server is one), and the service logs the count and its
+   reason. So ``auto`` fits a container's limits as it finds them. A child that dies
    fails the next batch, naming its renderer.
 -  **MuJoCo's renderer** holds one ``MjrContext`` and one upload per instance, whatever the camera
    count, and sizes its offscreen framebuffer to its largest camera in its own context, never in the

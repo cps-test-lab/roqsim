@@ -44,6 +44,8 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import importlib
+import importlib.util
 import logging
 import os
 import shutil
@@ -192,6 +194,39 @@ class ModelFile:
 _CHILD = "from roqsim.render_process import main; main()"
 
 
+def class_address(cls: type) -> tuple[str, str, str | None] | None:
+    """Where a fresh interpreter finds *cls*: its module's name, its qualified name and the module's
+    file, which a module loaded from a path (a ``file.py:Class`` renderer) needs. ``None`` for a
+    class no other interpreter can import: one of ``__main__``, or one defined in a function."""
+    if cls.__module__ == "__main__" or "<locals>" in cls.__qualname__:
+        return None
+    return (
+        cls.__module__,
+        cls.__qualname__,
+        getattr(sys.modules.get(cls.__module__), "__file__", None),
+    )
+
+
+def load_class(address: tuple[str, str, str | None], path: Sequence[str]) -> type:
+    """The class at *address* (:func:`class_address`), imported with the parent's module search
+    *path*, or loaded from its module's file where its module's name imports nothing."""
+    module_name, qualname, file = address
+    sys.path[:0] = [entry for entry in path if entry not in sys.path]
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as err:
+        if file is None or err.name != module_name:
+            raise
+        spec = importlib.util.spec_from_file_location(module_name, file)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+    obj = module
+    for part in qualname.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
 def process_capabilities(caps: RendererCapabilities) -> RendererCapabilities:
     """What a renderer can give when it draws in a process of its own: all it can in roqsim's,
     except decorations, which are callables of the caller's process."""
@@ -234,13 +269,27 @@ class ProcessRenderer(Renderer):
         self._fields: list[Field] = []
 
     def open(self, scene: SceneDescription) -> None:
+        address = class_address(self.cls)
+        if address is None:
+            raise RenderError(
+                f"renderer {self.name!r}: its class {self.cls.__qualname__} is defined in the "
+                "script or a function, where a process of its own cannot import it; move it to a "
+                "module or set sim.render.process: false"
+            )
         path = self._model_file.get()
         self._fields, size = state_layout(scene.model, self._model_fields)
         try:
             self._shm = shared_memory.SharedMemory(create=True, size=size)
+            # A tmpfs grants a block of any size and fails only the first write to a page it
+            # cannot back, with SIGBUS: the pages are reserved here, where a failure is an error.
+            os.posix_fallocate(self._shm._fd, 0, size)  # noqa: SLF001
         except OSError as err:
+            if self._shm is not None:
+                self._shm.close()
+                self._shm.unlink()
+                self._shm = None
             raise RenderError(
-                f"renderer {self.name!r}: no {size / 1e6:.1f} MB of shared memory for its process "
+                f"renderer {self.name!r}: no {size:,} bytes of shared memory for its process "
                 f"({err}); give the container a larger /dev/shm (docker --shm-size, a memory "
                 "emptyDir on Kubernetes) or set sim.render.process: false"
             ) from err
@@ -263,7 +312,9 @@ class ProcessRenderer(Renderer):
                 env=env,
             )
         self._conn = Connection(ours.detach())
-        self._conn.send((self.cls, self.settings, meta, path, self._shm.name, self._fields))
+        self._conn.send(
+            (address, sys.path, self.settings, meta, path, self._shm.name, self._fields)
+        )
         self._answer("opened", max(OPEN_TIMEOUT_S, self._timeout_s))
 
     def render(self, snapshot: StateSnapshot, requests: Sequence[CameraRequest]) -> list[Frame]:
@@ -533,7 +584,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     argv = sys.argv if argv is None else argv
     conn = Connection(int(argv[1]))
     try:
-        args = conn.recv()
+        address, path, *args = conn.recv()
     except EOFError:
         return
-    serve(conn, *args)
+    try:
+        cls = load_class(address, path)
+    except Exception:  # noqa: BLE001 -- reported to the parent, which raises it
+        conn.send(("error", traceback.format_exc()))
+        return
+    serve(conn, cls, *args)

@@ -67,6 +67,7 @@ from .render_process import (
     ProcessRenderer,
     auto_workers,
     child_bytes,
+    class_address,
     state_layout,
 )
 from .scene_content import resolved_rgba
@@ -2179,15 +2180,22 @@ class RenderService:
             if self.renderer_class(name).capabilities_for(self.settings.get(name, {})).in_process
         ]
         decorated = any(v.spec.decorated for v in self.views if v.renderer in local)
+        # A renderer whose class a fresh interpreter cannot import draws in this process only.
+        unmovable = [r for r in local if class_address(self.renderer_class(r)) is None]
         process = self._process_setting
         if process is True and decorated:
             raise RenderError(
                 "sim.render.process: true, but a camera draws decorations, which are drawn in "
                 "roqsim's process only"
             )
+        if process is True and unmovable:
+            raise RenderError(
+                f"sim.render.process: true, but renderer {unmovable[0]!r} is a class of the script "
+                "or of a function, which a process of its own cannot import; move it to a module"
+            )
         n, why = self.workers, "sim.render.workers"
         if self._workers_setting == "auto":
-            if process is False or decorated or not local:
+            if process is False or decorated or unmovable or not local:
                 n, why = 1, "one: in one process a second GL context draws slower, not alongside"
             else:
                 n, why = auto_workers(
@@ -2199,7 +2207,7 @@ class RenderService:
                 )
         if process == "auto":
             # Instances side by side draw in parallel only as processes; one alone stays here.
-            process = bool(local) and n > 1 and not decorated
+            process = bool(local) and n > 1 and not decorated and not unmovable
         self.workers, self.process = n, bool(process)
         for view in self.views:
             count = n if (view.renderer in local or self._workers_setting != "auto") else 1
