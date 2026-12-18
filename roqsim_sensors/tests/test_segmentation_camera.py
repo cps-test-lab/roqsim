@@ -447,3 +447,64 @@ def test_a_geom_class_labels_the_surface_baked_lighting_draws_it_by():
         == _body_id(engine, "rack")
     )
     assert (plugin._labels == 3).sum() > 100
+
+
+class _MergedScene(_Scene):
+    """The scene as baked lighting draws a thing that collides with nothing: the rack's boards
+    hidden in group 3 and drawn together by one merged mesh on the rack."""
+
+    def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
+        import json
+
+        from roqsim.bake.compose import MERGED_FROM_TEXT
+        from roqsim.presence import WINDOW_GEOM_GROUP
+
+        super().build(spec, ctx)
+        for name in ("board_0", "board_1"):
+            spec.geom(name).group = 3
+        spec.body("rack").add_geom(
+            name="baked_merged_rack_0_e0",
+            type=mujoco.mjtGeom.mjGEOM_BOX,
+            size=list(spec.geom("board_0").size),
+            pos=list(spec.geom("board_0").pos),
+            contype=0,
+            conaffinity=0,
+            group=WINDOW_GEOM_GROUP,
+            density=0.0,
+        )
+        spec.add_text(
+            name=MERGED_FROM_TEXT,
+            data=json.dumps({"baked_merged_rack_0_e0": [["rack", 0], ["rack", 1]]}),
+        )
+
+
+@pytest.mark.parametrize("names", ["geoms", "bodies"])
+def test_a_class_of_one_merged_geom_is_refused_and_one_of_its_thing_labels_the_mesh(names):
+    """A merged mesh draws a thing's geoms together: a class naming one of them is refused, by
+    name, rather than labelling nothing; a class naming the thing labels the mesh."""
+    from roqsim.engine import Engine
+
+    target = {"geoms": ["board_0"]} if names == "geoms" else {"bodies": ["rack"]}
+    entry = {"segmentation_camera": {"classes": [{"class_id": 3, "name": "rack", **target}]}}
+    cfg = load_config_from_dict(
+        {
+            "sim": {},
+            "components": [
+                {f"{__name__}:_MergedScene": {}, "name": "robot", "components": [entry]}
+            ],
+        }
+    )
+    engine = Engine(cfg)
+    try:
+        if names == "geoms":
+            with pytest.raises(RuntimeError, match="board_0.*merged"):
+                engine.setup()
+            return
+        engine.setup()
+        engine.reset()
+        engine.step()
+        m = engine.ctx.model
+        mesh = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "baked_merged_rack_0_e0")
+        assert _plugin(engine)._class_of_geom[mesh] == 3
+    finally:
+        engine.shutdown()
