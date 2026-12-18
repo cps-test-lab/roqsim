@@ -297,3 +297,36 @@ def test_a_child_on_a_software_rasteriser_holds_the_model_twice():
     cpu = render_process.child_bytes(model, software=True)
     assert gpu - base == render_process.model_bytes(model) > 0
     assert cpu - base == 2 * (gpu - base)
+
+
+def test_a_model_written_short_is_refused_and_leaves_nothing(monkeypatch):
+    """A full disk cuts the .mjb short without an error from MuJoCo: the service names it."""
+    model = mujoco.MjModel.from_xml_string(
+        "<mujoco><worldbody><geom size='1'/></worldbody></mujoco>"
+    )
+    real = mujoco.mj_saveModel
+
+    def short(m, path, buffer):
+        real(m, path, buffer)
+        with open(path, "r+b") as fh:
+            fh.truncate(16)
+
+    monkeypatch.setattr(render_process.mujoco, "mj_saveModel", short)
+    file = render_process.ModelFile(model)
+    with pytest.raises(RenderError, match="disk full"):
+        file.get()
+    assert file.path is None and file._dir is None
+
+
+def test_a_model_file_never_removed_goes_with_its_owner():
+    model = mujoco.MjModel.from_xml_string(
+        "<mujoco><worldbody><geom size='1'/></worldbody></mujoco>"
+    )
+    file = render_process.ModelFile(model)
+    directory = Path(file.get()).parent
+    assert directory.is_dir()
+    del file
+    import gc
+
+    gc.collect()
+    assert not directory.exists()

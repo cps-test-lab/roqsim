@@ -54,6 +54,7 @@ import tempfile
 import threading
 import time
 import traceback
+import weakref
 from collections.abc import Mapping, Sequence
 from multiprocessing import resource_tracker, shared_memory
 from multiprocessing.connection import Connection
@@ -143,28 +144,47 @@ class ModelFile:
 
     In the temporary directory (``TMPDIR``), not ``/dev/shm``: a container's ``/dev/shm`` is small
     by default, and a baked model's textures do not fit it; each child reads the file once, at
-    open. Removed by :meth:`remove`, which the service calls when it closes.
+    open. Removed by :meth:`remove`, which the service calls when it closes, and else when the
+    object is collected or the interpreter exits, so an engine never shut down leaves no file.
     """
 
     def __init__(self, model: mujoco.MjModel) -> None:
         self._model = model
         self._lock = threading.Lock()
         self._dir: str | None = None
+        self._cleanup: weakref.finalize | None = None
         self.path: str | None = None
 
     def get(self) -> str:
         with self._lock:
             if self.path is None:
-                self._dir = tempfile.mkdtemp(prefix="roqsim-model-")
-                self.path = os.path.join(self._dir, "model.mjb")
-                mujoco.mj_saveModel(self._model, self.path, None)
+                directory = tempfile.mkdtemp(prefix="roqsim-model-")
+                self._cleanup = weakref.finalize(self, shutil.rmtree, directory, True)
+                self._dir = directory
+                path = os.path.join(directory, "model.mjb")
+                mujoco.mj_saveModel(self._model, path, None)
+                # MuJoCo does not say when a write falls short (a full disk): a child would only
+                # fail to load what it finds.
+                size, written = mujoco.mj_sizeModel(self._model), os.path.getsize(path)
+                if written != size:
+                    self._remove()
+                    raise RenderError(
+                        f"the model for the render processes: {written} of {size} bytes written "
+                        f"to {directory} (is its disk full?); set TMPDIR to a directory with room, "
+                        "or sim.render.process: false"
+                    )
+                self.path = path
             return self.path
 
     def remove(self) -> None:
         with self._lock:
-            if self._dir is not None:
-                shutil.rmtree(self._dir, ignore_errors=True)
-            self._dir = self.path = None
+            self._remove()
+
+    def _remove(self) -> None:
+        if self._cleanup is not None:
+            self._cleanup()
+        self._cleanup = None
+        self._dir = self.path = None
 
 
 #: What the child runs: this module's :func:`main`, in a fresh interpreter that imports nothing of
