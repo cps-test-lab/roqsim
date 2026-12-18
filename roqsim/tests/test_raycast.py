@@ -7,7 +7,6 @@ is one each raycaster would otherwise have to close on its own.
 
 from __future__ import annotations
 
-import time
 from types import SimpleNamespace
 
 import mujoco
@@ -404,22 +403,27 @@ def test_the_cull_beyond_cutoff_is_the_plane_rule_for_planes():
         assert int(h.geomid[0]) == int(cpu.geomid[0]), cutoff
 
 
+class _TypesReadOneByOne(np.ndarray):
+    """A ``geom_type`` array that refuses a comparison over more than a few geoms."""
+
+    def __eq__(self, other):
+        assert self.size <= 8, f"compared {self.size} geom types at once"
+        return np.asarray(self) == other
+
+
 def test_the_plane_rule_reads_only_the_types_of_the_geoms_hit():
     # A model of a million geoms, one of them a plane hit beyond the cutoff. The rule drops that hit
     # by reading the type of the geom hit alone: comparing every geom's type with MuJoCo's enum
-    # object, as numpy does element by element, takes most of a second here and, at a model's
-    # thousands of geoms, longer than the cast on every tick of every ray sensor.
+    # object, as numpy does element by element, would cost a model's thousands of geoms more than
+    # the cast on every tick of every ray sensor.
     geom_type = np.full(1_000_000, int(mujoco.mjtGeom.mjGEOM_BOX), np.int32)
     geom_type[7] = int(mujoco.mjtGeom.mjGEOM_PLANE)
-    model = SimpleNamespace(geom_type=geom_type)
+    model = SimpleNamespace(geom_type=geom_type.view(_TypesReadOneByOne))
     data = SimpleNamespace(geom_xpos=np.zeros((geom_type.size, 3)))
     data.geom_xpos[7] = [0.0, 0.0, -5.0]
     hits = raycast.RayHits(dist=np.array([1.0, 0.1]), geomid=np.array([7, 3], np.int32))
-    start = time.perf_counter()
     raycast._plane_hits(np.zeros((1, 3)), 0.5, model, data, hits)
-    took = time.perf_counter() - start
     assert hits.geomid.tolist() == [-1, 3] and hits.dist.tolist() == [-1.0, 0.1]
-    assert took < 0.02, f"the plane rule took {took * 1e3:.0f} ms for two hits"
 
 
 def test_sim_raycaster_is_checked_at_load():
