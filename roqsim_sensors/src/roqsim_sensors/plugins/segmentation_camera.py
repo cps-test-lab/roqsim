@@ -464,7 +464,7 @@ class SegmentationCameraPlugin(CameraPlugin):
         # (H, W, 2) int32: [..., 0] is the object id and [..., 1] its mjtObj type; background is
         # (-1, -1), and a non-geom object (a decor marker) is not something a world can label.
         objid, objtype = seg[..., 0], seg[..., 1]
-        is_geom = objtype == mujoco.mjtObj.mjOBJ_GEOM
+        is_geom = objtype == int(mujoco.mjtObj.mjOBJ_GEOM)
         # Clipped before the gather so a background pixel's -1 cannot index from the end of the
         # table; `is_geom` is what actually decides, and it is False for exactly those pixels.
         gathered = np.clip(objid, 0, self._class_of_geom.size - 1)

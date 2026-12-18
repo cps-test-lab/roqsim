@@ -62,6 +62,10 @@ from .contact import (
 )
 from .targets import TargetError, make_target
 
+#: MuJoCo's plane type as a plain int: compared with a whole ``geom_type`` array, the enum object
+#: is compared one element at a time in Python, which costs about a microsecond per geom.
+_PLANE = int(mujoco.mjtGeom.mjGEOM_PLANE)
+
 HANDS = {"left": ("l",), "right": ("r",), "both": ("l", "r")}
 #: How near a hand is to its goal when it has arrived (m, rad), and how long it may take after its
 #: goal has (s).
@@ -2279,7 +2283,7 @@ class HumanoidPlugin(MachinePlugin):
         held_weld = int(m.body_weldid[held])
         # what stands under the point at all: a plane, or a geom whose bounding sphere covers it
         near = np.hypot(d.geom_xpos[:, 0] - start[0], d.geom_xpos[:, 1] - start[1])
-        plane = m.geom_type == mujoco.mjtGeom.mjGEOM_PLANE
+        plane = m.geom_type == _PLANE
         candidates = np.nonzero(plane | (near <= m.geom_rbound))[0]
         best, best_g = math.inf, -1
         for g in candidates:
