@@ -126,6 +126,12 @@ class RendererCapabilities:
     deterministic: bool = False
     #: Whether it runs in roqsim's process (and may therefore read the ``MjModel`` it is given).
     in_process: bool = True
+    #: Whether its instances may draw in processes of their own (``sim.render.process``): it
+    #: keeps no state beyond its settings and the scene, and one instance costs what MuJoCo's
+    #: renderer does, the model's textures and meshes (``roqsim.render_process.child_bytes``),
+    #: which ``sim.render.workers: auto`` counts. A renderer that does not declare it keeps one
+    #: instance in roqsim's process under ``auto``.
+    processes: bool = False
     #: Whether it draws a caller's MuJoCo ``mjvGeom`` decorations (:attr:`CameraRequest.decorate`).
     decorations: bool = False
     #: Whether it draws only the geom groups a camera names (:attr:`CameraSpec.geomgroup`).
