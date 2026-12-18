@@ -213,7 +213,7 @@ rebake. The format is documented in ``python -m pydoc roqsim.bake.store``.
 
 For the classic renderer the composed textures are tiles of a few atlas pages (at most 4096 texels a
 side), and the entities of a page with the same emission share one material: MuJoCo's renderer holds
-at most 1000 materials and 1000 textures, and a bake adds a handful whatever the number of its
+at most 998 materials and 1000 textures, and a bake adds a handful whatever the number of its
 entities. What collides with nothing and never moves -- a thing whose geoms all collide with nothing,
 welded to the world, such as a suspended ceiling, its lights and the floor markings -- is drawn by one
 merged mesh per material, one draw call each; everything else a robot can touch keeps a drawn geom of

@@ -13,9 +13,9 @@ entity's texture carries more detail than its light map, the composed texture is
 
 The composed textures are packed as tiles onto a few atlas pages (:func:`pack`), and the entities of
 one page whose emission (quantised to :data:`EMISSION_STEP`) is the same share one material. MuJoCo's
-classic renderer holds at most 1000 materials and 1000 textures (``mjMAXMATERIAL``,
-``mjMAXTEXTURE`` in ``mjrender.h``), so what a bake adds grows with the area it covers, not with the
-number of entities.
+classic renderer holds at most 998 materials and 1000 textures
+(:data:`roqsim.rendering.MAX_MATERIALS`), so what a bake adds grows with the area it covers, not with
+the number of entities.
 
 What the spec gets, per baked geom:
 

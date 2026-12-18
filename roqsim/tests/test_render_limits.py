@@ -68,3 +68,33 @@ def test_check_reports_a_world_its_renderer_cannot_hold(tmp_path):
     (problem,) = report["problems"]
     assert problem["stage"] == "configure"
     assert f"{MAX_MATERIALS + 1} materials" in problem["message"]
+
+
+def _texture_xml(n: int) -> str:
+    textures = "".join(
+        f'<texture name="t{i}" type="2d" builtin="flat" rgb1="{(i % 97) / 97:.4f} 0.5 0.5" '
+        'width="2" height="2"/>'
+        for i in range(n)
+    )
+    return f"<mujoco><asset>{textures}</asset><worldbody><geom size='1'/></worldbody></mujoco>"
+
+
+@pytest.mark.parametrize(
+    ("xml", "limit"),
+    [(_crowded_xml, MAX_MATERIALS), (_texture_xml, MAX_TEXTURES)],
+    ids=["materials", "textures"],
+)
+def test_the_limits_are_where_mujoco_refuses(xml, limit):
+    """MuJoCo's renderer opens at each limit and refuses one past it: the constants are MuJoCo's,
+    not the names of its macros."""
+    within = mujoco.MjModel.from_xml_string(xml(limit))
+    past = mujoco.MjModel.from_xml_string(xml(limit + 1))
+    try:
+        renderer = mujoco.Renderer(within, 8, 8)
+    except Exception as err:  # noqa: BLE001 -- no offscreen GL here: nothing to measure against
+        if "Maximum number" in str(err):
+            raise
+        pytest.skip(f"no offscreen GL: {err}")
+    renderer.close()
+    with pytest.raises(Exception, match="Maximum number"):
+        mujoco.Renderer(past, 8, 8)

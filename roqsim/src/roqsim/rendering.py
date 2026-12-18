@@ -477,9 +477,11 @@ def bound_gl_device() -> str:
         return ""
 
 
-#: What MuJoCo's classic renderer holds: ``mjMAXMATERIAL`` and ``mjMAXTEXTURE`` in ``mjrender.h``,
-#: compiled into ``mjrContext`` and not in the Python bindings.
-MAX_MATERIALS = 1000
+#: What MuJoCo's classic renderer holds, from ``mjMAXMATERIAL`` and ``mjMAXTEXTURE`` (1000 each) in
+#: ``mjrender.h``, compiled into ``mjrContext`` and not in the Python bindings. Materials stop two
+#: short: ``mjr_makeContext`` refuses a model with ``nmat >= mjMAXMATERIAL - 1`` (its message still
+#: says 1000), and a test opens a context at each side of both limits.
+MAX_MATERIALS = 998
 MAX_TEXTURES = 1000
 
 
