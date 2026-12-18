@@ -262,7 +262,9 @@ class Endpoint:
     claims: int = 0
 
     def claim(self) -> None:
-        """Declare an in-process consumer of this endpoint; the producer keeps producing for it.
+        """Declare a consumer of this endpoint that no transport counts: an in-process reader, or a
+        control-socket subscription, which claims it for as long as it lasts. The producer keeps
+        producing for it.
 
         Pair it with :meth:`release`. Without a claim, a producer gated on ``has_subscribers`` -- a
         camera, whose render a bridge switches off while no transport subscriber listens -- leaves
