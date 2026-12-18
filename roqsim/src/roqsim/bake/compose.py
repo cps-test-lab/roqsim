@@ -25,8 +25,9 @@ What the spec gets, per baked geom:
   own, named ``<geom>__baked`` and recorded as drawing it (:data:`DRAWN_FOR_TEXT`,
   :func:`baked_sources`), so what labels a geom by its name labels its drawn surface too;
 * the visual meshes of the things that collide with nothing and are welded to the world (a ceiling,
-  its lights, floor markings; :func:`_mergeable`) are merged, one geom per material on the world body
-  (``<prefix>_merged_<page>_<step>``): the renderer draws them in one call each;
+  its lights, floor markings; :func:`_mergeable`) are merged, one geom per material on the body
+  the thing's tree hangs from (``<prefix>_merged_<root>_<page>_<step>``), hidden with the thing:
+  the renderer draws them in one call each;
 * the geom itself moved to group 3: it still collides and every ray still meets it, and it is no
   longer drawn by default, so sensing and contacts are those of the unbaked world;
 * the light sources glow (their material's emission 1); the world's lights are replaced by the rig;
@@ -712,8 +713,9 @@ def compose(
             materials[(pi, step)] = name
         return materials[(pi, step)]
 
-    # What merges, by material: its triangles in the world's frame.
-    pooled: dict[str, list] = {}
+    # What merges, by the tree it belongs to and material: its triangles in the world's frame. A
+    # tree's merged meshes hang on its root body, so hiding the thing (presence) hides them too.
+    pooled: dict[tuple[int, str], list] = {}
     for ename, cur, sub, ci, keep, present_geoms in jobs:
         C, emission, _ = composed[ename]
         pi, x, y = places[ename]
@@ -728,7 +730,8 @@ def compose(
             uv = offset + sub.uv[rows].astype(np.float64) * scale
             stats["geoms"] += 1
             if rec.key in merged:
-                pooled.setdefault(tname, []).append(
+                root_id = int(analysis.model.body_rootid[analysis.model.geom_bodyid[rec.id]])
+                pooled.setdefault((root_id, tname), []).append(
                     (cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows])
                 )
                 continue
@@ -748,17 +751,17 @@ def compose(
                 *_mesh_arrays(pos, nrm, uv, sub.flip[rows]),
             )
             drawn_for[gname] = [rec.body, rec.index_in_body]
-    for tname, parts in sorted(pooled.items()):
-        name = f"{prefix}_merged_{tname[len(prefix) + len('_atlas') :]}"
-        arrays = [_mesh_arrays(*part) for part in parts]
-        _add_visual(
-            spec,
-            spec.worldbody,
-            name,
-            name,
-            tname,
-            *(np.concatenate([a[k] for a in arrays]) for k in range(3)),
-        )
+    for (root_id, tname), parts in sorted(pooled.items()):
+        name = f"{prefix}_merged_{root_id}_{tname[len(prefix) + len('_atlas') :]}"
+        pos, nrm, uv, flip = (np.concatenate([part[k] for part in parts]) for k in range(4))
+        if root_id == 0:
+            body = spec.worldbody
+        else:
+            # Welded, so its pose at the analysed state is its pose for good.
+            R, p = d.xmat[root_id].reshape(3, 3), d.xpos[root_id]
+            pos, nrm = (pos - p) @ R, nrm @ R
+            body = spec.body(analysis.model.body(root_id).name)
+        _add_visual(spec, body, name, name, tname, *_mesh_arrays(pos, nrm, uv, flip))
     stats["merged"] = {"geoms": len(merged), "meshes": len(pooled)}
     stats["atlas"] = {"pages": [list(dims) for dims in page_dims], "materials": len(materials)}
     for g in replaced.values():
@@ -791,7 +794,8 @@ def _mergeable(model: mujoco.MjModel) -> np.ndarray:
     to collides with nothing, so no contact and no drawn surface needs to name it, and it is welded
     to the world, so it never moves. The thing is the tree of the body below the world it hangs from
     (a prop whose drawn meshes collide with nothing and whose collision shapes are geoms of their
-    own collides), or, for a geom on the world body, the geom alone."""
+    own collides), or, for a geom on the world body, the geom alone. A thing's merged meshes hang
+    on the body its tree hangs from, so hiding the thing hides them."""
     collides = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
     root = model.body_rootid[model.geom_bodyid]
     root_collides = np.zeros(model.nbody, bool)
@@ -806,7 +810,9 @@ def _mergeable(model: mujoco.MjModel) -> np.ndarray:
             and model.body_mocapid[b] < 0
         )
     loose = np.where(root == 0, ~collides, ~root_collides[root])
-    return welded[model.geom_bodyid] & loose
+    # A thing's merged meshes hang on its root body, found again by name.
+    named = np.array([b == 0 or bool(model.body(b).name) for b in range(model.nbody)])
+    return welded[model.geom_bodyid] & loose & named[root]
 
 
 def _add_visual(spec, body, gname: str, mname: str, material: str, pos, nrm, uv) -> None:

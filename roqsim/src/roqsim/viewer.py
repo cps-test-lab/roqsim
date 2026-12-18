@@ -52,7 +52,7 @@ from . import env, keys, overlay
 from .exit_status import NO_GL
 from .gl import DEFAULT_MUJOCO_GL
 from .key_state import KeyState
-from .rendering import check_render_limits, set_orbit_radius, walk_delta
+from .rendering import RenderLimitError, check_render_limits, set_orbit_radius, walk_delta
 from .window_branding import brand_window_async
 
 log = logging.getLogger(__name__)
@@ -811,6 +811,8 @@ class PassiveViewer:
     ):
         try:
             self._handle = launch_viewer(ctx.model, ctx.data, left_ui=left_ui, right_ui=right_ui)
+        except RenderLimitError:
+            raise
         except Exception as err:  # noqa: BLE001 — any GL init failure maps to the same guidance
             raise DisplayError(GL_HELP.format(err=err)) from err
         brand_window_async(ctx.model, name=name)
