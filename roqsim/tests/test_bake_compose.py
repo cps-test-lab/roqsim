@@ -893,3 +893,31 @@ def test_the_cache_keeps_the_most_recently_used_entries(tmp_path):
         os.utime(d / f"k{i}", (1000 + i, 1000 + i))
     compose_cache.prune(d, keep=2)
     assert sorted(p.name for p in d.iterdir()) == ["k3", "k4"]
+
+
+def test_another_process_pruning_the_cache_fails_no_load(tmp_path, monkeypatch):
+    """Runs on one machine share the cache: an entry another one removes while this one prunes, or
+    after this one read it, is not counted and not touched, and the load goes on."""
+    import os
+    from pathlib import Path
+
+    from roqsim.bake import compose_cache
+
+    d = tmp_path / "composed"
+    for i in range(3):
+        (d / f"k{i}").mkdir(parents=True)
+    listed = list(d.iterdir()) + [d / "gone"]  # listed, then removed by another process
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter(listed))
+    compose_cache.prune(d, keep=1)
+    monkeypatch.undo()
+    assert len(list(d.iterdir())) == 1
+
+    page = np.zeros((4, 8, 3), np.uint8)
+    compose_cache.save(d, "entry", [page], {"pages": [[8, 4]]})
+
+    def pruned_meanwhile(path, *args, **kwargs):
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(os, "utime", pruned_meanwhile)
+    pages, meta = compose_cache.load(d, "entry")
+    assert pages[0].shape == (4, 8, 3) and meta["pages"] == [[8, 4]]

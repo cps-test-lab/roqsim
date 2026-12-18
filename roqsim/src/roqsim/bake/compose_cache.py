@@ -18,6 +18,7 @@ saves time, it never decides what is drawn.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -117,7 +118,9 @@ def load(directory: Path, entry_key: str):
         log.warning("composed bake cache %s cannot be read (%s): composing again", entry, err)
         shutil.rmtree(entry, ignore_errors=True)
         return None
-    os.utime(entry)  # most recently used
+    # Most recently used; another process may have pruned it since, which costs nothing here.
+    with contextlib.suppress(FileNotFoundError):
+        os.utime(entry)
     return pages, meta
 
 
@@ -143,27 +146,37 @@ def save(directory: Path, entry_key: str, pages, meta: dict) -> None:
             )
         (tmp / META).write_text(json.dumps(meta))
         if entry.exists():
-            shutil.rmtree(entry)
+            shutil.rmtree(entry, ignore_errors=True)
         tmp.replace(entry)
     except OSError as err:
         log.warning("composed bake cache %s cannot be written (%s)", entry, err)
         shutil.rmtree(tmp, ignore_errors=True)
         return
-    prune(directory)
+    try:
+        prune(directory)
+    except OSError as err:
+        log.warning("composed bake cache %s cannot be pruned (%s)", directory, err)
 
 
 def prune(directory: Path, keep: int = KEEP) -> None:
     """Remove all but the *keep* most recently used entries under *directory*, and leftovers of a
-    save that did not finish (older than an hour)."""
-    entries = [p for p in Path(directory).iterdir() if p.is_dir()]
+    save that did not finish (older than an hour). Another process may be saving, loading or pruning
+    the same directory: an entry gone meanwhile is simply not counted."""
+    entries = []
+    for p in Path(directory).iterdir():
+        try:
+            if p.is_dir():
+                entries.append((p, p.stat().st_mtime))
+        except FileNotFoundError:
+            continue
     stale = time.time() - 3600
-    for p in entries:
-        if p.name.startswith(".") and p.stat().st_mtime < stale:
+    for p, mtime in entries:
+        if p.name.startswith(".") and mtime < stale:
             shutil.rmtree(p, ignore_errors=True)
     kept = sorted(
-        (p for p in entries if not p.name.startswith(".")),
-        key=lambda p: p.stat().st_mtime,
+        ((p, mtime) for p, mtime in entries if not p.name.startswith(".")),
+        key=lambda item: item[1],
         reverse=True,
     )
-    for p in kept[keep:]:
+    for p, _ in kept[keep:]:
         shutil.rmtree(p, ignore_errors=True)
