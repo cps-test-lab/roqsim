@@ -259,7 +259,7 @@ class BakedLightingPlugin(Plugin):
                 meta,
                 moving_shadows=bool(self.config.get("moving_shadows", True)),
                 progress=lambda done, total: ctx.report_progress(
-                    f"Composing the baked light {done}/{total}"
+                    "Composing the baked light", done, total
                 ),
             )
         except ComposeError as err:

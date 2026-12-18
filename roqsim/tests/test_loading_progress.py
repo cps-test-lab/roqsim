@@ -15,6 +15,15 @@ from roqsim.config import load_config
 from roqsim.engine import Engine
 
 
+def _collect(lines):
+    """A progress reader that keeps each line as the status line would show it."""
+
+    def read(text, done=None, total=None):
+        lines.append(text if done is None else f"{text} {done}/{total}")
+
+    return read
+
+
 def _world(tmp_path):
     (tmp_path / "crate.xml").write_text(
         '<mujoco><worldbody><body name="crate"><geom type="box" size="0.1 0.1 0.1"/></body>'
@@ -37,7 +46,7 @@ def _world(tmp_path):
 def test_the_engine_reports_each_phase_of_a_load_in_order(tmp_path):
     lines = []
     engine = Engine(load_config(str(_world(tmp_path))), preview=True)
-    engine.ctx.progress = lines.append
+    engine.ctx.progress = _collect(lines)
     with engine:
         pass
     assert lines[0] == "Loading the world"
@@ -48,24 +57,34 @@ def test_the_engine_reports_each_phase_of_a_load_in_order(tmp_path):
     )
 
 
-def test_a_load_without_a_progress_reader_reports_nothing(tmp_path):
+def test_a_load_without_a_progress_reader_draws_no_status_line(tmp_path, monkeypatch):
+    drawn = []
+    monkeypatch.setattr(splash, "show_loading_overlay", lambda viewer, text: drawn.append(text))
     engine = Engine(load_config(str(_world(tmp_path))), preview=True)
     assert engine.ctx.progress is None
     with engine:
-        engine.ctx.report_progress("unread")  # nothing to show it: no effect
+        engine.ctx.report_progress("unread")
+    assert drawn == []
 
 
-def test_the_splash_shows_the_latest_line_at_most_every_interval(monkeypatch):
+def test_the_splash_draws_every_line_and_skips_only_steps_of_a_count(monkeypatch):
     shown = []
     monkeypatch.setattr(splash, "show_loading_overlay", lambda viewer, text: shown.append(text))
     now = [100.0]
     monkeypatch.setattr(splash.time, "monotonic", lambda: now[0])
     status = splash.LoadingStatus(viewer=object(), interval=0.1)
     status("Building a")
-    status("Building b")  # within the interval: not drawn
+    status("Compiling the model")  # within the interval, but a step a long one may follow: drawn
+    status("Composing", 1, 3)  # a count's step within the interval: skipped
     now[0] += 0.2
-    status("Compiling the model")
-    assert shown == ["Loading… Building a", "Loading… Compiling the model"]
+    status("Composing", 2, 3)
+    status("Composing", 3, 3)  # a count's last step: drawn
+    assert shown == [
+        "Loading… Building a",
+        "Loading… Compiling the model",
+        "Loading… Composing 2/3",
+        "Loading… Composing 3/3",
+    ]
 
 
 def test_a_bake_reports_each_entity_it_composes(tmp_path):
@@ -78,7 +97,7 @@ def test_a_bake_reports_each_entity_it_composes(tmp_path):
     total = len(read_meta(tmp_path / "room.bake")["entities"])
     lines = []
     engine = Engine(load_config(str(world)), preview=True)
-    engine.ctx.progress = lines.append
+    engine.ctx.progress = _collect(lines)
     with engine:
         pass
     composing = [line for line in lines if line.startswith("Composing the baked light")]

@@ -133,17 +133,21 @@ def clear_loading_overlay(viewer) -> None:
 
 class LoadingStatus:
     """What a world's loading is doing, on the loading window's splash: a callable for
-    :attr:`roqsim.context.SimContext.progress`. Each line replaces the one before, drawn at most every
-    *interval* seconds, so a world of many plugins is not slowed by its own status line."""
+    :attr:`roqsim.context.SimContext.progress`. Each line replaces the one before. A line without a
+    count is always drawn, so the splash names the step a long one is in; of a count's steps, the
+    last is always drawn and the others at most every *interval* seconds, so a count of many quick
+    steps is not slowed by its own status line."""
 
     def __init__(self, viewer, interval: float = 0.1) -> None:
         self.viewer = viewer
         self.interval = interval
         self._shown = -float("inf")
 
-    def __call__(self, text: str) -> None:
+    def __call__(self, text: str, done: int | None = None, total: int | None = None) -> None:
         now = time.monotonic()
-        if now - self._shown < self.interval:
-            return
+        if done is not None:
+            if done != total and now - self._shown < self.interval:
+                return
+            text = f"{text} {done}/{total}"
         self._shown = now
         show_loading_overlay(self.viewer, f"{_LOADING_TEXT} {text}" if text else _LOADING_TEXT)

@@ -659,8 +659,9 @@ class SimContext:
         self.world_path = None
         self.world_source = None
         # What shows a world's loading as it goes (a loading window's status line): a callable taking
-        # one line of text, set by the driver before setup; ``None`` where nothing shows it.
-        self.progress: Callable[[str], None] | None = None
+        # what :meth:`report_progress` takes, set by the driver before setup; ``None`` where nothing
+        # shows it.
+        self.progress: Callable[[str, int | None, int | None], None] | None = None
 
         # Thread-safe command queue: external threads post, the physics thread drains. A deque's
         # append and popleft are atomic, so neither side takes a lock; the one consumer is the
@@ -829,12 +830,14 @@ class SimContext:
         return n
 
     # -- loading ------------------------------------------------------------------------------
-    def report_progress(self, text: str) -> None:
+    def report_progress(self, text: str, done: int | None = None, total: int | None = None) -> None:
         """Say what the world's loading is doing now, in a few words ("Compiling the model"), for
         whatever shows it (:attr:`progress`). A plugin whose build takes long reports its own steps
-        ("Composing the baked light 120/417"). Does nothing where nothing shows it."""
+        as a count, *done* of *total* ("Composing the baked light", 120, 400): what shows them may
+        skip a step of a count, never a line without one nor a count's last step. Does nothing
+        where nothing shows it."""
         if self.progress is not None:
-            self.progress(text)
+            self.progress(text, done, total)
 
     # -- snapshots ----------------------------------------------------------------------------
     def request_stop(self, reason: str = "") -> None:
