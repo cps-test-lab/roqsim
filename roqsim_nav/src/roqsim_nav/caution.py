@@ -1198,13 +1198,13 @@ def _extents(model, data, geoms, axes, origin):
     centre = data.geom_xpos[geoms] + np.einsum("nij,nj->ni", rot, aabb[:, :3])
     lean = np.abs(np.einsum("kj,nji->nki", axes, rot))  # (n, frame axis, geom axis)
     half = np.einsum("nki,ni->nk", lean, aabb[:, 3:])
-    sphere = gtype == mujoco.mjtGeom.mjGEOM_SPHERE
+    sphere = gtype == int(mujoco.mjtGeom.mjGEOM_SPHERE)
     half[sphere] = size[sphere, :1]
-    capsule = gtype == mujoco.mjtGeom.mjGEOM_CAPSULE
+    capsule = gtype == int(mujoco.mjtGeom.mjGEOM_CAPSULE)
     half[capsule] = lean[capsule, :, 2] * size[capsule, 1:2] + size[capsule, :1]
-    cyl = gtype == mujoco.mjtGeom.mjGEOM_CYLINDER
+    cyl = gtype == int(mujoco.mjtGeom.mjGEOM_CYLINDER)
     off = np.sqrt(np.clip(1.0 - lean[cyl, :, 2] ** 2, 0.0, 1.0))
     half[cyl] = lean[cyl, :, 2] * size[cyl, 1:2] + off * size[cyl, :1]
-    box = gtype == mujoco.mjtGeom.mjGEOM_BOX
+    box = gtype == int(mujoco.mjtGeom.mjGEOM_BOX)
     half[box] = np.einsum("nki,ni->nk", lean[box], size[box])
     return (centre - origin) @ axes.T, half
