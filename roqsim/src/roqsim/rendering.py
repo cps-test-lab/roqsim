@@ -1492,10 +1492,12 @@ class RenderView:
         self._fresh = True
 
     def clear(self) -> None:
-        """Forget the frames: a reset restarts sim time, and an old frame would carry a future stamp."""
+        """Forget the frames and the tick that last posted this view: a reset restarts sim time, and
+        an old frame would carry a future stamp."""
         with self.service._lock:
             self._frame = None
             self._fresh = False
+            self._posted = -1
 
 
 class _Job:
