@@ -914,10 +914,8 @@ restarts whenever the way leaves the view; a way not yet seen along, it turns to
 looks along, as a person turns and looks before stepping off. At the first look of a run, what is in
 view is seen at once. While a thing it perceives comes at it within the probe's ``lookahead``, it
 does not stand to look: its model, which perceives that thing, answers for it, and its step away
-wins. A look lasts at most ``memory`` of looking: a way that keeps swinging out of view does not
-hold it for good, and past that it goes along the way it is given, saying so, until that way is in
-view. Standing with nowhere to go, or held by its probe, is no looking, and held, whether its way
-is in view is followed all the same. Only a
+wins. A look lasts at most ``memory``: a way that keeps swinging out of view does not hold it for
+good, and past that it goes along the way it is given, saying so, until that way is in view. Only a
 mover whose output turns it on the spot while it holds does so (``NavOutput.turns_in_hold``: the
 ``walker``); a ``mocap`` or ``drive`` mover, which holds still, goes as before, as does a mover on
 its route, steered by no model, and one backing off in a recovery, which is its way out of what
