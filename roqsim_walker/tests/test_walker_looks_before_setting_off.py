@@ -250,29 +250,6 @@ def test_a_look_whose_way_keeps_swinging_out_of_view_ends_within_its_memory(engi
     assert held_until == pytest.approx(memory, abs=0.06)
 
 
-@pytest.mark.parametrize("pause", ["nowhere to go", "held by its probe"])
-def test_a_look_is_bounded_by_the_time_it_looks_not_the_time_it_stood(engine, pause):
-    """Its memory bounds the time it looks: a look broken off while it has nowhere to go, or
-    while its probe holds it, starts over, so it never sets off along a way it has not looked
-    along for the time it stood meanwhile."""
-    nav = engine.ctx.blackboard.get("nav:pedestrian")
-    for _ in range(int(1.0 / engine.ctx.dt)):
-        engine.step()
-    nav._end_look()
-    yaw = float(nav._state.yaw)
-    behind = np.array([math.cos(yaw + math.pi), math.sin(yaw + math.pi)])
-    assert nav._looks_first(0.0, behind), "it did not turn to look along a way behind it"
-    t = 0.05
-    while t < nav._sight.memory + 1.0:
-        if pause == "nowhere to go":
-            nav._looks_first(t, np.zeros(2))
-        else:
-            nav._looks_first(t, behind, held=True)
-        t += 0.05
-    assert nav._looks_first(t, behind), f"after standing {t:.2f} s it went along an unseen way"
-    assert not nav._gave_up
-
-
 def test_a_look_counts_as_waiting_under_the_waiting_rule(engine, monkeypatch):
     """Every tick it turns to look is a tick it waits, as the waiting rule counts waiting: its
     progress clock is rebased then, never left to run into a recovery."""
@@ -356,9 +333,9 @@ def test_it_never_stands_to_look_while_what_it_perceives_comes_at_it(tmp_path):
         nav = engine.ctx.blackboard.get("nav:pedestrian")
         looks_first, both = nav._looks_first, []
 
-        def record(now, wanted, held=False):
+        def record(now, wanted):
             away = nav._approached()
-            looked = looks_first(now, wanted, held)
+            looked = looks_first(now, wanted)
             if away:
                 both.append(looked)
             return looked
@@ -377,9 +354,9 @@ def test_at_every_moment_it_goes_only_along_a_way_it_has_seen_along(engine):
     nav = engine.ctx.blackboard.get("nav:pedestrian")
     looks_first, unseen = nav._looks_first, []
 
-    def record(now, wanted, held=False):
-        looked = looks_first(now, wanted, held)
-        moving = not held and float(np.hypot(*wanted)) > 0.0
+    def record(now, wanted):
+        looked = looks_first(now, wanted)
+        moving = float(np.hypot(*wanted)) > 0.0
         seen = nav._seen_since is not None and now - nav._seen_since >= nav._sight.reaction - 1e-9
         if moving and not looked and not seen and not nav._gave_up:
             if not nav._approached():

@@ -1246,7 +1246,7 @@ class NavigatorPlugin(Plugin):
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
         # A way it is to go that it has not seen along for its reaction time, it turns to first.
-        looking = self._looks_first(float(ctx.sim_time), wanted, held) and not held
+        looking = not held and self._looks_first(float(ctx.sim_time), wanted)
         self._wait(ctx, model_holds or looking or (not held and self._caution.ease is not None))
         if held:
             # Hold: do NOT advance along the path. Whether the progress clock is rebased with it
@@ -1279,7 +1279,7 @@ class NavigatorPlugin(Plugin):
 
         self._output.emit(ctx, self._paced(wanted, step_dt), yaw, step_dt)
 
-    def _looks_first(self, now: float, wanted, held: bool = False) -> bool:
+    def _looks_first(self, now: float, wanted) -> bool:
         """Whether a steered mover that perceives stands this tick to turn to the way it is to go
         and look along it, rather than go.
 
@@ -1296,15 +1296,12 @@ class NavigatorPlugin(Plugin):
 
         It does not stand to look while a thing it perceives comes at it: its model, which
         perceives that thing, answers for it, and its step away wins over standing to look. A look
-        lasts at most ``perception.memory`` of looking: a way that keeps swinging out of view does
-        not hold it for good, and past that it goes along the way it is given until that way is in
-        view. Standing with nowhere to go, or held by its probe (``held``), is no looking: neither
-        counts toward that bound, and held, whether its way is in view is followed all the same.
-        Only a mover steered by a model, whose output turns it on the spot while it holds
-        (:attr:`~roqsim_nav.outputs.NavOutput.turns_in_hold`), looks: one that cannot turn would
-        never come to face the way. A mover on its route (not steered), one that perceives
-        everything, and one backing off in a recovery, which is its way out of what holds it, go
-        as they would."""
+        lasts at most ``perception.memory``: a way that keeps swinging out of view does not hold it
+        for good, and past that it goes along the way it is given until that way is in view. Only a mover steered by a model, whose output turns it on
+        the spot while it holds (:attr:`~roqsim_nav.outputs.NavOutput.turns_in_hold`), looks: one
+        that cannot turn would never come to face the way. A mover on its route (not steered), one
+        that perceives everything, and one backing off in a recovery, which is its way out of what
+        holds it, go as they would."""
         sight = self._sight
         if (
             sight is None
@@ -1317,9 +1314,7 @@ class NavigatorPlugin(Plugin):
             self._end_look()
             return False
         if float(np.hypot(wanted[0], wanted[1])) < STOPPED:
-            # Nowhere to go: nothing to look along, and nothing seen is undone; nor is it looking.
-            self._looking_since = None
-            return False
+            return False  # nowhere to go: nothing to look along, and nothing seen is undone
         heading = math.atan2(float(wanted[1]), float(wanted[0]))
         off = abs((heading - float(self._state.yaw) + math.pi) % (2.0 * math.pi) - math.pi)
         in_view = off <= sight.fov - self._in_view_margin()
@@ -1327,9 +1322,6 @@ class NavigatorPlugin(Plugin):
             self._seen_since = None
         elif self._seen_since is None:
             self._seen_since = now
-        if held:
-            self._looking_since = None  # its probe holds it: no look, and none to bound
-            return False
         if self._approached():
             self._looking_since = None
             return False
