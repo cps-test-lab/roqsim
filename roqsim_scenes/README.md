@@ -240,7 +240,8 @@ bound to several materials becomes one object per material. A material that only
 describes cannot be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given, else the
 shader's own diffuse colour input, else grey, and the import names each such material and its
 stand-in. Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under
-`hidden` in `scene.json`. Then bake with `roqsim scenes scene-to-mjcf --scene <name>`.
+`hidden` in `scene.json`. A mesh the stage marks `doubleSided` gives objects marked
+`double_sided`, which `scene-to-mjcf` draws from both sides. Then bake with `roqsim scenes scene-to-mjcf --scene <name>`.
 See `THIRD_PARTY.md` for the depot import's provenance.
 
 ### The cluttered variant

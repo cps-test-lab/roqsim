@@ -169,3 +169,13 @@ def test_a_hidden_mesh_is_listed_not_drawn(tmp_path):
     scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
     assert [o["name"] for o in scene["objects"]] == ["Q"]
     assert scene["hidden"] == [{"prim": "/W/Lid", "triangles": 2}]
+
+
+def test_a_double_sided_mesh_says_so_and_is_counted(tmp_path):
+    body = _QUAD.format(name="Two", api="", extra="uniform bool doubleSided = 1") + _QUAD.format(
+        name="One", api="", extra=""
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    by_name = {o["name"]: o for o in scene["objects"]}
+    assert by_name["Two"].get("double_sided") is True and "double_sided" not in by_name["One"]
+    assert "1 of 2 object(s) are double-sided" in scene["_log"]

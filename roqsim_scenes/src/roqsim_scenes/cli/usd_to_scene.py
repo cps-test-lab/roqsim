@@ -32,6 +32,10 @@ input when it has one (``OmniSurface``'s ``diffuse_reflection_color``, ``OmniPBR
 ``diffuse_color_constant``), else a neutral grey -- and either way the manifest names the MDL module
 (``mdl``) and the stand-in, and the summary lists every such material.
 
+**Both sides.** A mesh the stage marks ``doubleSided`` is meant to be seen from both sides; its
+objects say so (``double_sided``), and the summary counts them. ``scene-to-mjcf`` draws their backs
+for MuJoCo, whose renderer shows a face from its front only (:mod:`roqsim.double_sided`).
+
 **What is not drawn.** Blender imports what the stage draws: a prim authored ``invisible``, or of
 purpose ``guide`` or ``proxy``, is skipped. Each such mesh is listed in the manifest (``hidden``) with
 its triangle count, so a part the file hides is named, not lost.
@@ -102,6 +106,21 @@ def material_table(stage) -> dict[str, dict]:
                         break
         name = prim.GetName()
         table[name] = None if name in table else entry
+    return table
+
+
+def double_sided_table(stage) -> dict[str, bool | None]:
+    """Each drawn mesh prim's ``doubleSided``, by prim name; ``None`` for a name two prims share
+    with different values, as which of them Blender kept under that name cannot be told."""
+    from pxr import Usd, UsdGeom
+
+    table: dict[str, bool | None] = {}
+    for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+        if not prim.IsA(UsdGeom.Mesh):
+            continue
+        value = bool(UsdGeom.Mesh(prim).GetDoubleSidedAttr().Get())
+        name = prim.GetName()
+        table[name] = value if table.get(name, value) == value else None
     return table
 
 
@@ -282,6 +301,7 @@ def main() -> None:
     else:
         unit_scale, unit_from = args.unit_scale, "--unit-scale"
     table = material_table(stage)
+    sides = double_sided_table(stage)
     hidden = hidden_meshes(stage)
     del stage
 
@@ -296,6 +316,7 @@ def main() -> None:
 
     used: set[str] = set()
     entries: list[dict] = []
+    unknown_sides: set[str] = set()
     lo = [float("inf")] * 3
     hi = [float("-inf")] * 3
 
@@ -309,12 +330,17 @@ def main() -> None:
                 lo[i] = min(lo[i], w[i])
                 hi[i] = max(hi[i], w[i])
 
+        two_sided = sides.get(re.sub(r"\.\d{3}$", "", obj.name))
         for mat, part, temporary in _parts(obj):
             slug = _safe(part.name, used)
             rel = os.path.join("meshes", f"{slug}.obj")
             triangles = write_obj(os.path.join(args.out_dir, rel), part)
             entry = {"name": slug, "mesh": rel, **_look(mat, table, override)}
             entry.update(triangles=triangles, collide=True)
+            if two_sided:
+                entry["double_sided"] = True
+            elif two_sided is None:
+                unknown_sides.add(obj.name)
             entries.append(entry)
             if temporary:
                 me = part.data
@@ -350,6 +376,17 @@ def main() -> None:
         print(
             f"  MDL material {name!r} ({s['mdl']}) cannot be carried: {s['n']} object(s) drawn "
             f"rgba {s['rgba']} ({s['from']})"
+        )
+    sided = sum(1 for e in entries if e.get("double_sided"))
+    print(
+        f"  {sided} of {len(entries)} object(s) are double-sided (doubleSided): scene-to-mjcf draws "
+        "their backs for MuJoCo"
+    )
+    if unknown_sides:
+        print(
+            f"  {len(unknown_sides)} mesh(es) match no single prim's doubleSided (a name two prims "
+            f"share with different values, or none), drawn one-sided: "
+            f"{', '.join(sorted(unknown_sides)[:5])}"
         )
     if hidden:
         print(
