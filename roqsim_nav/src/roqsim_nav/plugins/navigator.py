@@ -637,12 +637,12 @@ class NavigatorPlugin(Plugin):
         self._last_pose: tuple[float, np.ndarray] | None = None
         #: The speed the probe's pace has reached (m/s), or ``None`` while nothing paces it.
         self._paced_speed: float | None = None
-        #: Whether it is leaving a hold its model kept it in, and since when the way it leaves by
-        #: has been in its view after it turned to it, or ``None`` (:meth:`_looks_first`).
-        self._setting_off = False
-        self._facing_since: float | None = None
-        #: Since when it has been turning to look in this set-off, or ``None``.
+        #: Since when the way it is to go has been in its view, ``None`` while it is not; since
+        #: when it has stood to look, ``None`` while it does not; and whether its look ran past
+        #: its bound (:meth:`_looks_first`).
+        self._seen_since: float | None = None
         self._looking_since: float | None = None
+        self._gave_up = False
         self._pose_snapshot = (0.0, 0.0, 0.0)
         self._failure_logged = ""
 
@@ -886,6 +886,19 @@ class NavigatorPlugin(Plugin):
                     f"cannot apply to its steering. Steer it with a model that can (give_way, "
                     f"orca), or set `perception: false`."
                 )
+            margin = self._in_view_margin()
+            if self._yields and self._output.turns_in_hold and self._sight.fov <= margin:
+                # It moves only along a way in its view by this margin (`_looks_first`): with a
+                # narrower field of view no way ever is, and it would stand looking for good.
+                raise RegistryError(
+                    f"navigator {self.address!r}: 'perception.fov' "
+                    f"{math.degrees(self._sight.fov):.1f} degrees is not wider than the half width "
+                    f"of the path its body sweeps where it stands short of a thing, "
+                    f"{math.degrees(margin):.1f} degrees (atan(avoidance.width / 2 / "
+                    f"avoidance.stop_gap)): a steered mover that turns to look along its way would "
+                    f"never see along it. Widen 'perception.fov', or narrow 'avoidance.width' or "
+                    f"lengthen 'avoidance.stop_gap'."
+                )
         # `sidestep: false` keeps it off, whatever its embodiment declares: a world's own key wins.
         side = avoid.get("sidestep")
         self._sidestep = (
@@ -1091,6 +1104,7 @@ class NavigatorPlugin(Plugin):
         self._cover_looked = -math.inf
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
         self._end_look()
+        self._seen_since = -math.inf  # at the first look of a run, what is in view is seen
         self._aside, self._side, self._chosen = 0.0, 0, None
         self._boxed = None
         self._state.waypoints[0] = (x, y)
@@ -1190,8 +1204,6 @@ class NavigatorPlugin(Plugin):
         if float(np.hypot(wanted[0], wanted[1])) < STOPPED:
             # Its own route asks for no speed: a dwell, or a goal reached.
             self._caution.leg_ended()
-            # Nor is a set-off after it one from a hold: it leaves as it would.
-            self._end_look()
         if self._sight is not None:
             self._look(ctx, float(self._state.speed))
         if self._avoid is not None:
@@ -1234,7 +1246,7 @@ class NavigatorPlugin(Plugin):
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
         # Leaving a hold its model kept it in by a way it has not looked along, it turns first.
-        looking = not held and self._looks_first(float(ctx.sim_time), wanted, steering, model_holds)
+        looking = not held and self._looks_first(float(ctx.sim_time), wanted)
         self._wait(ctx, model_holds or looking or (not held and self._caution.ease is not None))
         if held:
             # Hold: do NOT advance along the path. Whether the progress clock is rebased with it
@@ -1267,80 +1279,101 @@ class NavigatorPlugin(Plugin):
 
         self._output.emit(ctx, self._paced(wanted, step_dt), yaw, step_dt)
 
-    def _looks_first(self, now: float, wanted, steering: bool, model_holds: bool) -> bool:
-        """Whether a mover that perceives, leaving a hold its steering model kept it in, still turns
-        on the spot to the way it leaves by and looks along it before it walks.
+    def _looks_first(self, now: float, wanted) -> bool:
+        """Whether a steered mover that perceives stands this tick to turn to the way it is to go
+        and look along it, rather than go.
 
-        Held, a steered mover drifts as its model moves it and faces where it drifts, which may turn
-        its back on what it gave way to; past ``perception.memory`` it has forgotten that thing, and
-        neither its model nor its probe give way to what it does not perceive. Leaving by a way more
-        than ``perception.fov`` off its heading, less the angular half width of the path its body
-        sweeps (``avoidance.width``) where it would stand short of a thing (``avoidance.stop_gap``),
-        it first turns until that path is in view and walks once it has been for
-        ``perception.reaction``, the time a thing there needs to be perceived, as a person turns
-        and looks before stepping off; it then leaves by whatever way its model, now perceiving
-        what stands there, gives. A way it already sees so it leaves by at once. A look lasts
-        at most ``perception.memory``: a way that keeps swinging out of view does not hold it for
-        good, and past that it sets off as it would without one.
-        Only a mover whose output turns it on the spot while it holds
-        (:attr:`~roqsim_nav.outputs.NavOutput.turns_in_hold`) is held here: one that cannot turn
-        would never come to face that way. A mover on its route (not steered by a model), one that
-        perceives everything, one backing off in a recovery, and one setting off after a dwell or
-        towards a new goal, which is no hold its model kept it in, leave as they would."""
+        It moves only along a way that has been in its view for ``perception.reaction``, the time
+        a thing there needs to be perceived, as a person turns and looks before stepping off: a way
+        its model gives that it has not seen it turns to on the spot, and goes once it has seen
+        along it so long. Held, a steered mover drifts as its model moves it and faces where it
+        drifts, which can turn its back on what it gave way to for longer than its memory; neither
+        its model nor its probe gives way to what it does not perceive, so this is what keeps it
+        from setting off into a thing it forgot. The way is in view where the path its body sweeps
+        is: within ``perception.fov`` of its heading less that path's angular half width where it
+        would stand short of a thing (:meth:`_in_view_margin`). The time restarts whenever the
+        way leaves the view. At the first look of a run, what is in view is seen at once.
+
+        It does not stand to look while a thing it perceives comes at it: its model, which
+        perceives that thing, answers for it, and its step away wins over standing to look. A look lasts at most ``perception.memory``: a way that keeps
+        swinging out of view does not hold it for good, and past that it goes along the way it is
+        given until that way is in view. Only a mover steered by a model, whose output turns it on
+        the spot while it holds (:attr:`~roqsim_nav.outputs.NavOutput.turns_in_hold`), looks: one
+        that cannot turn would never come to face the way. A mover on its route (not steered), one
+        that perceives everything, and one backing off in a recovery, which is its way out of what
+        holds it, go as they would."""
         sight = self._sight
         if (
             sight is None
-            or not steering
+            or self._avoid is None
+            or not self._yields
+            or self._core.exact
             or not self._output.turns_in_hold
             or self._core.recovery_active()
         ):
-            # A recovery's backing off is its own way out of the hold, not a set-off to look for.
             self._end_look()
-            return False
-        if model_holds:
-            self._end_look()
-            self._setting_off = True
-            return False
-        if not self._setting_off:
             return False
         if float(np.hypot(wanted[0], wanted[1])) < STOPPED:
-            return False
+            return False  # nowhere to go: nothing to look along, and nothing seen is undone
         heading = math.atan2(float(wanted[1]), float(wanted[0]))
         off = abs((heading - float(self._state.yaw) + math.pi) % (2.0 * math.pi) - math.pi)
-        # The way out is in view where the path its body sweeps is: within the field of view by
-        # the path's angular half width where it would stand short of what is there (`stop_gap`).
-        probe = self._caution
-        clear = sight.fov - math.atan2(0.5 * probe.width, max(probe.stop_gap, 1e-6))
-        if off <= clear and self._looking_since is None:
-            self._end_look()  # it sees that way already: it leaves at once
+        in_view = off <= sight.fov - self._in_view_margin()
+        if not in_view:
+            self._seen_since = None
+        elif self._seen_since is None:
+            self._seen_since = now
+        if self._approached():
+            self._looking_since = None
             return False
+        if in_view and now - self._seen_since >= sight.reaction - 1e-9:
+            self._looking_since, self._gave_up = None, False
+            return False
+        if self._gave_up:
+            return False  # past its bound: it goes until this way is in view
         if self._looking_since is None:
             self._looking_since = now
         if now - self._looking_since >= sight.memory - 1e-9:
             # Bounded: a way that keeps swinging out of view does not hold it for good. Past its
-            # memory, what it looked at first is forgotten anyway; it leaves as it would.
+            # memory, what it looked at first is forgotten anyway; it goes as it would.
             logger.info(
-                "navigator %s: looked %.1f s before setting off without facing its way out; "
-                "sets off",
+                "navigator %s: looked %.1f s without seeing along its way; goes on",
                 self.entity,
                 now - self._looking_since,
             )
-            self._end_look()
+            self._looking_since, self._gave_up = None, True
             return False
-        if self._facing_since is None:
-            if off > clear:
+        return True
+
+    def _in_view_margin(self) -> float:
+        """The angular half width (rad) of the path the mover's body sweeps where it would stand
+        short of a thing: ``atan(avoidance.width / 2 / avoidance.stop_gap)``. A way is in its view
+        where it lies within ``perception.fov`` of its heading less this."""
+        probe = self._caution
+        return math.atan2(0.5 * probe.width, max(probe.stop_gap, 1e-6))
+
+    def _approached(self) -> bool:
+        """Whether a thing it perceives comes at it within its probe's ``lookahead`` (and its
+        width), closing at :data:`~roqsim_nav.caution._CROSSING` or more: then its model, which
+        perceives that thing, answers for it, and it does not stand to look."""
+        probe = self._caution
+        perceived = probe.perceived if probe.perceived is not None else ()
+        pos = np.asarray(self._state.pos, dtype=float)
+        for thing in perceived:
+            seen = probe._motion(thing)
+            if seen is None:
+                continue
+            xy, v = seen
+            rel = xy - pos
+            dist = float(np.hypot(rel[0], rel[1]))
+            if dist < 1e-6 or dist > probe.lookahead + probe.width:
+                continue
+            if -float(v @ rel) / dist >= _CROSSING:
                 return True
-            # Facing its way out: what is along it is perceived within its reaction time, after
-            # which its model knows it, and it leaves by whatever way the model then gives.
-            self._facing_since = now
-        if now - self._facing_since < sight.reaction - 1e-9:
-            return True
-        self._end_look()
         return False
 
     def _end_look(self) -> None:
-        """No set-off to look for: the state :meth:`_looks_first` keeps, cleared."""
-        self._setting_off, self._facing_since, self._looking_since = False, None, None
+        """Nothing to look for: the state :meth:`_looks_first` keeps, cleared, its way unseen."""
+        self._seen_since, self._looking_since, self._gave_up = None, None, False
 
     def _report_covered(self, ctx) -> None:
         """Say, once per goal and run, that its goal lies inside the body of something standing:
@@ -1939,7 +1972,6 @@ class NavigatorPlugin(Plugin):
         self._commanded = True
         self._core.reset()
         self._core.exact = exact
-        self._end_look()  # a new route is no hold
         if exact and self._yields and not self._warned_exact:
             # Once: a route sent exact is walked as given, so the model the world asks to steer
             # this mover is not applied to it for that route.

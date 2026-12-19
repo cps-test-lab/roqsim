@@ -53,8 +53,9 @@ CROSSING = (-0.2, 0.0)
 GOAL = (-0.2, -4.0)
 
 
-def _engine(tmp_path, mocap=False):
-    """The encounter; with ``mocap``, the walker is a pose-written mover that perceives as it."""
+def _engine(tmp_path, mocap=False, creep=0.24, dwell=6.2):
+    """The encounter; with ``mocap``, the walker is a pose-written mover that perceives as it. The
+    robot stands ``dwell`` s, then creeps at ``creep`` m/s."""
     (tmp_path / "robot.xml").write_text(ROBOT)
     (tmp_path / "mover.xml").write_text(MOVER)
     wall = {"size": [0.2, 0.2, 1.0], "motion": "static"}
@@ -107,14 +108,14 @@ def _engine(tmp_path, mocap=False):
             {
                 "navigator": {
                     "output": "mocap",
-                    "speed": 0.24,
+                    "speed": creep,
                     "yaw_rate": 10.0,
                     "route_mode": "exact",
                     "arrival_radius": 0.01,
                     "avoidance": {"stop": False},
                     "recovery": {"enabled": False},
                     "goals": [stand, near, [0.233, 3.69]],
-                    "dwell": [0.0, 6.2, 0.0, 0.0],
+                    "dwell": [0.0, dwell, 0.0, 0.0],
                 }
             }
         ],
@@ -230,19 +231,18 @@ def test_a_mover_that_cannot_turn_on_the_spot_is_not_held_to_look(tmp_path):
 
 
 def test_a_look_whose_way_keeps_swinging_out_of_view_ends_within_its_memory(engine):
-    """A way out that stays out of view -- as a model swinging it about would keep it -- holds the
-    walker no longer than it keeps a thing in mind: then it sets off as it would without a look."""
+    """A way that stays out of view -- as a model swinging it about would keep it -- holds the
+    walker no longer than it keeps a thing in mind: then it goes along it."""
     nav = engine.ctx.blackboard.get("nav:pedestrian")
     for _ in range(int(1.0 / engine.ctx.dt)):
         engine.step()
     nav._end_look()
-    nav._setting_off = True  # as its model's hold leaves it
     memory = nav._sight.memory
     t, held_until = 0.0, None
     while t < memory + 1.0:
         yaw = float(nav._state.yaw)
         behind = (math.cos(yaw + math.pi), math.sin(yaw + math.pi))  # always behind its back
-        if not nav._looks_first(t, np.array(behind), True, False):
+        if not nav._looks_first(t, np.array(behind)):
             held_until = t
             break
         t += 0.05
@@ -271,3 +271,111 @@ def test_a_look_counts_as_waiting_under_the_waiting_rule(engine, monkeypatch):
     looked = [waiting for look, waiting in waits if look]
     assert looked, "it never turned to look"
     assert all(looked), f"{looked.count(False)} of {len(looked)} ticks of its look were no wait"
+
+
+def _contact(engine, seconds):
+    """The first contact between the walker's body and the robot's as ``(t, walker, robot)``, the
+    speed (m/s) at which each closes on the other then, or ``None`` for none."""
+    model, data = engine.ctx.model, engine.ctx.data
+    solid = lambda g: model.geom_contype[g] or model.geom_conaffinity[g]  # noqa: E731
+    entities = engine.ctx.entities
+    mine = [g for g in entity_geoms(model, entities.get("pedestrian"), strict=False) if solid(g)]
+    its = [g for g in entity_geoms(model, entities.get("robot"), strict=False) if solid(g)]
+    body = lambda n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, entities.get(n).body)  # noqa: E731
+    wb, rb = body("pedestrian"), body("robot")
+    lw, lr = data.xpos[wb][:2].copy(), data.xpos[rb][:2].copy()
+    for k in range(int(seconds / engine.ctx.dt)):
+        engine.step()
+        if k % 5:
+            continue
+        w, r = data.xpos[wb][:2].copy(), data.xpos[rb][:2].copy()
+        vw, vr = (w - lw) / (5 * engine.ctx.dt), (r - lr) / (5 * engine.ctx.dt)
+        lw, lr = w, r
+        if min(mujoco.mj_geomDistance(model, data, a, b, 1.0, None) for a in mine for b in its) > 0:
+            continue
+        u = (r - w) / max(float(np.linalg.norm(r - w)), 1e-6)
+        return float(engine.ctx.sim_time), float(vw @ u), float(-vr @ u)
+    return None
+
+
+#: The grid of the encounter: how fast the robot creeps (m/s) and how long it stands first (s).
+CREEPS = (0.18, 0.30, 0.36)
+DWELLS = (5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0)
+#: The cells where the walker before this change touches the robot not at all: every one of the
+#: slowest robot, and two more. In every other cell it walked into the robot.
+CLEAR_BEFORE = {(0.18, d) for d in DWELLS} | {(0.30, 6.5), (0.36, 5.0)}
+
+
+@pytest.mark.parametrize("creep,dwell", [(c, d) for c in CREEPS for d in DWELLS])
+def test_over_the_grid_no_contact_is_the_walkers_and_none_is_new(tmp_path, creep, dwell):
+    """Over robots creeping at 0.18 to 0.36 m/s after standing 5 to 8 s: the walker never walks
+    into the robot (a contact is the walker's where it closes on the robot at 0.05 m/s or more),
+    and where the walker before this change touched the robot not at all, nothing touches."""
+    engine = _engine(tmp_path, creep=creep, dwell=dwell)
+    try:
+        contact = _contact(engine, 25.0)
+    finally:
+        engine.shutdown()
+    if contact is None:
+        return
+    t, walker, robot = contact
+    assert walker < 0.05, f"at {t:.2f} s the walker walked into the robot at {walker:.2f} m/s"
+    assert (creep, dwell) not in CLEAR_BEFORE, (
+        f"at {t:.2f} s the robot drove into the walker ({robot:.2f} m/s), where none touched before"
+    )
+
+
+def test_it_never_stands_to_look_while_what_it_perceives_comes_at_it(tmp_path):
+    """The fastest robot of the grid comes at the walker while it looks: orca's step away from
+    what it perceives coming at it wins over standing to look."""
+    engine = _engine(tmp_path, creep=0.36, dwell=6.0)
+    try:
+        nav = engine.ctx.blackboard.get("nav:pedestrian")
+        looks_first, both = nav._looks_first, []
+
+        def record(now, wanted):
+            away = nav._approached()
+            looked = looks_first(now, wanted)
+            if away:
+                both.append(looked)
+            return looked
+
+        nav._looks_first = record
+        _run(engine, 16.0)
+        assert both, "it never perceived the robot coming at it"
+        assert not any(both), f"it stood to look on {sum(both)} ticks the robot came at it"
+    finally:
+        engine.shutdown()
+
+
+def test_at_every_moment_it_goes_only_along_a_way_it_has_seen_along(engine):
+    """Not only on leaving a hold: every tick it moves, the way it goes has been in its view for
+    its reaction time, or what it perceives comes at it, or its look ran past its bound."""
+    nav = engine.ctx.blackboard.get("nav:pedestrian")
+    looks_first, unseen = nav._looks_first, []
+
+    def record(now, wanted):
+        looked = looks_first(now, wanted)
+        moving = float(np.hypot(*wanted)) > 0.0
+        seen = nav._seen_since is not None and now - nav._seen_since >= nav._sight.reaction - 1e-9
+        if moving and not looked and not seen and not nav._gave_up:
+            if not nav._approached():
+                unseen.append(round(now, 2))
+        return looked
+
+    nav._looks_first = record
+    _run(engine, 25.0)
+    assert not unseen, f"it went along a way it had not seen along at {unseen[:5]} s"
+
+
+def test_a_field_of_view_narrower_than_the_way_it_looks_along_is_refused_at_load(tmp_path):
+    """A field of view no wider than the half width of the path its body sweeps, where it stands
+    short of a thing (37 degrees for a walker), would never show it its way: the world is refused."""
+    import roqsim_walker.output as walker_output
+
+    narrow = {**walker_output.WALKER_PERCEPTION, "fov": 30.0}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(walker_output.WalkerOutput, "perception", narrow)
+        with pytest.raises(Exception) as err:
+            _engine(tmp_path)
+    assert "perception.fov" in str(err.value)

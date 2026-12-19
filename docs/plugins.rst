@@ -896,27 +896,31 @@ is wedged rather than merely blocked.
 Waiting for traffic is not being wedged: the probe holding a mover, its model holding it back for
 another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it wants,
 not only a wall), the probe slowing or holding it to let a crosser go first (``margin``), and a
-mover turning to look before it sets off from such a hold (below) are all waiting. One rule for
+mover standing to look along its way (below) are all waiting. One rule for
 all of them. Without ``reroute`` a mover that waits never recovers, however long it waits: its
 progress clock is rebased for as long as it waits, as a mover that promised its path is never
 talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
 not count toward ``stuck_time`` for that long, after which what it waits for may stand there for
 good and recovery is how it gets round.
 
-A mover that perceives and is steered by a model **looks before it sets off** from a hold its model
-kept it in. Held, it drifts as its model moves it and faces where it drifts, which can turn its back
-on what it gave way to for longer than ``memory``. Its way out is in view when the path its body
-sweeps is: within ``fov`` of its heading, less that path's angular half width where it would stand
-short of a thing (``atan(width / 2 / stop_gap)``, 37 degrees for a walker). A way out not in view,
-it first turns on the spot to, and walks once the way has been in view for ``reaction``, so that
-what stands along it is perceived, as a person turns and looks before stepping off; it then leaves
-by whatever way its model, perceiving that, gives. A way it already sees, it leaves by at once. A
-look lasts at most ``memory``: a way that keeps swinging out of view does not hold it for good, and
-past that it sets off as it would without one. Only a mover whose output turns it on the spot while
-it holds does so (``NavOutput.turns_in_hold``: the ``walker``); a ``mocap`` or ``drive`` mover,
-which holds still, leaves as before. A mover on its route, steered by no model, is not held so, nor
-is one backing off in a recovery, which is its way out of the hold, or one setting off after a dwell
-or towards a new goal, which is no hold its model kept it in.
+A mover that perceives and is steered by a model **goes only along a way it has seen along**. Held,
+it drifts as its model moves it and faces where it drifts, which can turn its back on what it gave
+way to for longer than ``memory``, and neither its model nor its probe gives way to what it does not
+perceive. So every tick, a way its model gives is in its view when the path its body sweeps is:
+within ``fov`` of its heading, less that path's angular half width where it would stand short of a
+thing (``atan(width / 2 / stop_gap)``, 37 degrees for a walker). It goes along a way only once that
+way has been in view for ``reaction``, the time a thing there needs to be perceived, and the time
+restarts whenever the way leaves the view; a way not yet seen along, it turns to on the spot and
+looks along, as a person turns and looks before stepping off. At the first look of a run, what is in
+view is seen at once. While a thing it perceives comes at it within the probe's ``lookahead``, it
+does not stand to look: its model, which perceives that thing, answers for it, and its step away
+wins. A look lasts at most ``memory``: a way that keeps swinging out of view does not hold it for
+good, and past that it goes along the way it is given, saying so, until that way is in view. Only a
+mover whose output turns it on the spot while it holds does so (``NavOutput.turns_in_hold``: the
+``walker``); a ``mocap`` or ``drive`` mover, which holds still, goes as before, as does a mover on
+its route, steered by no model, and one backing off in a recovery, which is its way out of what
+holds it. A ``fov`` no wider than that half width would never show it a way, and is refused when the
+world loads.
 
 ``steer`` names the local model, resolved from the ``roqsim_nav.avoidance`` registry -- ORCA is one
 implementation, RVO2's solve ported to Python, walls included. Every mover joins the model whether or not it
