@@ -112,3 +112,14 @@ def test_detached_faces_move_apart_and_keep_their_shape():
 def test_uv_areas_are_the_triangles_areas():
     uv = np.array([[[0, 0], [0.5, 0], [0, 0.5]], [[0, 0], [0, 1], [1, 0]]], float)
     assert islands.uv_areas(uv) == pytest.approx([0.125, 0.5])
+
+
+def test_a_texel_centre_in_two_faces_is_shared_an_edge_touch_is_not():
+    a = [[0.1, 0.1], [0.6, 0.1], [0.1, 0.6]]
+    on_top = [[0.12, 0.12], [0.5, 0.12], [0.12, 0.5]]  # inside a: holds its centres too
+    beside = [[0.6, 0.1], [0.6, 0.6], [0.1, 0.6]]  # shares a's long edge only
+    sliver = [[0.6, 0.1], [0.1, 0.6], [0.3500005, 0.3500005]]  # 1e-6 over a's edge, no centre
+    uv = np.array([a, on_top], float)
+    assert islands.shares_texels(uv, 16, np.array([0, 1])).tolist() == [True, True]
+    uv = np.array([a, beside, sliver], float)
+    assert islands.shares_texels(uv, 16, np.array([0, 1, 2])).tolist() == [False, False, False]

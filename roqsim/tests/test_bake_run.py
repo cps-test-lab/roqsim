@@ -769,7 +769,7 @@ keep = np.array([[1, 2], [0, 2], [0, 1]])[n]  # project it onto the other two
 uv = np.take_along_axis(p, np.repeat(keep[:, None, :], 3, 1), 2)
 layer.data.foreach_set("uv", (uv * 0.1 + 0.5).astype(np.float32).ravel())
 before = int(ns["overlapping_faces"](ob).sum())
-separated = ns["separate_overlaps"]("shell", ob, 512)
+separated = ns["separate_overlaps"]("shell", ob)
 left = ns["overlapping_faces"](ob)
 after = int(left.sum())
 uv = ns["uv_array"](me.uv_layers["lightmap"])

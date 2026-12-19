@@ -25,8 +25,9 @@ panel), the lights -- and, per entity of ``--entities``:
    the light is then baked on the entity's corners at their exact positions, welded only where they
    coincide, the layout carried over corner by corner. Faces Smart UV Project laid on top of one
    another (the front of a hollow part and its inside, facing the same way) are detached from their
-   islands and packed apart, as groups and then each on its own, and the bake fails if any face
-   covering a hundredth of a texel still shares texels with another;
+   islands and packed apart, as groups and then each on its own; faces a later packing leaves
+   holding one texel centre (where Cycles bakes a texel) are laid out on their own again, and the
+   bake fails if any texel centre still lies in two faces;
 2. bakes, at the entity's size: Cycles' DIFFUSE pass with DIRECT and INDIRECT and without COLOR (the
    light alone); the DIRECT pass alone (no bounces: cheap), from which the indirect light is the
    difference; AO (1 m); NORMAL (world space). A two-sided entity (a prop) is baked again from the
@@ -89,6 +90,8 @@ t_start = time.time()
 #: The least an island spans, and the least it is wide, in texels, once packed; how often small islands
 #: are scaled up and the layout packed again, and the most an island grows in all rounds together.
 MIN_ISLAND, MIN_WIDTH, ISLAND_ROUNDS, MAX_GROWTH = 6.0, 3.0, 5, 8.0
+#: Rounds of laying the faces packing left overlapping out on their own, before the bake fails.
+SETTLE_ROUNDS = 3
 #: Smart UV Project's angle: a prop's islands are its separate parts more than its curvature.
 ANGLE_DEG = 66.0
 #: The distance ambient occlusion looks, in metres.
@@ -478,7 +481,20 @@ def overlapping_faces(ob) -> np.ndarray:
     return sel
 
 
-def separate_overlaps(name, ob, size) -> int:
+def _sharing(ob, size) -> np.ndarray:
+    """Per face, whether it shares a light-map texel with another face at a map of *size*: Blender's
+    Select Overlap finds the candidates, which include overlaps narrower than a texel along an edge,
+    and :func:`islands.shares_texels` keeps those holding a texel centre twice, which Cycles would
+    bake into one texel."""
+    flagged = np.flatnonzero(overlapping_faces(ob))
+    out = np.zeros(len(ob.data.polygons), bool)
+    if len(flagged):
+        uv = uv_array(ob.data.uv_layers["lightmap"])
+        out[flagged] = islands.shares_texels(uv, size, flagged)
+    return out
+
+
+def separate_overlaps(name, ob) -> int:
     """Give every face texels of its own: no two faces may share a light-map texel, or one is baked
     with the other's light. Smart UV Project puts faces one behind another that face the same way
     into one island on top of each other (the front of a hollow part and its inside). The faces
@@ -495,7 +511,10 @@ def separate_overlaps(name, ob, size) -> int:
         layer = me.uv_layers["lightmap"]
         uv = islands.detach(uv_array(layer), np.flatnonzero(sel), each)
         layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
-        pack(4.0 / size)
+        # This packing only places the islands apart; the layout packs them for its map later. Its
+        # margin is the largest map's four texels: the map's own (a prop's starts at 512) taken by
+        # every island at once would shrink them below what single-precision UVs hold.
+        pack(4.0 / islands.LAYOUT_CAP)
     return int(first.sum())
 
 
@@ -578,7 +597,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
     vid = np.empty(len(me.loops), np.int64)
     me.loops.foreach_get("vertex_index", vid)
     vid = vid.reshape(-1, 3)
-    info["faces_overlapping"] = separate_overlaps(name, ob, size)
+    info["faces_overlapping"] = separate_overlaps(name, ob)
     area = np.empty(len(me.polygons), np.float64)
     me.polygons.foreach_get("area", area)
     unseen_mask = np.zeros(len(me.polygons), bool)
@@ -599,6 +618,19 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
     while True:
         me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
         enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+        # Packing islands into one another's hollows leaves a few overlapping: each of those faces
+        # is laid out on its own and the islands packed again, at the map's margin.
+        for _ in range(SETTLE_ROUNDS):
+            sharing = _sharing(ob, size)
+            if not sharing.any():
+                break
+            layer = me.uv_layers["lightmap"]
+            uv = islands.detach(uv_array(layer), np.flatnonzero(sharing), True)
+            layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
+            pack(4.0 / size)
+            reached = islands.reached_density(
+                uv_array(me.uv_layers["lightmap"]), area, size, ~unseen_mask
+            )
         if reached >= target_tpm:
             break
         if size >= islands.LAYOUT_CAP:
@@ -612,15 +644,11 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
         grown_size = max(size * 1.25, size * target_tpm / max(reached, 1e-6) * 1.1)
         size = min(islands.LAYOUT_CAP, int(math.ceil(grown_size / 64) * 64))
     check_uv(name, me.uv_layers["lightmap"], "packing")
-    # A face covering less than a hundredth of a texel has no texel of its own: its light is the
-    # texel's around it whatever lies there, so it sharing that texel changes no picture.
-    uv = uv_array(me.uv_layers["lightmap"])
-    texels = islands.uv_areas(uv) * size * size
-    left = int((overlapping_faces(ob) & (texels >= 0.01)).sum())
+    left = int(_sharing(ob, size).sum())
     if left:
         sys.exit(
-            f"roqsim-bake: {name}: {left} faces still share lightmap texels with others after "
-            "packing; each would be baked with another's light"
+            f"roqsim-bake: {name}: {left} faces still share a light-map texel with another face "
+            "after packing; each would be baked with another's light"
         )
     info.update({"size": size, "texels_per_m": round(reached, 1)})
     info.update(

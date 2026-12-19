@@ -162,3 +162,45 @@ def uv_areas(uv: np.ndarray) -> np.ndarray:
         )
         / 2
     )
+
+
+def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
+    """Per face of *faces*, whether a texel centre of a ``size x size`` map lies inside it and
+    inside another triangle of *uv* too: Cycles bakes a texel at its centre, so two faces holding
+    one centre are baked into one texel. A touch along an edge, or an overlap narrower than a
+    texel, holds no centre twice and bakes as it should."""
+    uv = np.asarray(uv, dtype=np.float64)
+    lo, hi = uv.min(1), uv.max(1)
+    out = np.zeros(len(faces), bool)
+
+    def side(p, a, b):
+        return (p[:, None, 0] - b[None, :, 0]) * (a[None, :, 1] - b[None, :, 1]) - (
+            a[None, :, 0] - b[None, :, 0]
+        ) * (p[:, None, 1] - b[None, :, 1])
+
+    for k, f in enumerate(np.asarray(faces, dtype=np.int64)):
+        x0, y0 = np.floor(lo[f] * size - 0.5).astype(int)
+        x1, y1 = np.ceil(hi[f] * size - 0.5).astype(int)
+        xs, ys = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
+        pts = (np.stack([xs.ravel(), ys.ravel()], 1) + 0.5) / size
+        own = uv[f][None]
+        d = [side(pts, own[:, i], own[:, (i + 1) % 3])[:, 0] for i in range(3)]
+        mine = pts[
+            ((d[0] >= 0) & (d[1] >= 0) & (d[2] >= 0)) | ((d[0] <= 0) & (d[1] <= 0) & (d[2] <= 0))
+        ]
+        if not len(mine):
+            continue
+        near = np.flatnonzero(
+            (hi[:, 0] >= lo[f, 0])
+            & (lo[:, 0] <= hi[f, 0])
+            & (hi[:, 1] >= lo[f, 1])
+            & (lo[:, 1] <= hi[f, 1])
+        )
+        near = near[near != f]
+        if not len(near):
+            continue
+        t = uv[near]
+        e = [side(mine, t[:, i], t[:, (i + 1) % 3]) for i in range(3)]
+        inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | ((e[0] < 0) & (e[1] < 0) & (e[2] < 0))
+        out[k] = bool(inside.any())
+    return out
