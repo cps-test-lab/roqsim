@@ -903,16 +903,20 @@ talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait d
 not count toward ``stuck_time`` for that long, after which what it waits for may stand there for
 good and recovery is how it gets round.
 
-A mover that perceives and is steered by a model **looks before it sets off** from a hold its
-model kept it in. Held, it drifts as its model moves it and faces where it drifts, which can turn
-its back on what it gave way to for longer than ``memory``. Leaving by a way more than ``fov`` off
-its heading, it first turns on the spot to that way and walks once the way has been in view for
-``reaction``, as a person turns and looks before stepping off; a way it already sees, it leaves by
-at once. Only a mover whose output turns it on the spot while it holds does so
-(``NavOutput.turns_in_hold``: the ``walker``); a ``mocap`` or ``drive`` mover, which holds still,
-leaves as before. A mover on its route, steered by no model, is not held so, nor is one backing
-off in a recovery, which is its way out of the hold, or one setting off after a dwell or towards a
-new goal, which is no hold its model kept it in.
+A mover that perceives and is steered by a model **looks before it sets off** from a hold its model
+kept it in. Held, it drifts as its model moves it and faces where it drifts, which can turn its back
+on what it gave way to for longer than ``memory``. Its way out is in view when the path its body
+sweeps is: within ``fov`` of its heading, less that path's angular half width where it would stand
+short of a thing (``atan(width / 2 / stop_gap)``, 37 degrees for a walker). A way out not in view,
+it first turns on the spot to, and walks once the way has been in view for ``reaction``, so that
+what stands along it is perceived, as a person turns and looks before stepping off; it then leaves
+by whatever way its model, perceiving that, gives. A way it already sees, it leaves by at once. A
+look lasts at most ``memory``: a way that keeps swinging out of view does not hold it for good, and
+past that it sets off as it would without one. Only a mover whose output turns it on the spot while
+it holds does so (``NavOutput.turns_in_hold``: the ``walker``); a ``mocap`` or ``drive`` mover,
+which holds still, leaves as before. A mover on its route, steered by no model, is not held so, nor
+is one backing off in a recovery, which is its way out of the hold, or one setting off after a dwell
+or towards a new goal, which is no hold its model kept it in.
 
 ``steer`` names the local model, resolved from the ``roqsim_nav.avoidance`` registry -- ORCA is one
 implementation, RVO2's solve ported to Python, walls included. Every mover joins the model whether or not it

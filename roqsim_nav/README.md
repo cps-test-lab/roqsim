@@ -190,10 +190,10 @@ with its probe and its model alike, only what it can see from its eye, within it
 after its reaction time, and keeps what went out of sight for its memory (`roqsim_nav.perception`).
 What already reaches into its body is in its way all the same. Steered by a model, and with an
 output that turns it on the spot while it holds (the walker), it sets off from a hold the model kept
-it in by a way out of its field of view only once it has turned to that way and had it in view for
-its reaction time. A model that cannot limit an agent to what its mover perceives
-(`AvoidanceModel.perceive`) is refused at load for a mover that perceives and steers by it;
-`perception: false` keeps a mover seeing everything, as one that declares none does.
+it in by a way out of its view only once it has turned until the path it sweeps is in view and had
+it so for its reaction time, at most for its memory. A model that cannot limit an agent to what its
+mover perceives (`AvoidanceModel.perceive`) is refused at load for a mover that perceives and steers
+by it; `perception: false` keeps a mover seeing everything, as one that declares none does.
 
 `reroute` remembers where it was stopped, as a disc that expires after `forget_after`, and plans
 around it. The memory is what makes it work at all: the grid is static, so a mover that only

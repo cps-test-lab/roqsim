@@ -145,8 +145,10 @@ def _engine(tmp_path, mocap=False):
 
 
 def _run(engine, seconds):
-    """``(gap, off, held, at)``: the least gap between the walker's body and the robot's, how far
-    the walker came off its route below the doorway, whether orca held it, and where it ended."""
+    """``(gap, off, held, at, blind)``: the least gap between the walker's body and the robot's,
+    how far the walker came off its route below the doorway, whether orca held it, where it ended,
+    and the first time it walked towards the robot within 1.5 m without perceiving it (``None``
+    for never)."""
     model, data = engine.ctx.model, engine.ctx.data
     solid = lambda g: model.geom_contype[g] or model.geom_conaffinity[g]  # noqa: E731
     entities = engine.ctx.entities
@@ -156,18 +158,29 @@ def _run(engine, seconds):
         model, mujoco.mjtObj.mjOBJ_BODY, engine.ctx.entities.get("pedestrian").body
     )
     nav = engine.ctx.blackboard.get("nav:pedestrian")
-    gap, off, held = np.inf, 0.0, False
+    gap, off, held, blind = np.inf, 0.0, False, None
+    robot = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, entities.get("robot").body)
+    last = data.xpos[body][:2].copy()
     for k in range(int(seconds / engine.ctx.dt)):
         engine.step()
         if k % 5:
             continue
+        here, there = data.xpos[body][:2].copy(), data.xpos[robot][:2]
+        v = (here - last) / (5 * engine.ctx.dt)
+        last = here
+        towards = there - here
+        dist = float(np.linalg.norm(towards))
+        names = nav._caution.owner_names
+        seen = any(names.get(o) == "robot" for o in (nav._caution.perceived or ()))
+        if held and blind is None and dist < 1.5 and not seen and v @ towards / dist > 0.02:
+            blind = float(engine.ctx.sim_time)
         near = min(mujoco.mj_geomDistance(model, data, a, b, 1.0, None) for a in mine for b in its)
         gap = min(gap, near)
         x, y = data.xpos[body][:2]
         if y < 1.0:
             off = max(off, abs(float(x) - CROSSING[0]))
         held = held or bool(nav._avoid.holds(nav._agent))
-    return gap, off, held, data.xpos[body][:2].copy()
+    return gap, off, held, data.xpos[body][:2].copy(), blind
 
 
 @pytest.fixture
@@ -178,11 +191,13 @@ def engine(tmp_path):
 
 
 def test_a_walker_pushed_off_its_route_does_not_set_off_back_into_a_slower_robot(engine):
-    gap, off, held, at = _run(engine, 25.0)
+    gap, off, held, at, blind = _run(engine, 25.0)
     # The encounter happened as it is meant to: orca held the walker and pushed it off its route.
     assert held, "orca never held the walker for the robot"
     assert off > 0.7, f"the walker came only {off:.2f} m off its route"
     assert gap > 0.0, f"the walker walked into the robot ({-gap * 1000:.0f} mm into it)"
+    # Nor did it set off towards the robot before it had perceived it again.
+    assert blind is None, f"at {blind:.2f} s it walked towards the robot it did not perceive"
     assert np.linalg.norm(at - np.array(GOAL)) < 0.5, f"the walker ended at {at.round(2)}"
 
 
@@ -212,3 +227,47 @@ def test_a_mover_that_cannot_turn_on_the_spot_is_not_held_to_look(tmp_path):
         )
     finally:
         engine.shutdown()
+
+
+def test_a_look_whose_way_keeps_swinging_out_of_view_ends_within_its_memory(engine):
+    """A way out that stays out of view -- as a model swinging it about would keep it -- holds the
+    walker no longer than it keeps a thing in mind: then it sets off as it would without a look."""
+    nav = engine.ctx.blackboard.get("nav:pedestrian")
+    for _ in range(int(1.0 / engine.ctx.dt)):
+        engine.step()
+    nav._end_look()
+    nav._setting_off = True  # as its model's hold leaves it
+    memory = nav._sight.memory
+    t, held_until = 0.0, None
+    while t < memory + 1.0:
+        yaw = float(nav._state.yaw)
+        behind = (math.cos(yaw + math.pi), math.sin(yaw + math.pi))  # always behind its back
+        if not nav._looks_first(t, np.array(behind), True, False):
+            held_until = t
+            break
+        t += 0.05
+    assert held_until is not None, f"it was still looking after {t:.1f} s"
+    assert held_until == pytest.approx(memory, abs=0.06)
+
+
+def test_a_look_counts_as_waiting_under_the_waiting_rule(engine, monkeypatch):
+    """Every tick it turns to look is a tick it waits, as the waiting rule counts waiting: its
+    progress clock is rebased then, never left to run into a recovery."""
+    nav = engine.ctx.blackboard.get("nav:pedestrian")
+    looks, waits = [], []
+    looks_first, wait = nav._looks_first, nav._wait
+
+    def record_look(*a, **k):
+        looks.append(looks_first(*a, **k))
+        return looks[-1]
+
+    def record_wait(ctx, waiting):
+        waits.append((looks[-1] if len(looks) == len(waits) + 1 else None, waiting))
+        return wait(ctx, waiting)
+
+    monkeypatch.setattr(nav, "_looks_first", record_look)
+    monkeypatch.setattr(nav, "_wait", record_wait)
+    _run(engine, 14.0)
+    looked = [waiting for look, waiting in waits if look]
+    assert looked, "it never turned to look"
+    assert all(looked), f"{looked.count(False)} of {len(looked)} ticks of its look were no wait"
