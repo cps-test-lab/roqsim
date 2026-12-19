@@ -1233,9 +1233,7 @@ class NavigatorPlugin(Plugin):
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
         # Leaving a hold its model kept it in by a way it has not looked along, it turns first.
         looking = not held and self._looks_first(float(ctx.sim_time), wanted, steering, model_holds)
-        self._wait(
-            ctx, model_holds or looking or (not held and self._caution.ease is not None)
-        )
+        self._wait(ctx, model_holds or looking or (not held and self._caution.ease is not None))
         if held:
             # Hold: do NOT advance along the path. Whether the progress clock is rebased with it
             # depends on what is in the way. Traffic will move, so waiting for it must never look
