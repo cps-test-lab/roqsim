@@ -168,6 +168,10 @@ What is baked, what moves
   are not, so adding a robot to a world keeps its bake fresh. ``occluders:`` names them instead. A
   ``<light>`` on what moves (a robot's headlamp) is lit live too: it is not baked and stays when the
   world's lights are replaced by the run-time rig.
+- **Both sides**: a geom drawn from both sides (``roqsim.double_sided``: its back is a geom of its
+  own, as MuJoCo's renderer shows a face from its front only) is baked from both sides, like a prop,
+  and its back is not baked: lying on the front, it would share its texels. The baked mesh draws
+  both sides, on the front's texels.
 - **Glass** (a static geom with alpha below 1) is neither: light passes it, and it is drawn as it is.
 - A geom the world no longer has (a ceiling opened by ``ceiling``, ``roqsim render --no-ceiling``) does
   not make the bake stale: the rest is drawn baked, recorded as ``bake_partial``.

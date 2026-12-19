@@ -93,6 +93,9 @@ def compute(export: Export, light: dict, settings: BakeSettings) -> dict:
                 rec.key,
                 {"entities": {}, "material": material_record(export.materials[rec.material])},
             )
+            if rec.double_sided:
+                # Recorded only when set, so a bake made before double-sided geoms stays fresh.
+                part["double_sided"] = True
             part["entities"][ent.name] = summary(ent.pos[sel], ent.uv1[sel])
     return {
         "geoms": geoms,

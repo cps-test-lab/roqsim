@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 import mujoco
 import numpy as np
 
+from .. import double_sided as two_sided_geoms
 from .. import tessellate
 from . import islands
 from .settings import BakeSettings
@@ -72,6 +73,8 @@ class GeomRecord:
     #: The light maps its triangles lie in (a shell geom may be split between the floor and the rest).
     entities: list = field(default_factory=list)
     emitter: int | None = None
+    #: Drawn from both sides (:mod:`roqsim.double_sided`): baked from both, its back left out.
+    double_sided: bool = False
 
 
 @dataclass
@@ -86,6 +89,8 @@ class Entity:
     mat: np.ndarray  # (n,) into Export.materials
     geom: np.ndarray  # (n,) into Export.geoms
     size: int = 0
+    #: Holds a geom drawn from both sides (:mod:`roqsim.double_sided`).
+    double_sided: bool = False
 
     @property
     def area(self) -> float:
@@ -94,8 +99,9 @@ class Entity:
     @property
     def two_sided(self) -> bool:
         """A prop's mesh is not always wound one way, so both sides are baked and each face keeps the
-        one that sees the light; the shell is made to face the room and baked from that side."""
-        return self.cls == "props"
+        one that sees the light; the shell is made to face the room and baked from that side, unless
+        it holds a geom drawn from both sides."""
+        return self.cls == "props" or self.double_sided
 
 
 @dataclass
@@ -418,6 +424,8 @@ def export_world(
             )
         return matkey[key]
 
+    backs = two_sided_geoms.backs(m)
+    fronts = set(backs.values())
     todo = []
     index_of: dict[int, int] = {}
     baked_keys: set[str] = set()
@@ -425,7 +433,8 @@ def export_world(
         b = int(m.geom_bodyid[g])
         k_in_body = per_body.get(b, 0)
         per_body[b] = k_in_body + 1
-        if not _drawn(m, g):
+        if not _drawn(m, g) or g in backs:
+            # A back is MuJoCo's way to draw its front's other side: the front is baked from both.
             continue
         name = m.geom(g).name
         body = m.body(b).name
@@ -466,6 +475,7 @@ def export_world(
             geom_group=int(m.geom_group[g]),
             material=material_index(g),
             emitter=emitter_geoms.get(g) if kind == "emitter" else None,
+            double_sided=g in fronts,
         )
         index_of[g] = len(geoms)
         geoms.append(rec)
@@ -544,6 +554,7 @@ def export_world(
         ):
             entities[ent.name] = ent
     for ent in entities.values():
+        ent.double_sided = any(geoms[int(gi)].double_sided for gi in np.unique(ent.geom))
         ent.size = map_size(ent.area, ent.cls, settings)
         for gi in np.unique(ent.geom):
             geoms[int(gi)].entities.append(ent.name)

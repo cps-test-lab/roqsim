@@ -49,7 +49,7 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .. import presence
+from .. import double_sided, presence
 from . import compose_cache
 from .analysis import Analysis
 from .settings import RIG, fill_direction, rig_light
@@ -500,12 +500,18 @@ def compose_entity(
     )
 
 
-def _mesh_arrays(pos, nrm, uv, flip):
-    """Per-corner arrays of a mesh in its body's frame, the flipped faces turned round."""
+def _mesh_arrays(pos, nrm, uv, flip, both_sides: bool = False):
+    """Per-corner arrays of a mesh in its body's frame, the flipped faces turned round; with
+    *both_sides*, every face a second time wound the other way, on the same light-map texels, as
+    MuJoCo's renderer shows a face from its front only (:mod:`roqsim.double_sided`)."""
     pos, nrm, uv = pos.copy(), nrm.copy(), uv.copy()
     pos[flip] = pos[flip][:, ::-1]
     nrm[flip] = -nrm[flip][:, ::-1]
     uv[flip] = uv[flip][:, ::-1]
+    if both_sides:
+        pos = np.concatenate([pos, pos[:, ::-1]])
+        nrm = np.concatenate([nrm, -nrm[:, ::-1]])
+        uv = np.concatenate([uv, uv[:, ::-1]])
     if len(pos) < 2:  # MuJoCo wants four vertices at least
         pos, nrm, uv = (np.concatenate([a, a]) for a in (pos, nrm, uv))
     return pos, nrm, uv
@@ -762,9 +768,11 @@ def compose(
             stats["geoms"] += 1
             if rec.key in merged:
                 root_id = int(analysis.model.body_rootid[analysis.model.geom_bodyid[rec.id]])
-                pooled.setdefault((root_id, tname), []).append(
-                    (cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows], rec)
-                )
+                pool = pooled.setdefault((root_id, tname), [])
+                pool.append((cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows], rec))
+                if rec.double_sided:
+                    # Its back: the same faces turned round, on the same texels.
+                    pool.append((cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, ~sub.flip[rows], rec))
                 continue
             # Its visual mesh in its body's frame.
             body_id = int(analysis.model.geom_bodyid[rec.id])
@@ -779,7 +787,7 @@ def compose(
                 gname,
                 f"{prefix}_{gname}",
                 tname,
-                *_mesh_arrays(pos, nrm, uv, sub.flip[rows]),
+                *_mesh_arrays(pos, nrm, uv, sub.flip[rows], rec.double_sided),
             )
             drawn_for[gname] = [rec.body, rec.index_in_body]
     for (root_id, tname), parts in sorted(pooled.items()):
@@ -797,6 +805,13 @@ def compose(
         _add_visual(spec, body, name, name, tname, *_mesh_arrays(pos, nrm, uv, flip))
     stats["merged"] = {"geoms": len(merged), "meshes": len(pooled)}
     stats["atlas"] = {"pages": [list(dims) for dims in page_dims], "materials": len(materials)}
+    for key in list(replaced):
+        rec = by_key.get(key)
+        if rec is not None and rec.double_sided:
+            # Its back is drawn by the baked mesh too, which holds both sides.
+            back = spec.geom(double_sided.back_name(rec.name))
+            if back is not None:
+                back.group = 3
     for g in replaced.values():
         g.group = 3  # still collides, still met by every ray; drawn as its bake
     # The light sources glow, in their own colour or the one the world named.
