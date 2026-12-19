@@ -67,6 +67,11 @@ class NavOutput(ABC):
     #: inflation is not changed by it.
     agent_radius: float | None = None
 
+    #: Whether :meth:`hold` turns the mover on the spot to ``facing``. A steered mover that
+    #: perceives turns to the way it leaves a hold by, and looks along it, only where its output
+    #: can; a written pose (``mocap``) or a base driven to a stop (``drive``) holds still.
+    turns_in_hold: bool = False
+
     def __init__(self, config: dict):
         self.config = config or {}
 

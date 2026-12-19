@@ -38,13 +38,25 @@ ROBOT = """<mujoco model="robot">
   </body></worldbody>
 </mujoco>"""
 
+#: A pose-written mover a person's size, which cannot turn on the spot while it holds.
+MOVER = """<mujoco model="mover">
+  <worldbody><body name="body">
+    <geom name="body" type="cylinder" size=".23 .85" pos="0 0 .85"/>
+  </body></worldbody>
+</mujoco>"""
+
+#: What a walker perceives, given to a mover that is no walker.
+PERCEPTION = {"eye_height": 1.64, "fov": 75.0, "memory": 4.0, "reaction": 0.4}
+
 #: The walker's route: through a doorway at (0.5, 2), to its crossing point and on.
 CROSSING = (-0.2, 0.0)
 GOAL = (-0.2, -4.0)
 
 
-def _engine(tmp_path):
+def _engine(tmp_path, mocap=False):
+    """The encounter; with ``mocap``, the walker is a pose-written mover that perceives as it."""
     (tmp_path / "robot.xml").write_text(ROBOT)
+    (tmp_path / "mover.xml").write_text(MOVER)
     wall = {"size": [0.2, 0.2, 1.0], "motion": "static"}
     walker = {
         "walker": {
@@ -68,6 +80,18 @@ def _engine(tmp_path):
             }
         ],
     }
+    if mocap:
+        nav = {**walker["components"][0]["navigator"], "output": "mocap", "perception": PERCEPTION}
+        walker = {
+            "spawn_model": {
+                "model": "mover.xml",
+                "prefix": "m_",
+                "motion": "driven",
+                "pose": walker["walker"]["pose"],
+            },
+            "name": "pedestrian",
+            "components": [{"navigator": nav}],
+        }
     # It stands beside the crossing point while the walker comes and is pushed aside, then creeps
     # on across the walker's way back, towards the doorway.
     stand, near = [0.1, -0.3], [0.233, -0.31]
@@ -160,3 +184,31 @@ def test_a_walker_pushed_off_its_route_does_not_set_off_back_into_a_slower_robot
     assert off > 0.7, f"the walker came only {off:.2f} m off its route"
     assert gap > 0.0, f"the walker walked into the robot ({-gap * 1000:.0f} mm into it)"
     assert np.linalg.norm(at - np.array(GOAL)) < 0.5, f"the walker ended at {at.round(2)}"
+
+
+def test_a_mover_that_cannot_turn_on_the_spot_is_not_held_to_look(tmp_path):
+    """The same encounter for a pose-written mover that perceives as a walker does: its output
+    stands still in a hold, so it would never come to face the way it leaves by. It is not held
+    to look, and does not stand there for good with no failure."""
+    engine = _engine(tmp_path, mocap=True)
+    try:
+        model, data = engine.ctx.model, engine.ctx.data
+        nav = engine.ctx.blackboard.get("nav:pedestrian")
+        body = mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_BODY, engine.ctx.entities.get("pedestrian").body
+        )
+        seconds, last, moved = 30.0, None, 0.0
+        for k in range(int(seconds / engine.ctx.dt)):
+            engine.step()
+            if k % 10:
+                continue
+            at = data.xpos[body][:2].copy()
+            if last is None or np.linalg.norm(at - last) > 1e-4:
+                moved = float(engine.ctx.sim_time)
+            last = at
+        ended = nav._state.done or bool(nav._core.failure)
+        assert ended or moved > seconds - 5.0, (
+            f"it stood from {moved:.1f} s to the end of the run, neither arrived nor failed"
+        )
+    finally:
+        engine.shutdown()

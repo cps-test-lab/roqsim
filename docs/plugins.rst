@@ -878,13 +878,6 @@ and the world for a thing that moves with none, also tells the model where its b
 ``give_way`` reads which way to give way from that, and from where the other is and how it moves,
 never from its preferred velocity, and ``orca`` ignores it.
 
-A mover that perceives and is steered by a model **looks before it sets off** from a hold its
-model kept it in. Held, it drifts as its model moves it and faces where it drifts, which can turn
-its back on what it gave way to for longer than ``memory``. Leaving by a way more than ``fov`` off
-its heading, it first turns on the spot to that way and walks once the way has been in view for
-``reaction``, as a person turns and looks before stepping off; a way it already sees, it leaves by
-at once. A mover on its route, steered by no model, is not held so.
-
 .. code-block:: yaml
 
    perception:
@@ -902,12 +895,24 @@ rather than going round where it happened to be. ``recovery`` is separate again,
 is wedged rather than merely blocked.
 Waiting for traffic is not being wedged: the probe holding a mover, its model holding it back for
 another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it wants,
-not only a wall), and the probe slowing or holding it to let a crosser go first (``margin``) are all
-waiting. One rule for all of them. Without ``reroute`` a mover that waits never recovers, however
-long it waits: its progress clock is rebased for as long as it waits, as a mover that promised its
-path is never talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
+not only a wall), the probe slowing or holding it to let a crosser go first (``margin``), and a
+mover turning to look before it sets off from such a hold (below) are all waiting. One rule for
+all of them. Without ``reroute`` a mover that waits never recovers, however long it waits: its
+progress clock is rebased for as long as it waits, as a mover that promised its path is never
+talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
 not count toward ``stuck_time`` for that long, after which what it waits for may stand there for
 good and recovery is how it gets round.
+
+A mover that perceives and is steered by a model **looks before it sets off** from a hold its
+model kept it in. Held, it drifts as its model moves it and faces where it drifts, which can turn
+its back on what it gave way to for longer than ``memory``. Leaving by a way more than ``fov`` off
+its heading, it first turns on the spot to that way and walks once the way has been in view for
+``reaction``, as a person turns and looks before stepping off; a way it already sees, it leaves by
+at once. Only a mover whose output turns it on the spot while it holds does so
+(``NavOutput.turns_in_hold``: the ``walker``); a ``mocap`` or ``drive`` mover, which holds still,
+leaves as before. A mover on its route, steered by no model, is not held so, nor is one backing
+off in a recovery, which is its way out of the hold, or one setting off after a dwell or towards a
+new goal, which is no hold its model kept it in.
 
 ``steer`` names the local model, resolved from the ``roqsim_nav.avoidance`` registry -- ORCA is one
 implementation, RVO2's solve ported to Python, walls included. Every mover joins the model whether or not it
