@@ -35,13 +35,14 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import mujoco
 import numpy as np
 import yaml
 
-from roqsim import surfaces
+from roqsim import double_sided, surfaces
 from roqsim.document import refuse_unknown_keys
 from roqsim.pose import parse_pose
 from roqsim.textures import UVScaler, resolve_texture, texture_manifest
@@ -457,10 +458,33 @@ def _add_prop(spec: mujoco.MjSpec, spec_str: str) -> str:
     return name
 
 
+def back_obj(src: str, dst: str) -> None:
+    """Write *src*'s OBJ seen from behind to *dst*: every face wound the other way, every normal
+    turned round; positions and texture coordinates as they are."""
+    out = []
+    with open(src) as fh:
+        for line in fh:
+            if line.startswith("vn "):
+                out.append("vn " + " ".join(repr(-float(x)) for x in line.split()[1:4]) + "\n")
+            elif line.startswith("f "):
+                corners = line.split()[1:]
+                out.append("f " + " ".join(reversed(corners)) + "\n")
+            else:
+                out.append(line)
+    with open(dst, "w") as fh:
+        fh.writelines(out)
+
+
 def build_spec(
-    scene_json: str, config: dict, props: list[str], uv_scaler: UVScaler
+    scene_json: str,
+    config: dict,
+    props: list[str],
+    uv_scaler: UVScaler,
+    back_dir: str | None = None,
 ) -> mujoco.MjSpec:
-    """Build the MjSpec for a scene + props. ``uv_scaler`` must outlive the caller's asset relocation."""
+    """Build the MjSpec for a scene + props. ``uv_scaler`` must outlive the caller's asset relocation,
+    as must *back_dir*, where the backs of double-sided objects are written; without one (``None``),
+    a double-sided object is drawn from its front only."""
     with open(scene_json) as fh:
         manifest = json.load(fh)
     scene_manifest_format.check(manifest, scene_json)
@@ -476,6 +500,7 @@ def build_spec(
     mat_names: dict[int, str] = {}
     uv_scales: dict[int, float] = {}
     src_mat_names: dict[str, str] = {}
+    pairs: dict[str, str] = {}
 
     for obj in manifest["objects"]:
         name = f"scene_{obj['name']}"
@@ -523,7 +548,28 @@ def build_spec(
             # A collision stand-in with a distinct visual mesh: keep it in group 3 so it still
             # collides and can be toggled on for debugging, but does not box in the mesh it stands for.
             g.group = 3
+        elif obj.get("double_sided") and back_dir is not None:
+            # MuJoCo draws a face from its front only: the back is a geom of its own, drawn, never
+            # collided, and named as the back so other readers leave it out (roqsim.double_sided).
+            back = double_sided.back_name(name)
+            back_file = os.path.join(back_dir, f"{back}{Path(mesh_file).suffix}")
+            back_obj(mesh_file, back_file)
+            bm = spec.add_mesh()
+            bm.name = back
+            bm.file = back_file
+            bm.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
+            bg = spec.worldbody.add_geom()
+            bg.name = back
+            bg.type = mujoco.mjtGeom.mjGEOM_MESH
+            bg.meshname = back
+            bg.pos = origin
+            bg.material = g.material
+            bg.rgba = list(g.rgba)
+            bg.contype = 0
+            bg.conaffinity = 0
+            pairs[back] = name
 
+    double_sided.record(spec, pairs)
     _add_ground_plane(spec, manifest, origin, config, meshdir)
     _add_lights(spec, manifest, origin, config)
     for p in props:
@@ -561,6 +607,11 @@ def main(argv: list | None = None) -> None:
         default=[],
         help="prop to add: 'PATH,X,Y[,YAW]', footprint centre at X,Y, YAW in radians",
     )
+    ap.add_argument(
+        "--single-sided",
+        action="store_true",
+        help="draw a double-sided object from its front only, without a back geom",
+    )
     args = ap.parse_args(argv)
 
     scene_json = _resolve_scene(args.scene)
@@ -573,7 +624,21 @@ def main(argv: list | None = None) -> None:
     )
 
     uv_scaler = UVScaler(prefix="scene_to_mjcf_uv_")  # kept alive until the assets are copied
-    spec = build_spec(scene_json, config, args.prop, uv_scaler)
+    backs = tempfile.TemporaryDirectory(prefix="scene_to_mjcf_backs_")
+    spec = build_spec(
+        scene_json, config, args.prop, uv_scaler, None if args.single_sided else backs.name
+    )
+    with open(scene_json) as fh:
+        sided = sum(1 for o in json.load(fh)["objects"] if o.get("double_sided"))
+    if sided:
+        print(
+            f"  {sided} double-sided object(s): "
+            + (
+                "drawn from their front only (--single-sided)"
+                if args.single_sided
+                else "drawn from both sides, each with a back geom (--single-sided: front only)"
+            )
+        )
 
     outdir = os.path.dirname(out)
     assets_dir = os.path.join(outdir, "assets")

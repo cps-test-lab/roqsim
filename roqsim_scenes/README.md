@@ -220,6 +220,11 @@ radians about its footprint centre, as a world's `pose:` reads its `yaw`). Textu
 `physical_size` sets true tile scale (the baker scales the UVs, since MuJoCo ignores `texrepeat` on
 a UV'd mesh).
 
+**Both sides.** MuJoCo's renderer shows a face from its front only. An object marked `double_sided`
+(by `usd-to-scene`, from USD's `doubleSided`) gets a back geom: the same triangles wound the other
+way, drawn and never collided, named as its back in the model (`roqsim.double_sided`), so the bake
+and the glTF export leave it out. `--single-sided` draws such objects from their front only.
+
 **Collision** is convex per object by default (`collision: convex`); walls/columns/doors are near-convex
 so their hulls are exact, a concave prop collides as its filled hull. `collision: none` makes the scene
 visual/lidar-only (only the ground plane is solid); `collide: false` on an object in `scene.json` opts
