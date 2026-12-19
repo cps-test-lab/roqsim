@@ -93,3 +93,22 @@ def test_the_density_reached_is_over_the_seen_triangles():
     area = np.array([0.125, 0.125])  # both 0.5 m legs
     seen = np.array([True, False])
     assert islands.reached_density(uv, area, 100, seen) == pytest.approx(100.0)
+
+
+def test_detached_faces_move_apart_and_keep_their_shape():
+    uv = np.array(
+        [[[0, 0], [1, 0], [0, 1]], [[1, 0], [1, 1], [0, 1]], [[2, 2], [3, 2], [2, 3]]], float
+    )
+    together = islands.detach(uv, np.array([0, 1]), each=False)
+    assert np.allclose(together[0] - uv[0], together[1] - uv[1])  # still one group
+    assert not np.allclose(together[0], uv[0]) and np.array_equal(together[2], uv[2])
+    apart = islands.detach(uv, np.array([0, 1]), each=True)
+    shift0, shift1 = (apart - uv)[0, 0], (apart - uv)[1, 0]
+    assert not np.allclose(shift0, shift1)  # each its own island
+    assert np.allclose(apart[0] - apart[0, 0], uv[0] - uv[0, 0])  # shape unchanged
+    assert np.abs(shift0).min() >= 0 and np.abs(shift0).max() >= islands.DETACH_STEP
+
+
+def test_uv_areas_are_the_triangles_areas():
+    uv = np.array([[[0, 0], [0.5, 0], [0, 0.5]], [[0, 0], [0, 1], [1, 0]]], float)
+    assert islands.uv_areas(uv) == pytest.approx([0.125, 0.5])

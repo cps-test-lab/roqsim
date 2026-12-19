@@ -255,6 +255,10 @@ Limits
 - A static geom in a body without a name cannot be found again by the bake (it finds a geom's body by
   name), and a world with baked lighting refuses it, saying to name its body; so are two static geoms
   the bake would name alike.
+- No two faces share a light-map texel: a hollow part's front and its inside, facing the same way,
+  are laid out apart, or the front would be drawn with the inside's darkness. ``bake.json`` records
+  how many faces were laid out apart (``faces_overlapping``); a layout that cannot separate them
+  fails the bake, naming the light map.
 - A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
   margins take more texels than its area. Its light map then grows past what its area asks, up to
   8192 px, until its faces reach three quarters of ``texels_per_m``; past that the bake fails,

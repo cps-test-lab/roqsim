@@ -744,3 +744,63 @@ def test_the_faces_laid_out_smaller_are_counted_and_said(tmp_path, shrink):
     assert meta["entities"]["shell"]["times"]["faces_shrunk"] == shrunk
     line = next(s for s in said if "twentieth" in s)
     assert f"{shrunk} shell face" in line and f"shrink_unseen: {str(shrink).lower()}" in line
+
+
+#: Runs blender_bake.py up to its entities, gives the shell a lightmap layout that overlaps (each
+#: face projected along its main axis, so a room's opposite walls lie on one another), separates it and
+#: writes what Blender's Select Overlap finds before and after to $BAKE_DUMP.
+_SEPARATE = r"""
+import json, os
+import numpy as np
+src = open(os.environ["BAKE_SCRIPT"]).read()
+ns = {"__file__": os.environ["BAKE_SCRIPT"], "__name__": "test"}
+exec(compile(src[: src.index("for ename in ENTITIES:")], "blender_bake", "exec"), ns)
+ob = ns["objects"]["shell"]
+me = ob.data
+layer = me.uv_layers.new(name="lightmap")
+me.uv_layers.active = layer
+co = np.empty(len(me.vertices) * 3)
+me.vertices.foreach_get("co", co)
+vid = np.empty(len(me.loops), np.int64)
+me.loops.foreach_get("vertex_index", vid)
+p = co.reshape(-1, 3)[vid].reshape(-1, 3, 3)
+n = np.abs(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])).argmax(1)  # each face's main axis
+keep = np.array([[1, 2], [0, 2], [0, 1]])[n]  # project it onto the other two
+uv = np.take_along_axis(p, np.repeat(keep[:, None, :], 3, 1), 2)
+layer.data.foreach_set("uv", (uv * 0.1 + 0.5).astype(np.float32).ravel())
+before = int(ns["overlapping_faces"](ob).sum())
+separated = ns["separate_overlaps"]("shell", ob, 512)
+left = ns["overlapping_faces"](ob)
+after = int(left.sum())
+uv = ns["uv_array"](me.uv_layers["lightmap"])
+uv_area = np.abs((uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1]) - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])) / 2
+area = np.empty(len(me.polygons)); me.polygons.foreach_get("area", area)
+with open(os.environ["BAKE_DUMP"], "w") as fh:
+    json.dump({"before": before, "separated": separated, "after": after, "faces": len(me.polygons),
+               "left_uv_area": sorted(uv_area[left].tolist())[:8], "left_area": sorted(area[left].tolist())[:8]}, fh)
+"""
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_that_share_lightmap_texels_are_given_their_own(tmp_path):
+    """A face sharing texels with another is baked with the other's light; the layout separates
+    every such face, and Blender then finds none."""
+    import os
+    import subprocess
+
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    engine, plugin = _plugin(world)
+    try:
+        run.write_work(plugin.analysis, tmp_path / "work")
+    finally:
+        engine.shutdown()
+    (tmp_path / "driver.py").write_text(_SEPARATE)
+    exe, _version = find_blender()
+    env = dict(os.environ, BAKE_SCRIPT=run.blender_script(), BAKE_DUMP=str(tmp_path / "dump.json"))
+    cmd = [exe, "-b", "--factory-startup", "--python", str(tmp_path / "driver.py"), "--"]
+    cmd += ["--work", str(tmp_path / "work"), "--out", str(tmp_path / "out"), "--entities", "shell"]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    got = json.loads((tmp_path / "dump.json").read_text())
+    assert got["before"] > 0 and got["separated"] == got["before"]
+    assert got["after"] == 0, got

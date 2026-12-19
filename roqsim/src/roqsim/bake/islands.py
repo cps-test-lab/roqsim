@@ -124,13 +124,41 @@ def needed_side(
 
 def reached_density(uv: np.ndarray, area: np.ndarray, size: int, seen: np.ndarray) -> float:
     """The texels per metre the layout gives the *seen* triangles of real area, taken together."""
-    uv_area = (
+    uv_area = uv_areas(uv)
+    sel = seen & (area > 0)
+    total = float(area[sel].sum())
+    return float(np.sqrt(uv_area[sel].sum() / total) * size) if total > 0 else float("inf")
+
+
+#: How far a detached face or group is moved in UV before packing places it: far past the limit at
+#: which Blender and :func:`uv_islands` join two corners into one island, small enough to keep a
+#: single-precision UV's digits.
+DETACH_STEP = 1e-3
+
+
+def detach(uv: np.ndarray, faces: np.ndarray, each: bool) -> np.ndarray:
+    """*uv* with *faces* detached from the faces they share corners with, so packing places them
+    apart: moved together by one step (``each`` false: they stay one group among themselves), or
+    each by a step of its own (``each`` true: every face its own island). Shapes are unchanged."""
+    out = np.array(uv, dtype=np.float64, copy=True)
+    faces = np.asarray(faces, dtype=np.int64)
+    if not len(faces):
+        return out
+    if each:
+        k = np.arange(1, len(faces) + 1)
+        shift = np.stack([k % 1000, k // 1000], 1) * DETACH_STEP
+    else:
+        shift = np.full((len(faces), 2), DETACH_STEP)
+    out[faces] += shift[:, None, :]
+    return out
+
+
+def uv_areas(uv: np.ndarray) -> np.ndarray:
+    """Per triangle, its area in UV (the unit square)."""
+    return (
         np.abs(
             (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
             - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
         )
         / 2
     )
-    sel = seen & (area > 0)
-    total = float(area[sel].sum())
-    return float(np.sqrt(uv_area[sel].sum() / total) * size) if total > 0 else float("inf")
