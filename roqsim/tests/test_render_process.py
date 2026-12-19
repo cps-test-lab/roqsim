@@ -617,7 +617,13 @@ def test_an_engine_dropped_without_shutdown_ends_its_render_processes(monkeypatc
 
     monkeypatch.setattr(render_process.subprocess, "Popen", record)
     engine = _engine(mode=mode, workers=2, process=True)
-    for _ in range(3):
+    workers = engine.ctx.render._workers
+    deadline = time.monotonic() + 30
+    # async steps on without waiting: step until every worker has drawn a batch, which makes its
+    # image block.
+    while time.monotonic() < deadline and not (
+        len(workers) == 2 and all(w.renderer and w.renderer._frames for w in workers.values())
+    ):
         engine.step()
     blocks = [
         name
