@@ -68,7 +68,7 @@ class NavOutput(ABC):
     agent_radius: float | None = None
 
     #: Whether :meth:`hold` turns the mover on the spot to ``facing``. A steered mover that
-    #: perceives turns to the way it leaves a hold by, and looks along it, only where its output
+    #: perceives turns to a way it has not seen along, and looks along it, only where its output
     #: can; a written pose (``mocap``) or a base driven to a stop (``drive``) holds still.
     turns_in_hold: bool = False
 

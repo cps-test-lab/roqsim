@@ -1245,7 +1245,7 @@ class NavigatorPlugin(Plugin):
         self._report_covered(ctx)
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
-        # Leaving a hold its model kept it in by a way it has not looked along, it turns first.
+        # A way it is to go that it has not seen along for its reaction time, it turns to first.
         looking = not held and self._looks_first(float(ctx.sim_time), wanted)
         self._wait(ctx, model_holds or looking or (not held and self._caution.ease is not None))
         if held:
@@ -1272,7 +1272,7 @@ class NavigatorPlugin(Plugin):
             return
 
         if looking:
-            # Turning to the way it leaves by, and looking along it: waiting, as `_wait` counts it.
+            # Turning to the way it is to go, and looking along it: waiting, as `_wait` counts it.
             self._output.hold(ctx, step_dt, wanted)
             self._paced_speed = 0.0
             return
@@ -1295,9 +1295,9 @@ class NavigatorPlugin(Plugin):
         way leaves the view. At the first look of a run, what is in view is seen at once.
 
         It does not stand to look while a thing it perceives comes at it: its model, which
-        perceives that thing, answers for it, and its step away wins over standing to look. A look lasts at most ``perception.memory``: a way that keeps
-        swinging out of view does not hold it for good, and past that it goes along the way it is
-        given until that way is in view. Only a mover steered by a model, whose output turns it on
+        perceives that thing, answers for it, and its step away wins over standing to look. A look
+        lasts at most ``perception.memory``: a way that keeps swinging out of view does not hold it
+        for good, and past that it goes along the way it is given until that way is in view. Only a mover steered by a model, whose output turns it on
         the spot while it holds (:attr:`~roqsim_nav.outputs.NavOutput.turns_in_hold`), looks: one
         that cannot turn would never come to face the way. A mover on its route (not steered), one
         that perceives everything, and one backing off in a recovery, which is its way out of what
@@ -1408,8 +1408,8 @@ class NavigatorPlugin(Plugin):
 
     def _wait(self, ctx, waiting: bool) -> None:
         """Rebase the progress clock while the mover waits for traffic its probe does not hold it
-        for: held back by its model, eased by its probe for a crosser, or turning to look before it
-        sets off from its model's hold (:meth:`_looks_first`). As for a hold of the probe: without
+        for: held back by its model, eased by its probe for a crosser, or turning to look along a
+        way it has not seen along (:meth:`_looks_first`). As for a hold of the probe: without
         ``reroute`` always, since a mover that promised its path is never talked into a recovery;
         with it, for ``yield_time``, after which what it waits for may stand there for good and
         recovery is how it gets round."""
