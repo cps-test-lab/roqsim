@@ -90,6 +90,11 @@ OPEN_TIMEOUT_S = 300.0
 MEMORY_SHARE = 0.5
 #: Cores ``workers: auto`` leaves to the physics thread and the rest of the process.
 CORES_KEPT = 2
+#: The geoms a world draws from which ``process: auto`` spreads its instances over processes on a
+#: GPU. Below it a batch is too little work for parallel drawing to repay what a process adds to
+#: each one (copying the state in and the images out, a round trip), and one instance in roqsim's
+#: process draws faster; a software rasteriser repays it at any size.
+PROCESS_MIN_GEOMS = 500
 
 # ``MjData`` arrays whose length is the constraint solver's, not the model's: a drawing reads none.
 _VARIABLE_PREFIXES = ("efc_",)

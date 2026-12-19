@@ -987,10 +987,12 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    on a software rasteriser, which keeps them in host memory too, and a fixed base
    (:func:`~roqsim.render_process.child_bytes`); it is one for a single group, a world with such a
    view, a renderer no child can import or renderers that are not in-process (a socket renderer's
-   server is one), and the service logs the count and its reason. So ``auto`` fits a container's
-   limits as it finds them. A child that dies fails the next batch, naming its renderer, and a
-   service collected without being closed (an engine dropped without ``shutdown()``) closes its
-   children: its worker threads hold it only while they draw.
+   server is one), and, with ``process: auto`` on a GPU, a world that draws fewer than
+   :data:`~roqsim.render_process.PROCESS_MIN_GEOMS` geoms, where a batch is too little work for the
+   instances to repay what a process adds to each; the service logs the count and its reason. So
+   ``auto`` fits a container's limits as it finds them. A child that dies fails the next batch,
+   naming its renderer, and a service collected without being closed (an engine dropped without
+   ``shutdown()``) closes its children: its worker threads hold it only while they draw.
 -  **MuJoCo's renderer** holds one ``MjrContext`` and one upload per instance, whatever the camera
    count, and sizes its offscreen framebuffer to its largest camera in its own context, never in the
    shared model. Per batch it builds the scene once (``mjv_updateScene``); each camera then sets only

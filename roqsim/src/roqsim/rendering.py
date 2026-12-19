@@ -64,6 +64,7 @@ from .render_api import (
 )
 from .render_process import (
     OPEN_TIMEOUT_S,
+    PROCESS_MIN_GEOMS,
     ModelFile,
     ProcessRenderer,
     auto_workers,
@@ -2283,8 +2284,17 @@ class RenderService:
                 )
         n, why = self.workers, "sim.render.workers"
         if self._workers_setting == "auto":
+            drawn = None
+            if process == "auto" and spread and not held and not gl.software_rendering():
+                drawn = sum(1 for g in range(self.model.ngeom) if drawn_by_default(self.model, g))
             if process is False or held or not spread:
                 n, why = 1, "one: in one process a second GL context draws slower, not alongside"
+            elif drawn is not None and drawn < PROCESS_MIN_GEOMS:
+                n, why = (
+                    1,
+                    f"one: {drawn} drawn geoms, fewer than the {PROCESS_MIN_GEOMS} from which "
+                    "instances in processes outdraw one here on a GPU",
+                )
             else:
                 n, why = auto_workers(
                     max(len(groups[g]) for g in spread),

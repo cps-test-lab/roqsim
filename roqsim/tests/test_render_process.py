@@ -142,8 +142,9 @@ def test_a_child_that_dies_fails_the_next_tick_naming_its_renderer():
         engine.shutdown()
 
 
-def test_auto_is_one_instance_where_it_would_share_a_process(caplog):
+def test_auto_is_one_instance_where_it_would_share_a_process(caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="roqsim")
+    monkeypatch.setattr(rendering, "PROCESS_MIN_GEOMS", 0)
     engine = _engine(mode="sync")
     try:
         engine.ctx.render._settle()
@@ -153,6 +154,28 @@ def test_auto_is_one_instance_where_it_would_share_a_process(caplog):
     finally:
         engine.shutdown()
     assert "render service:" in caplog.text and "camera groups 4" in caplog.text
+
+
+@pytest.mark.parametrize("software", [False, True])
+def test_auto_keeps_a_world_of_few_geoms_in_one_process_on_a_gpu(caplog, monkeypatch, software):
+    """Below PROCESS_MIN_GEOMS drawn geoms one instance here outdraws instances in processes on a
+    GPU; a software rasteriser spreads any world."""
+    caplog.set_level(logging.INFO, logger="roqsim")
+    monkeypatch.setattr(rendering.gl, "software_rendering", lambda: software)
+    monkeypatch.setattr(
+        rendering, "auto_workers", lambda *a, **k: (4, "the least of camera groups 4")
+    )
+    engine = _engine(mode="sync")  # a floor, four boxes and a sphere: well below the threshold
+    try:
+        engine.ctx.render._settle()
+        service = engine.ctx.render
+        if software:
+            assert (service.workers, service.process) == (4, True)
+        else:
+            assert (service.workers, service.process) == (1, False)
+            assert "drawn geoms, fewer than the 500" in caplog.text
+    finally:
+        engine.shutdown()
 
 
 def test_auto_takes_the_least_of_groups_cores_and_memory_and_says_so(monkeypatch):

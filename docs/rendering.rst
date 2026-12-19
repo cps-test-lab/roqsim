@@ -20,7 +20,8 @@ The lines a world writes
        workers: auto         # instances of each renderer its cameras are dealt to (a context each);
                              # one camera's views (colour, its own depth optics) go to one instance.
                              # auto: the least of camera groups, cores, host and GPU memory,
-                             # and /dev/shm (logged)
+                             # and /dev/shm (logged); one on a GPU for a world of fewer than
+                             # 500 drawn geoms
        process: auto         # true: each instance of a renderer that declares it (MuJoCo's does)
                              # draws in a child process
                              # auto: so when there is more than one instance and no view draws
@@ -36,15 +37,18 @@ The lines a world writes
        components:
          - realsense_d435: {renderer: mujoco}   # this camera only: overrides sim.renderer
 
+Instances side by side pay off where a batch is much work: on a software rasteriser always, and on
+a GPU from some 500 drawn geoms (a furnished hall has thousands). A smaller world draws faster in
+one instance in roqsim's process, so ``auto`` keeps it there, and the log line says so.
 ``workers: auto`` counts what the process may use, so a container's limits bound it: the CPUs of
 its quota, the memory of its limit, and a small ``/dev/shm`` (each instance's state goes through a
 block there, of a few MB, and its cameras' images through another). The log line
 ``render service: N instance(s) ...`` says what it chose and why; ``workers: N`` sets the count.
 A ``/dev/shm`` too small for the count set fails the first tick, saying what to change. A
 renderer whose class is defined in the script that starts roqsim draws in roqsim's process: a
-process of its own cannot import it. So does a renderer that does not
-declare its instances may draw in processes (MuJoCo's renderer declares it): ``auto`` gives it one
-instance, and ``process: true`` refuses it.
+process of its own cannot import it. So does a renderer that does not declare its instances may
+draw in processes (MuJoCo's renderer declares it): ``auto`` gives it one instance, and
+``process: true`` refuses it.
 
 A renderer another package adds is chosen the same way: ``sim.renderer: splat`` draws every
 camera's view of a room captured as a Gaussian splat (:doc:`splat_rendering`).
@@ -127,15 +131,16 @@ What is installed, and what each takes
    roqsim renderers list               # every renderer, its package, one line about it
    roqsim renderers describe mujoco    # what it renders, and every setting with default and meaning
 
-A renderer **declares** what it can give: which images (``rgb``, ``depth``, ``segmentation``),
-which camera models (``pinhole``, ``orthographic``, ``free``), whether it is deterministic, whether
-it runs in roqsim's process, whether its instances may draw in processes of their own, whether it draws only the geom groups a camera names, whether it can
-draw the moving bodies alone (robots and moved props, with nothing static: what a renderer that
-brings its own static world, such as a captured splat, composites into it). When the world loads, every camera is checked against its renderer; a
+A renderer **declares** what it can give: which images (``rgb``, ``depth``, ``segmentation``), which
+camera models (``pinhole``, ``orthographic``, ``free``), whether it is deterministic, whether it
+runs in roqsim's process, whether its instances may draw in processes of their own, whether it draws
+only the geom groups a camera names, whether it can draw the moving bodies alone (robots and moved
+props, with nothing static: what a renderer that brings its own static world, such as a captured
+splat, composites into it). When the world loads, every camera is checked against its renderer; a
 camera asking for what its renderer cannot give fails the load, naming the camera, the renderer,
-what was asked and what it gives. Nothing is drawn by MuJoCo's renderer instead behind your back.
-An unknown renderer names the installed ones and the package that would add it, and a mistyped
-settings key names the key, the block and the valid keys.
+what was asked and what it gives. Nothing is drawn by MuJoCo's renderer instead behind your back. An
+unknown renderer names the installed ones and the package that would add it, and a mistyped settings
+key names the key, the block and the valid keys.
 
 The two modes
 -------------
