@@ -441,7 +441,7 @@ def test_an_entity_blender_cannot_bake_is_named_after_the_rest_are_baked(
 def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, monkeypatch):
     """The real Blender, the real script, an error raised while one entity's passes are baked."""
     script = Path(run.blender_script()).read_text()
-    marker = "    t = passes(ename, ob, size)\n"
+    marker = "    t = passes(ename, ob, size, texels_per_m=tpm)\n"
     assert marker in script
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(
@@ -804,3 +804,65 @@ def test_faces_that_share_lightmap_texels_are_given_their_own(tmp_path):
     got = json.loads((tmp_path / "dump.json").read_text())
     assert got["before"] > 0 and got["separated"] == got["before"]
     assert got["after"] == 0, got
+
+
+#: A print: a square 0.1 mm in front of the west wall's inside, drawn, colliding with nothing.
+_PRINT = """
+    <mesh name="print" inertia="shell" vertex="0 -0.15 -0.15  0 0.15 -0.15  0 0.15 0.15  0 -0.15 0.15"
+          face="0 1 2  0 2 3"/>
+"""
+
+
+def _light_at(light, uv, pos, sel, point):
+    """The light map's value where *point* lies on one of the triangles *sel*."""
+    for t in np.flatnonzero(sel):
+        a, b, c = pos[t]
+        v0, v1, v2 = b - a, c - a, point - a
+        d00, d01, d11 = v0 @ v0, v0 @ v1, v1 @ v1
+        d20, d21 = v2 @ v0, v2 @ v1
+        den = d00 * d11 - d01 * d01
+        if den == 0:
+            continue
+        w1 = (d11 * d20 - d01 * d21) / den
+        w2 = (d00 * d21 - d01 * d20) / den
+        if w1 < 0 or w2 < 0 or w1 + w2 > 1 or abs(np.cross(v0, v1) @ v2) > 1e-6:
+            continue
+        u = (1 - w1 - w2) * uv[t, 0] + w1 * uv[t, 1] + w2 * uv[t, 2]
+        n = light.shape[0]
+        return float(light[int(u[1] * n), int(u[0] * n)].mean())
+    raise AssertionError(f"no triangle holds {point}")
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_surface_under_a_thin_print_takes_its_neighbours_light(tmp_path):
+    """Its texel's sample point lies under the print, whose shadow is not what the surface shows
+    around it: the texel takes the light of the wall next to it, and the bake says how many did."""
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _PRINT, 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="print" type="mesh" mesh="print" pos="-1.9499 0 1.2" '
+        'contype="0" conaffinity="0" rgba="0 0 0 1"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 16, "floor": 16, "props": 60}, samples=16
+    )
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True)
+        export = plugin.analysis.export
+    finally:
+        engine.shutdown()
+    out = tmp_path / "work" / "passes"
+    uv = np.load(out / "shell.uv2.npy").reshape(-1, 3, 2).astype(np.float64)
+    light = np.load(out / "shell.light.npy").astype(np.float32)
+    z = np.load(tmp_path / "work" / "entities" / "shell.npz")
+    pos = z["pos"].reshape(-1, 3, 3).astype(np.float64)
+    wall = z["geom"] == [i for i, r in enumerate(export.geoms) if r.name == "wall_w"][0]
+    inside = wall & (np.abs(pos[..., 0] + 1.95).max(1) < 1e-6)
+    under = _light_at(light, uv, pos, inside, np.array([-1.95, 0.0, 1.2]))
+    beside = _light_at(light, uv, pos, inside, np.array([-1.95, 0.4, 1.2]))
+    assert summary["texels_buried_filled"]["shell"] > 0
+    assert under > 0.5 * beside

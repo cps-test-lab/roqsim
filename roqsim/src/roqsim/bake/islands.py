@@ -204,3 +204,38 @@ def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
         inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | ((e[0] < 0) & (e[1] < 0) & (e[2] < 0))
         out[k] = bool(inside.any())
     return out
+
+
+def fill_buried(maps: list[np.ndarray], buried: np.ndarray, rounds: int) -> int:
+    """Give each buried texel of *maps* (``(h, w, c)`` arrays, changed in place) the mean of its valid
+    neighbours, ring by ring from the valid texels inward, *rounds* rings at most; returns how many
+    were filled. A texel is buried where its sample point lies under a surface: its value is the
+    darkness there, which none of the surface it stands for shows. One out of reach of every valid
+    texel keeps its value: it lies under a covering too large to be seen past."""
+    valid = ~np.asarray(buried, bool)
+    h, w = valid.shape
+    filled = 0
+    for _ in range(rounds):
+        todo = ~valid
+        if not todo.any():
+            break
+        count = np.zeros((h, w))
+        sums = [np.zeros(m.shape, np.float64) for m in maps]
+        pad = np.pad(valid, 1)
+        padded = [np.pad(m, ((1, 1), (1, 1), (0, 0))) for m in maps]
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == dx == 0:
+                    continue
+                n = pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+                count += n
+                for s, p in zip(sums, padded, strict=True):
+                    s += p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] * n[..., None]
+        ring = todo & (count > 0)
+        if not ring.any():
+            break
+        for m, s in zip(maps, sums, strict=True):
+            m[ring] = (s[ring] / count[ring][:, None]).astype(m.dtype)
+        valid |= ring
+        filled += int(ring.sum())
+    return filled

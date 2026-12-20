@@ -123,3 +123,32 @@ def test_a_texel_centre_in_two_faces_is_shared_an_edge_touch_is_not():
     assert islands.shares_texels(uv, 16, np.array([0, 1])).tolist() == [True, True]
     uv = np.array([a, beside, sliver], float)
     assert islands.shares_texels(uv, 16, np.array([0, 1, 2])).tolist() == [False, False, False]
+
+
+def test_buried_texels_take_their_valid_neighbours_light_ring_by_ring():
+    light = np.full((7, 7, 1), 2.0)
+    light[2:5, 2:5] = 0.0  # under a print: dark
+    buried = np.zeros((7, 7), bool)
+    buried[2:5, 2:5] = True
+    assert islands.fill_buried([light], buried, rounds=4) == 9
+    assert np.allclose(light, 2.0)
+
+
+def test_a_texel_out_of_reach_keeps_its_value():
+    light = np.full((9, 9, 1), 1.0)
+    light[1:8, 1:8] = 0.0
+    buried = light[..., 0] == 0.0
+    assert islands.fill_buried([light], buried, rounds=1) == 24  # the outer ring of the 7 x 7
+    assert light[4, 4, 0] == 0.0
+
+
+def test_only_buried_texels_change():
+    light = np.arange(25, dtype=float).reshape(5, 5, 1)
+    light[2, 2] = 100.0  # its baked darkness, here a value of its own
+    before = light.copy()
+    buried = np.zeros((5, 5), bool)
+    buried[2, 2] = True
+    islands.fill_buried([light], buried, rounds=3)
+    changed = ~np.isclose(light, before)[..., 0]
+    assert changed.sum() == 1 and changed[2, 2]
+    assert light[2, 2, 0] == pytest.approx(12.0)  # the mean of its eight neighbours

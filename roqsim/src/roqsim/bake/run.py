@@ -858,6 +858,12 @@ def bake(
             else " (shrink_unseen: false)"
         )
     )
+    # And the texels the bake filled from their neighbours: their sample point lay under a covering.
+    filled = {n: int(per_entity.get(n, {}).get("texels_buried_filled", 0)) for n in entries}
+    log(
+        f"roqsim bake: {sum(filled.values())} texel(s) lay under a covering (a print, a part resting on "
+        "a surface) and took their neighbours' light"
+    )
     meta = bake_meta(
         analysis,
         entries,
@@ -870,6 +876,7 @@ def bake(
             "times": times,
             "runs": state["runs"],
             "faces_shrunk": shrunk,
+            "texels_buried_filled": filled,
         },
     )
     write_bake(root, meta, files)
@@ -886,6 +893,7 @@ def bake(
         "runs": len(state["runs"]),
         "uv_reused": reused,
         "faces_shrunk": shrunk,
+        "texels_buried_filled": filled,
         "digest": meta["digest"],
     }
 
