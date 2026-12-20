@@ -200,7 +200,12 @@ Where the light comes from
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
 strength. ``lights`` as a list (``type: area|point|spot|sun`` with ``pos``, ``size``, ``dir``,
-``power_w``, ``spot_deg`` or ``strength``) replaces rules 2 and 3. Only the ratio between sources
+``power_w``, ``spot_deg`` or ``strength``) replaces rules 2 and 3. ``sky`` is a uniform white sky's radiance, in W/(m² sr), a number of 0 or more, checked when the
+world loads. Its default, ``null``, takes the rule's: 0.0025 with the default light, 0 with fixtures,
+MJCF lights or a ``lights`` list. A sky lights every face open to it, as an environment's dome light
+does, so faces turned away from the lamps are not left to bounced light alone. Open to all of it, a
+face receives pi times ``sky`` in W/m²; an area light of ``power_w`` P gives about P / (pi d²) at d
+metres under it. The bake says the sky it used, and whether it was the rule's. Only the ratio between sources
 matters: one exposure per world puts the shell's lit walls at a fixed level.
 
 The bake, renderer-neutral

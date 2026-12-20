@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import textwrap
 
 import mujoco
@@ -241,6 +242,24 @@ def test_the_bake_is_kept_beside_the_mjcf_and_reads_back(tmp_path):
     for entry in meta["entities"].values():
         for f in entry["files"]:
             assert (root / f).is_file()
+
+
+@pytest.mark.parametrize(
+    "sky, says",
+    [
+        (-1, "'sky' must be >= 0.0"),
+        ("bright", "'sky' must be float"),
+        (True, "'sky' must be float"),
+    ],
+)
+def test_a_sky_that_is_no_number_from_0_stops_the_world_as_it_loads(tmp_path, sky, says):
+    with pytest.raises(PluginError, match=re.escape(says)):
+        loaded(write_world(tmp_path, sky=sky))
+
+
+def test_a_sky_of_a_number_from_0_loads(tmp_path):
+    for sky in (0, 0.5, 20):
+        loaded(write_world(tmp_path, sky=sky)).shutdown()
 
 
 def test_a_world_without_an_mjcf_must_name_the_path(tmp_path):

@@ -181,6 +181,19 @@ def test_an_explicit_lights_list_replaces_the_declared_ones():
     assert a.light["rule"] == "explicit" and a.light["lights"] == lights
 
 
+def test_sky_given_replaces_the_rules_and_makes_the_bake_stale():
+    lights = [{"type": "sun", "dir": [0, 0, -1], "strength": 2.0}]
+    ruled = analysed(room(panel=False), lights=lights)
+    assert ruled.light["sky"] == 0.0 and not ruled.light["sky_given"]
+    lit = analysed(room(panel=False), lights=lights, sky=0.4)
+    assert lit.light["sky"] == 0.4 and lit.light["sky_given"]
+    assert fp.compare(ruled.fingerprint, lit.fingerprint)["status"] == "stale"
+    # Given as the rule has it, the bake made without the key stays fresh.
+    default = analysed(room(panel=False, lamp=False))
+    same = analysed(room(panel=False, lamp=False), sky=default.light["sky"])
+    assert fp.compare(default.fingerprint, same.fingerprint)["status"] == "fresh"
+
+
 # -- the fingerprint --------------------------------------------------------------------------------
 
 

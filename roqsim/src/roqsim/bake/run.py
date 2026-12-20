@@ -784,7 +784,9 @@ def bake(
         log(
             f"roqsim bake: {len(todo)} light maps in {len(parts)} Blender process(es) "
             f"on the {device.upper()}, {analysis.settings.samples} samples; about "
-            f"{_mb(low)} to {_mb(high)} MB, max_mb {cap / 1e6:g}"
+            f"{_mb(low)} to {_mb(high)} MB, max_mb {cap / 1e6:g}; sky "
+            f"{analysis.light['sky']:g}"
+            + ("" if analysis.light.get("sky_given") else " (the rule's)")
             + (f"; reusing the UV layout of {len(reused)}" if reused else "")
         )
         this_run = {

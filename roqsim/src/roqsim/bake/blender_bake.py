@@ -152,6 +152,8 @@ scene.cycles.caustics_refractive = False
 scene.view_settings.view_transform = "Standard"
 world = bpy.data.worlds.new("sky")
 world.use_nodes = True
+# White, so the strength is the sky's radiance: Blender's new world is a 0.05 grey.
+world.node_tree.nodes["Background"].inputs[0].default_value = (1.0, 1.0, 1.0, 1.0)
 world.node_tree.nodes["Background"].inputs[1].default_value = float(man["light"].get("sky", 0.0))
 world.light_settings.distance = AO_DISTANCE
 scene.world = world
