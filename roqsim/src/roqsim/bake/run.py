@@ -65,6 +65,7 @@ from PIL import Image
 
 from .. import exit_status
 from . import fingerprint as fp
+from . import islands
 from .analysis import Analysis
 from .compose import rasterize
 from .export import separate_sheets
@@ -593,6 +594,15 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
                 m[k] = np.where(side[..., None], b, m[k])
             m["normal"] = np.where(side[..., None], 1.0 - m["normal"], m["normal"])
             m["flip"] = flip
+        # A face holding no baked texel (narrower than one) takes its neighbours' (islands.py).
+        normal_map = np.asarray(_load(passes, name, "normal"), np.float32)
+        m["uv"], lent_by = islands.borrow_texels(
+            m["uv"], ent.pos, ent.geom, normal_map, np.asarray(ent.nrm, float).mean(1)
+        )
+        lends = lent_by >= 0
+        m["flip"] = np.asarray(m["flip"]).copy()
+        m["flip"][lends] = m["flip"][lent_by[lends]]
+        m["borrowing"] = int(lends.sum())
         raw[name] = m
     exposure = exposure_of(raw)
     files, entries = {}, {}
@@ -609,6 +619,7 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
         f, entry = encode_entity(name, maps)
         entry["class"] = m["class"]
         entry["faces_turned"] = int(m["flip"].sum())
+        entry["faces_borrowing"] = m["borrowing"]
         files.update(f)
         entries[name] = entry
     return files, entries, {"exposure": exposure}
@@ -857,6 +868,11 @@ def bake(
             if analysis.settings.shrink_unseen
             else " (shrink_unseen: false)"
         )
+    )
+    borrowing = sum(e.get("faces_borrowing", 0) for e in entries.values())
+    log(
+        f"roqsim bake: {borrowing} face(s) narrower than a texel held none of their own and took "
+        "their neighbours' texels"
     )
     # And the texels the bake filled from their neighbours: their sample point lay under a covering.
     filled = {n: int(per_entity.get(n, {}).get("texels_buried_filled", 0)) for n in entries}

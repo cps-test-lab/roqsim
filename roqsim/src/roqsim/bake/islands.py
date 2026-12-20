@@ -239,3 +239,124 @@ def fill_buried(maps: list[np.ndarray], buried: np.ndarray, rounds: int) -> int:
         valid |= ring
         filled += int(ring.sum())
     return filled
+
+
+#: The cell sides, in metres, a face holding no texel of its own looks for a lender in, nearest first.
+BORROW_REACH = (1e-3, 2e-3, 4e-3, 8e-3, 16e-3, 32e-3)
+
+
+def _nearest_in_cells(
+    src: np.ndarray, src_part: np.ndarray, dst: np.ndarray, dst_part: np.ndarray, h: float
+):
+    """Per point of *dst*, a point of *src* of its part in one of the 27 cells of side *h* round it
+    (the nearest of the cells' representatives), or -1."""
+    cell_src = np.floor(src / h).astype(np.int64)
+    cell_dst = np.floor(dst / h).astype(np.int64)
+    lo = np.minimum(cell_src.min(0), cell_dst.min(0)) - 1
+    span = np.maximum(cell_src.max(0), cell_dst.max(0)) - lo + 2
+
+    def key(cells, part):
+        c = cells - lo
+        return ((part.astype(np.int64) * span[0] + c[:, 0]) * span[1] + c[:, 1]) * span[2] + c[:, 2]
+
+    keys, first = np.unique(key(cell_src, src_part), return_index=True)
+    best = np.full(len(dst), -1, np.int64)
+    dist = np.full(len(dst), np.inf)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                k = key(cell_dst + [dx, dy, dz], dst_part)
+                at = np.clip(np.searchsorted(keys, k), 0, len(keys) - 1)
+                hit = keys[at] == k
+                cand = first[at]
+                d = np.where(hit, np.linalg.norm(src[cand] - dst, axis=1), np.inf)
+                better = d < dist
+                best[better], dist[better] = cand[better], d[better]
+    return best
+
+
+def borrow_texels(
+    uv: np.ndarray,
+    pos: np.ndarray,
+    part: np.ndarray,
+    normal_map: np.ndarray,
+    normal: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """*uv* with each face that stands on no texel of its own laid onto a near face's; returns it and,
+    per face, the face it borrows from (-1 for one that keeps its own).
+
+    The bake's normal pass (*normal_map*, object space encoded as ``0.5 + 0.5 n``, rows bottom first)
+    says whose surface a texel is: the face whose centre it holds, or past an island's edge, the
+    island the bake's margin extends. A face stands on its own where the texel at its middle is
+    written with its own normal (*normal*, per face). One narrower than a texel (a sliver round a
+    hole, a thread's flank) may stand on another surface's texel, or on none baked. It takes the
+    light of the nearest face of its part that stands (:data:`BORROW_REACH`, a cell's side from the
+    nearest at most), all its corners on the centre of the texel at that face's middle: a lender
+    found by shared corners alone would miss the many CAD meshes whose patches share none. *part*
+    is per face; a face of another part does not lend, as its material is not this one's."""
+    uv = np.array(uv, dtype=np.float64, copy=True)
+    n = len(uv)
+    lent_by = np.full(n, -1, np.int64)
+    if not n:
+        return uv, lent_by
+    part = np.asarray(part)
+    size = normal_map.shape[0]
+    cell = np.clip(np.floor(uv.mean(1) * size).astype(int), 0, size - 1)
+    texel = np.asarray(normal_map[cell[:, 1], cell[:, 0]], np.float64)
+    face_n = np.asarray(normal, np.float64)
+    face_n = face_n / np.maximum(np.linalg.norm(face_n, axis=1, keepdims=True), 1e-12)
+    texel_n = 2.0 * texel - 1.0
+    texel_n /= np.maximum(np.linalg.norm(texel_n, axis=1, keepdims=True), 1e-12)
+    stands = (texel.sum(1) > 0) & ((texel_n * face_n).sum(1) > 0.8)
+    point = (cell + 0.5) / size  # the centre of the texel at each face's middle
+    lender = np.flatnonzero(stands)
+    todo = np.flatnonzero(~stands)
+    if not len(lender) or not len(todo):
+        return uv, lent_by
+    mid = np.asarray(pos, np.float64).mean(1)
+    for h in BORROW_REACH:
+        if not len(todo):
+            break
+        near = _nearest_in_cells(mid[lender], part[lender], mid[todo], part[todo], h)
+        found = near >= 0
+        faces, chosen = todo[found], lender[near[found]]
+        uv[faces] = point[chosen][:, None, :]
+        lent_by[faces] = chosen
+        todo = todo[~found]
+    return uv, lent_by
+    corners = np.concatenate(
+        [np.repeat(np.asarray(part, float), 3)[:, None], np.asarray(pos, float).reshape(-1, 3)], 1
+    )
+    _, vid = np.unique(corners, axis=0, return_inverse=True)
+    vid = vid.reshape(n, 3)
+    size = normal_map.shape[0]
+    cell = np.clip(np.floor(uv.mean(1) * size).astype(int), 0, size - 1)
+    texel = np.asarray(normal_map[cell[:, 1], cell[:, 0]], np.float64)
+    written = texel.sum(1) > 0
+    face_n = np.asarray(normal, np.float64)
+    face_n = face_n / np.maximum(np.linalg.norm(face_n, axis=1, keepdims=True), 1e-12)
+    texel_n = 2.0 * texel - 1.0
+    texel_n /= np.maximum(np.linalg.norm(texel_n, axis=1, keepdims=True), 1e-12)
+    stands = written & ((texel_n * face_n).sum(1) > 0.8)
+    point = (cell + 0.5) / size  # the centre of the texel at each face's middle
+    lends = stands.copy()
+    while True:
+        todo = np.flatnonzero(~lends)
+        if not len(todo):
+            break
+        lender = np.flatnonzero(lends)
+        # Each vertex's lending face (the last one wins: any of them will do).
+        vertex_face = np.full(int(vid.max()) + 1, -1, np.int64)
+        vertex_face[vid[lender].ravel()] = np.repeat(lender, 3)
+        found = vertex_face[vid[todo]]  # (k, 3): a lender at each corner, or -1
+        fixable = (found >= 0).any(1)
+        if not fixable.any():
+            break
+        faces = todo[fixable]
+        found = found[fixable]
+        chosen = found[np.arange(len(faces)), (found >= 0).argmax(1)]
+        uv[faces] = point[chosen][:, None, :]
+        point[faces] = point[chosen]
+        lends[faces] = True  # it lends in the next round what it borrowed
+        lent_by[faces] = chosen
+    return uv, lent_by

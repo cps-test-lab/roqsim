@@ -152,3 +152,113 @@ def test_only_buried_texels_change():
     changed = ~np.isclose(light, before)[..., 0]
     assert changed.sum() == 1 and changed[2, 2]
     assert light[2, 2, 0] == pytest.approx(12.0)  # the mean of its eight neighbours
+
+
+def _normal_map(size, written, n=(0.0, 0.0, 1.0)):
+    """The bake's normal pass: *n* encoded where *written*, zero elsewhere."""
+    out = np.zeros((size, size, 3))
+    out[written] = 0.5 + 0.5 * np.asarray(n)
+    return out
+
+
+_UP = np.array([[0.0, 0.0, 1.0]] * 3)
+
+
+def test_a_face_on_no_texel_of_its_own_borrows_a_texel_centre_of_its_neighbour():
+    # two faces sharing an edge: the first stands on its texels, the second is a sliver on nothing
+    pos = (
+        np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0], [0, 1, 0]]], float)
+        * 1e-3
+    )
+    uv = np.array(
+        [[[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]], [[0.9, 0.9], [0.9001, 0.9], [0.9, 0.9001]]]
+    )
+    written = np.zeros((8, 8), bool)
+    written[0:4, 0:4] = True  # rows bottom first: v below 0.5, u below 0.5
+    out, lent_by = islands.borrow_texels(
+        uv, pos, np.zeros(2, int), _normal_map(8, written), _UP[:2]
+    )
+    assert lent_by.tolist() == [-1, 0]
+    assert np.allclose(out[0], uv[0])  # the lender keeps its own
+    assert np.allclose(out[1], out[1][0])  # every corner on one point
+    target = out[1][0] * 8
+    assert np.allclose(target % 1, 0.5) and written[int(target[1]), int(target[0])]
+
+
+def test_a_face_on_another_surfaces_texel_borrows():
+    """The texel under it is written, with a normal not its own: another island's margin."""
+    pos = (
+        np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0], [0, 1, 0]]], float)
+        * 1e-3
+    )
+    uv = np.array(
+        [[[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]], [[0.9, 0.9], [0.9001, 0.9], [0.9, 0.9001]]]
+    )
+    written = np.zeros((8, 8), bool)
+    written[0:4, 0:4] = True
+    normal_map = _normal_map(8, written)
+    normal_map[7, 7] = 0.5 + 0.5 * np.array([0.0, -1.0, 0.0])  # a wall's margin under the sliver
+    _, lent_by = islands.borrow_texels(uv, pos, np.zeros(2, int), normal_map, _UP[:2])
+    assert lent_by.tolist() == [-1, 0]
+
+
+def test_a_face_of_another_part_does_not_lend():
+    pos = (
+        np.array([[[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 0], [0, 1, 0]]], float)
+        * 1e-3
+    )
+    uv = np.array(
+        [[[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]], [[0.9, 0.9], [0.9001, 0.9], [0.9, 0.9001]]]
+    )
+    written = np.zeros((8, 8), bool)
+    written[0:4, 0:4] = True
+    out, lent_by = islands.borrow_texels(
+        uv, pos, np.array([0, 1]), _normal_map(8, written), _UP[:2]
+    )
+    assert (lent_by == -1).all() and np.allclose(out, uv)
+
+
+def test_a_face_borrows_from_one_neighbour_only():
+    """Its corners from two lenders in islands apart would span the map between them, and drawing it
+    there would paint its colour over every face it crossed."""
+    pos = (
+        np.array(
+            [
+                [[0, 0, 0], [1, 0, 0], [0, 1, 0]],  # lender A
+                [[1, 0, 0], [2, 0, 0], [1, 1, 0]],  # lender B, sharing a corner of the sliver too
+                [[1, 0, 0], [1, 1, 0], [0, 1, 0]],  # the sliver: corners of A and of B
+            ],
+            float,
+        )
+        * 1e-3
+    )
+    uv = np.array(
+        [
+            [[0.0, 0.0], [0.2, 0.0], [0.0, 0.2]],
+            [[0.8, 0.8], [1.0, 0.8], [0.8, 1.0]],
+            [[0.5, 0.5], [0.5001, 0.5], [0.5, 0.5001]],
+        ]
+    )
+    written = np.zeros((10, 10), bool)
+    written[0:2, 0:2] = True
+    written[8:10, 8:10] = True
+    out, lent_by = islands.borrow_texels(uv, pos, np.zeros(3, int), _normal_map(10, written), _UP)
+    assert lent_by[2] in (0, 1)
+    assert np.allclose(out[2], out[2][0])  # one point, a texel of that one lender
+    t = (out[2][0] * 10).astype(int)
+    assert written[t[1], t[0]] and (t < 2).all() == (lent_by[2] == 0)
+
+
+def test_a_patch_sharing_no_corner_with_its_surface_borrows_from_the_nearest_face():
+    """CAD meshes are patches: a face may share no corner with a face of its part holding light."""
+    pos = (
+        np.array([[[0, 0, 0], [4, 0, 0], [0, 4, 0]], [[5, 5, 0], [5.1, 5, 0], [5, 5.1, 0]]], float)
+        * 1e-3
+    )
+    uv = np.array(
+        [[[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]], [[0.9, 0.9], [0.9001, 0.9], [0.9, 0.9001]]]
+    )
+    written = np.zeros((8, 8), bool)
+    written[0:4, 0:4] = True
+    _, lent_by = islands.borrow_texels(uv, pos, np.zeros(2, int), _normal_map(8, written), _UP[:2])
+    assert lent_by.tolist() == [-1, 0]
