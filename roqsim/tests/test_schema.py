@@ -615,3 +615,12 @@ def test_an_entity_key_is_refused_by_a_strict_schema(key):
     cfg = load_config_from_dict({"components": [{"ceiling": {key: "r1"}}]})
     with pytest.raises(PluginError, match=f"'{key}' is not a setting of this component"):
         instantiate_plugins(cfg)
+
+
+def test_a_bounded_number_must_be_finite():
+    from roqsim.schema import Field, validate
+
+    schema = {"x": Field(float, default=0.0, minimum=0.0)}
+    for bad in (float("inf"), float("nan")):
+        assert any("'x' must be a finite number" in e for e in validate(schema, {"x": bad}))
+    assert validate(schema, {"x": 2.0}) == []

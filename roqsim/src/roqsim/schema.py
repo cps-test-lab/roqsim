@@ -102,6 +102,7 @@ in ``OPEN_KEYS``; the guard test over every shipped plugin refuses the first wit
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -368,9 +369,12 @@ def _check_value(name: str, spec: Field, value: Any) -> list[str]:
             f"'{name}' must be one of {', '.join(map(str, spec.choices))}, got {value!r}"
             + (f" -- {hint}" if hint else "")
         )
-    if number and spec.minimum is not None and value < spec.minimum:
+    bounded = spec.minimum is not None or spec.maximum is not None
+    if number and bounded and not math.isfinite(value):
+        errors.append(f"'{name}' must be a finite number, got {value}")
+    elif number and spec.minimum is not None and value < spec.minimum:
         errors.append(f"'{name}' must be >= {spec.minimum}{_unit(spec)}, got {value}")
-    if number and spec.maximum is not None and value > spec.maximum:
+    elif number and spec.maximum is not None and value > spec.maximum:
         errors.append(f"'{name}' must be <= {spec.maximum}{_unit(spec)}, got {value}")
     if spec.schema is not None and isinstance(value, dict):
         errors += validate(spec.schema, value, strict_keys=True, where=name, hints=spec.hints)

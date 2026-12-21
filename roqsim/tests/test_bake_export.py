@@ -194,6 +194,15 @@ def test_sky_given_replaces_the_rules_and_makes_the_bake_stale():
     assert fp.compare(default.fingerprint, same.fingerprint)["status"] == "fresh"
 
 
+def test_a_default_lit_bake_recorded_before_the_sky_was_a_radiance_stays_fresh():
+    """Its record says 0.05, which Blender's grey world baked as 0.0025, the default's sky now."""
+    now = analysed(room(panel=False, lamp=False))
+    before = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": 0.05}}
+    assert fp.compare(before, now.fingerprint)["status"] == "fresh"
+    other = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": 0.2}}
+    assert fp.compare(other, now.fingerprint)["status"] == "stale"
+
+
 # -- the fingerprint --------------------------------------------------------------------------------
 
 

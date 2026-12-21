@@ -126,6 +126,19 @@ def _close(a, b) -> bool:
     return a == b
 
 
+#: The default light's sky as a bake made before the sky was a radiance recorded it, and the
+#: radiance it was baked with: Blender's world was a 0.05 grey, so a strength of 0.05 gave 0.0025.
+_OLD_DEFAULT_SKY, _BAKED_DEFAULT_SKY = 0.05, 0.0025
+
+
+def _as_baked(lights):
+    """*lights* as recorded, with a default light's sky read as the radiance it was baked with."""
+    if isinstance(lights, dict) and lights.get("rule") == "default":
+        if _close(lights.get("sky"), _OLD_DEFAULT_SKY):
+            return {**lights, "sky": _BAKED_DEFAULT_SKY}
+    return lights
+
+
 def compare(stored: dict, current: dict) -> dict:
     """How a bake made with *stored* fits a world whose fingerprint is *current*.
 
@@ -148,7 +161,7 @@ def compare(stored: dict, current: dict) -> dict:
         reasons.append(f"{len(added)} static geom(s) the bake does not have: {_few(added)}")
     if not _close(current.get("occluders"), stored.get("occluders")):
         reasons.append("what moves stands elsewhere at reset (its shadow is in the bake)")
-    if not _close(current.get("lights"), stored.get("lights")):
+    if not _close(current.get("lights"), _as_baked(stored.get("lights"))):
         reasons.append("the lights differ")
     if current.get("settings") != stored.get("settings"):
         diff = sorted(

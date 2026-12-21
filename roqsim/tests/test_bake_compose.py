@@ -257,6 +257,15 @@ def test_a_sky_that_is_no_number_from_0_stops_the_world_as_it_loads(tmp_path, sk
         loaded(write_world(tmp_path, sky=sky))
 
 
+def test_a_sky_that_is_not_finite_is_refused():
+    from roqsim.plugins.baked_lighting import BakedLightingPlugin
+    from roqsim.schema import validate
+
+    for sky in (float("inf"), float("nan")):
+        errors = validate(BakedLightingPlugin.CONFIG_SCHEMA, {"sky": sky})
+        assert any("'sky' must be a finite number" in e for e in errors)
+
+
 def test_a_sky_of_a_number_from_0_loads(tmp_path):
     for sky in (0, 0.5, 20):
         loaded(write_world(tmp_path, sky=sky)).shutdown()
