@@ -1078,6 +1078,7 @@ def test_a_failed_covering_pass_leaves_the_next_light_map_its_full_ao_distance(
     assert len(said) == 3 and all(float(w[2]) == 1.0 for w in said)
 
 
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
 def test_faces_laid_out_apart_are_grown_to_the_least_island_size(tmp_path, monkeypatch):
     """Every face of the prop shares in the first round: laid out apart, each its own island, and
     each of those grown as any small island is, not left under a texel."""
