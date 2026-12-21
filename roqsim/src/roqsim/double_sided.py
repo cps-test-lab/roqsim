@@ -11,10 +11,12 @@ source has it, and its *back*, the same triangles wound the other way with their
 round. The model text element :data:`BACKS_TEXT` names each back and the front it is the back of
 (``{back geom name: front geom name}``, JSON).
 
-The back is MuJoCo's alone. Every other reader of the model asks this module and leaves the backs
-out, treating the front as double-sided as its own renderer can: the bake bakes the front from both
-sides (a back baked as well would lie on the front and share its light-map texels), the glTF export
-marks the front's material ``doubleSided``.
+Two readers ask this module and leave the backs out, treating the front as double-sided as their
+own renderer can: the bake bakes the front from both sides (a back baked as well would lie on the
+front and share its light-map texels), and the glTF export marks the front's material
+``doubleSided``. Every other reader sees a back as the geom it is: a segmentation camera labels it by
+its own name (``<front>__back``), and a sensor's coverage or a mesh export counts it as a geom of its
+own, lying on its front.
 """
 
 from __future__ import annotations
@@ -36,7 +38,10 @@ def back_name(front: str) -> str:
 
 
 def backs(model: mujoco.MjModel) -> dict[int, int]:
-    """``{back geom id: front geom id}``; empty for a model that draws nothing from both sides."""
+    """``{back geom id: front geom id}``; empty for a model that draws nothing from both sides.
+
+    A pair whose front and back are both gone (a plugin removed them) is left out; one with only one
+    of them gone is refused."""
     tid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXT, BACKS_TEXT)
     if tid < 0:
         return {}
@@ -46,9 +51,13 @@ def backs(model: mujoco.MjModel) -> dict[int, int]:
     for back, front in json.loads(raw.decode()).items():
         bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, back)
         fid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, front)
+        if bid < 0 and fid < 0:
+            continue  # both removed (a ceiling taken off): nothing left to draw from both sides
         if bid < 0 or fid < 0:
+            gone = back if bid < 0 else front
             raise ValueError(
-                f"{BACKS_TEXT}: {back!r} is named the back of {front!r}, not in the model"
+                f"{BACKS_TEXT}: {back!r} is named the back of {front!r}, but {gone!r} is not in "
+                "the model: a front and its back are kept or removed together"
             )
         out[bid] = fid
     return out

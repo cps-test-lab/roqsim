@@ -300,3 +300,18 @@ def test_a_mesh_inside_an_instance_is_imported(tmp_path):
     )
     scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
     assert sorted(o["prim"] for o in scene["objects"]) == ["/W/Copy/Q", "/W/Proto/Q"]
+
+
+def test_double_sided_is_matched_by_prim_path(tmp_path):
+    """Two meshes of one name, one double-sided: each object says what its own prim says."""
+    body = (
+        '\n    def Xform "A"\n    {'
+        + _QUAD.format(name="Q", api="", extra="uniform bool doubleSided = 1")
+        + '\n    }\n    def Xform "B"\n    {'
+        + _QUAD.format(name="Q", api="", extra="")
+        + "\n    }"
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    by_prim = {o["prim"]: o for o in scene["objects"]}
+    assert by_prim["/W/A/Q"].get("double_sided") is True
+    assert "double_sided" not in by_prim["/W/B/Q"]
