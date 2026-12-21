@@ -50,7 +50,7 @@ tool does not match by name: it imports the stage through a layer over it (writt
 removed after) that tags every face of every mesh with its prim and its index (``primvars:roqsim_prim``,
 ``primvars:roqsim_face``), with instancing turned off so every mesh can be tagged. The layer carries
 the stage's time codes per second, frames per second and start and end time codes, so an animated
-transform is read at the time the stage itself gives. A gprim carries no tag through Blender's
+transform is read at the stage's start time code, the scene's frame when Blender imports it. A gprim carries no tag through Blender's
 import, so each is imported on its own (``prim_path_mask``), and the mesh that import makes is it.
 An object whose world transform collapses a dimension (a zero scale) draws nothing; it is listed in
 the manifest (``collapsed``) and not written.
@@ -62,13 +62,17 @@ renderer shows a face from its front only (:mod:`roqsim.double_sided`).
 
 **What is not drawn.** Blender imports what the stage draws: a prim authored ``invisible``, or of
 purpose ``guide`` or ``proxy``, is skipped. Each such mesh is listed in the manifest (``hidden``) with
-its triangle count, so a part the file hides is named, not lost.
+its triangle count, and each such gprim without one, so a part the file hides is named, not lost. A
+``PointInstancer`` is not imported (Blender would draw its prototypes alone, and none of its
+instances): the manifest names it with its instance count (``point_instancers``). A stage with
+nothing to draw is refused.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -195,7 +199,7 @@ def face_materials(mesh) -> tuple[list[str | None], list[int], list[str]]:
     own = UsdShade.MaterialBindingAPI(mesh.GetPrim()).ComputeBoundMaterial()[0]
     materials: list[str | None] = [str(own.GetPath()) if own else None]
     index = [0] * n
-    claimed = [False] * n
+    claimed = [None] * n  # the subset that claimed each face first
     overlapping: list[str] = []
     subsets = UsdGeom.Subset.GetGeomSubsets(mesh, UsdGeom.Tokens.face, "materialBind")
     for sub in subsets:
@@ -207,22 +211,24 @@ def face_materials(mesh) -> tuple[list[str | None], list[int], list[str]]:
         for f in sub.GetIndicesAttr().Get() or []:
             if not 0 <= f < n:
                 continue
-            if claimed[f]:
-                if sub.GetPrim().GetName() not in overlapping:
-                    overlapping.append(sub.GetPrim().GetName())
+            name = sub.GetPrim().GetName()
+            if claimed[f] is not None:
+                if claimed[f] != name and name not in overlapping:
+                    overlapping.append(name)  # a face another subset claimed (not its own again)
                 continue
-            claimed[f] = True
+            claimed[f] = name
             index[f] = k
     return materials, index, overlapping
 
 
-def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list[tuple]]:
+def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list[tuple], list]:
     """Write at *layer_path* a layer over *stage*'s root that tags every face of every mesh with its
     prim (``primvars:roqsim_prim``, an index into the returned paths) and its index
     (``primvars:roqsim_face``), with every instance made a plain prim so its meshes can be tagged.
 
-    Returns the mesh prims' paths, per index :func:`face_materials` of that mesh, and the drawn
-    gprims Blender turns into meshes, as ``(path, bound material path or None)``.
+    Returns the mesh prims' paths, per index :func:`face_materials` of that mesh, the drawn
+    gprims Blender turns into meshes, as ``(path, bound material path or None)``, and the point
+    instancers the layer leaves out, as ``{"prim", "instances"}``.
     """
     from pxr import Sdf, Usd, UsdGeom, UsdShade, Vt
 
@@ -238,6 +244,14 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list
     if stage.HasAuthoredTimeCodeRange():
         over.SetStartTimeCode(stage.GetStartTimeCode())
         over.SetEndTimeCode(stage.GetEndTimeCode())
+    instancers = []
+    for prim in over.Traverse():
+        if prim.IsA(UsdGeom.PointInstancer):
+            # Blender imports its prototypes alone, at their own place, and none of its instances:
+            # the layer leaves it out, and the manifest names it with its instances.
+            ids = UsdGeom.PointInstancer(prim).GetProtoIndicesAttr().Get() or []
+            instancers.append({"prim": str(prim.GetPath()), "instances": len(ids)})
+            over.OverridePrim(prim.GetPath()).SetActive(False)
     while True:  # an instance may hold instances
         instances = [p.GetPath() for p in over.Traverse() if p.IsInstance()]
         if not instances:
@@ -250,7 +264,9 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list
     for prim in over.Traverse():
         if prim.GetTypeName() in _GPRIMS and _drawn(prim):
             bound = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
-            gprims.append((str(prim.GetPath()), str(bound.GetPath()) if bound else None))
+            above = prim.GetPath().GetParentPath().GetAncestorsRange()  # its own path left out
+            depth = sum(1 for a in above if _is_gprim(over, a))
+            gprims.append((str(prim.GetPath()), str(bound.GetPath()) if bound else None, depth))
         if not prim.IsA(UsdGeom.Mesh):
             continue
         mesh = UsdGeom.Mesh(prim)
@@ -267,7 +283,13 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list
             Vt.IntArray(list(range(n)))
         )
     layer.Save()
-    return paths, faces, gprims
+    return paths, faces, gprims, instancers
+
+
+def _is_gprim(stage, path) -> bool:
+    """Whether the prim at *path* is a gprim Blender makes a mesh of."""
+    prim = stage.GetPrimAtPath(path)
+    return bool(prim) and prim.GetTypeName() in _GPRIMS
 
 
 def _drawn(prim) -> bool:
@@ -291,11 +313,15 @@ def double_sided_table(stage) -> dict[str, bool]:
 
 
 def hidden_meshes(stage) -> list[dict]:
-    """The mesh prims the stage does not draw (invisible, or of purpose guide or proxy)."""
+    """The mesh prims and gprims the stage does not draw (invisible, or of purpose guide or proxy);
+    a gprim's triangles are Blender's to make, and are not counted (``None``)."""
     from pxr import Usd, UsdGeom
 
     out = []
     for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+        if prim.GetTypeName() in _GPRIMS and not _drawn(prim):
+            out.append({"prim": str(prim.GetPath()), "triangles": None})
+            continue
         if not prim.IsA(UsdGeom.Mesh):
             continue
         if not _drawn(prim):
@@ -435,13 +461,16 @@ def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
     for o in untagged:
         _remove(o)
     out = []
-    for prim, material in gprims:
+    for prim, material, depth in gprims:
         before = set(bpy.data.objects)
         bpy.ops.wm.usd_import(
             filepath=path, import_materials=False, import_meshes=False, prim_path_mask=prim
         )
         new = [o for o in bpy.data.objects if o not in before]
         made = [o for o in new if o.type == "MESH" and o.data.polygons]
+        # The mask brings the prim's gprim ancestors and descendants too, each imported on its
+        # own: the prim's mesh is the one under as many of them as the prim has gprim ancestors.
+        made = [o for o in made if _depth(o, made) == depth]
         if len(made) != 1:
             raise SystemExit(
                 f"usd-to-scene: Blender made {len(made)} meshes of the gprim {prim}, not one"
@@ -455,6 +484,15 @@ def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
                 _remove(o)
         out.append((prim, material, obj))
     return out
+
+
+def _depth(obj, among) -> int:
+    """How many of *among* are ancestors of *obj*."""
+    n, p = 0, obj.parent
+    while p is not None:
+        n += p in among
+        p = p.parent
+    return n
 
 
 def _remove(obj) -> None:
@@ -563,11 +601,16 @@ def main() -> None:
     tagged = os.path.join(os.path.abspath(args.out_dir), ".usd_to_scene_tagged.usdc")
     if os.path.exists(tagged):
         os.remove(tagged)
-    paths, faces, gprims = tag_stage(stage, tagged)
+    paths, faces, gprims, instancers = tag_stage(stage, tagged)
+    start = stage.GetStartTimeCode() if stage.HasAuthoredTimeCodeRange() else None
     del stage
     overlapping = [{"prim": paths[i], "subsets": f[2]} for i, f in sorted(faces.items()) if f[2]]
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    if start is not None:
+        # Blender's import reads the stage at the scene's current frame, a time code: the stage's.
+        whole = math.floor(start)
+        bpy.context.scene.frame_set(int(whole), subframe=float(start - whole))
     try:
         bpy.ops.wm.usd_import(filepath=tagged, import_materials=False)
         shapes = import_gprims(tagged, gprims)
@@ -632,6 +675,13 @@ def main() -> None:
             s["n"] = s.get("n", 0)
             s["n"] += 1
 
+    if not entries:
+        raise SystemExit(
+            f"usd-to-scene: {args.input_usd} holds nothing the tool draws"
+            + (f" ({len(hidden)} prim(s) the stage hides)" if hidden else "")
+            + (f" ({len(instancers)} point instancer(s), not imported)" if instancers else "")
+        )
+
     # The stamp of roqsim_scenes.scene_manifest, written literally: this runs under Blender's own
     # Python, which cannot import the package. A test keeps the two equal.
     manifest = {
@@ -646,6 +696,7 @@ def main() -> None:
         "objects": entries,
         "hidden": hidden,
         "overlapping_subsets": overlapping,
+        "point_instancers": instancers,
         "collapsed": collapsed_prims,
     }
     with open(os.path.join(args.out_dir, "scene.json"), "w") as fh:
@@ -666,6 +717,11 @@ def main() -> None:
             f"  {o['prim']}: material subsets {', '.join(o['subsets'])} claim faces an earlier "
             "subset claims; those faces take the first (scene.json: 'overlapping_subsets')"
         )
+    for pi in instancers:
+        print(
+            f"  {pi['prim']}: a point instancer of {pi['instances']} instance(s), not imported "
+            "(scene.json: 'point_instancers')"
+        )
     if collapsed_prims:
         print(
             f"  {len(collapsed_prims)} prim(s) whose transform collapses a dimension draw nothing "
@@ -673,8 +729,9 @@ def main() -> None:
         )
     if hidden:
         print(
-            f"  {len(hidden)} mesh prim(s) the stage does not draw were skipped "
-            f"({sum(h['triangles'] for h in hidden)} triangles); scene.json lists them under 'hidden'"
+            f"  {len(hidden)} prim(s) the stage does not draw were skipped "
+            f"({sum(h['triangles'] or 0 for h in hidden)} mesh triangles); scene.json lists them "
+            "under 'hidden'"
         )
     print(
         f"SCENE_OK objects={len(entries)} triangles={sum(e['triangles'] for e in entries)} "

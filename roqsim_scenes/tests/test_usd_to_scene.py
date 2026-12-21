@@ -376,7 +376,7 @@ def test_a_double_sided_gprim_says_so(tmp_path):
 
 def test_an_animated_transform_is_read_at_the_time_the_stage_gives(tmp_path):
     """The tagging layer keeps the stage's time codes per second: at 60, its samples are not read
-    as if at 24. Blender reads the stage at frame 1, 5/30 of the way to x = 5."""
+    as if at 24. The stage is read at its start time code, 30, where x = 5."""
     usd = tmp_path / "d_geo.usda"
     usd.write_text(
         """#usda 1.0
@@ -403,7 +403,7 @@ def Xform "W"
     )
     scene = _import(tmp_path, usd)
     (entry,) = scene["objects"]
-    assert min(v[0] for v in _verts(scene["_dir"], entry)) == pytest.approx(5 / 30, abs=1e-6)
+    assert min(v[0] for v in _verts(scene["_dir"], entry)) == pytest.approx(5.0, abs=1e-6)
 
 
 _IFACE = """
@@ -498,3 +498,80 @@ def test_the_tool_compiles_without_warnings():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         compile(Path(tool.__file__).read_text(), tool.__file__, "exec")
+
+
+def _run(tmp_path: Path, usd: Path) -> subprocess.CompletedProcess:
+    cmd = [
+        shutil.which("roqsim") or "roqsim",
+        "scenes",
+        "usd-to-scene",
+        str(usd),
+        str(tmp_path / "o"),
+        "t",
+    ]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def test_a_point_instancer_is_named_and_its_prototype_not_drawn_alone(tmp_path):
+    """Blender would draw the prototype once, at its own place, and none of the instances."""
+    body = (
+        """
+    def PointInstancer "Trees"
+    {
+        point3f[] positions = [(0, 0, 0), (10, 0, 0), (20, 0, 0)]
+        int[] protoIndices = [0, 0, 0]
+        rel prototypes = </W/Trees/Protos/Tree>
+        def Scope "Protos"
+        {"""
+        + _QUAD.format(name="Tree", api="", extra="").replace("\n    ", "\n            ")
+        + """
+        }
+    }"""
+        + _QUAD.format(name="Q", api="", extra="")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "pi.usda", 1.0, body))
+    assert [o["prim"] for o in scene["objects"]] == ["/W/Q"]
+    assert scene["point_instancers"] == [{"prim": "/W/Trees", "instances": 3}]
+    assert "a point instancer of 3 instance(s), not imported" in scene["_log"]
+
+
+def test_a_hidden_gprim_is_listed(tmp_path):
+    body = (
+        '\n    def Cube "C"\n    {\n        token visibility = "invisible"\n    }'
+        '\n    def Cube "D"\n    {\n        uniform token purpose = "proxy"\n    }'
+        + _QUAD.format(name="Q", api="", extra="")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "h.usda", 1.0, body))
+    assert {h["prim"] for h in scene["hidden"]} == {"/W/C", "/W/D"}
+
+
+def test_a_gprim_under_a_gprim_is_an_object_of_its_own(tmp_path):
+    body = """
+    def Cube "C"
+    {
+        def Sphere "S"
+        {
+            double radius = 0.25
+            double3 xformOp:translate = (0, 0, 3)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }"""
+    scene = _import(tmp_path, _stage(tmp_path / "n.usda", 1.0, body))
+    by_prim = {o["prim"]: o for o in scene["objects"]}
+    assert set(by_prim) == {"/W/C", "/W/C/S"}
+    zs = [v[2] for v in _verts(scene["_dir"], by_prim["/W/C/S"])]
+    assert min(zs) == pytest.approx(2.75, abs=1e-4)
+
+
+def test_a_stage_with_nothing_to_draw_is_refused(tmp_path):
+    proc = _run(tmp_path, _stage(tmp_path / "e.usda", 1.0, ""))
+    assert proc.returncode != 0 and "holds nothing the tool draws" in proc.stdout + proc.stderr
+    assert not (tmp_path / "o" / "scene.json").exists()
+
+
+def test_a_subset_listing_a_face_twice_does_not_overlap_itself(tmp_path):
+    body = _MATERIALS + _QUAD.format(
+        name="Q", api="", extra=_subset("a", "0, 0", "Red").replace("\n        ", "\n        ")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "d.usda", 1.0, body))
+    assert scene["overlapping_subsets"] == []

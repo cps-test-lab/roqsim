@@ -627,6 +627,7 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
             flip=m["flip"],
         )
         f, entry = encode_entity(name, maps)
+        entry["size_asked"] = int(export.entities[name].size)  # before its layout grew it
         entry["class"] = m["class"]
         entry["faces_turned"] = int(m["flip"].sum())
         entry["faces_borrowing"] = m["borrowing"]
@@ -701,7 +702,8 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     into.mkdir(parents=True, exist_ok=True)
     for name, ent in analysis.export.entities.items():
         entry = meta.get("entities", {}).get(name)
-        if not entry or entry.get("size") != ent.size:
+        # A map its layout grew is laid out for the size the export asks: reused at the grown one.
+        if not entry or entry.get("size_asked", entry.get("size")) != ent.size:
             continue
         if shrink_changed and ent.cls == "shell":
             continue
@@ -720,6 +722,7 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         if len(maps.uv) != len(ent.pos):
             continue
         np.save(into / f"{name}.uv2.npy", maps.uv.astype(np.float32))
+        (into / f"{name}.size").write_text(str(int(entry["size"])))
         reused.append(name)
     return reused
 
