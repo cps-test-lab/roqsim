@@ -193,6 +193,15 @@ def check_lights(lights: list) -> list[str]:
         if unknown:
             known = ", ".join((*_LIGHT_OTHER_KEYS, *_LIGHT_SHAPES))
             errors.append(f"lights[{i}] ({t}): unknown key(s) {unknown}; a light has {known}")
+        foreign = sorted(k for k in light if k in _LIGHT_SHAPES and k not in _TYPE_KEYS[t])
+        if foreign:
+            has = ", ".join((*_LIGHT_OTHER_KEYS, *_TYPE_KEYS[t]))
+            errors.append(f"lights[{i}] ({t}): a {t} light has no {foreign}; it has {has}")
+        if t == "area" and "dir" in light and "yaw_deg" in light:
+            errors.append(
+                f"lights[{i}] (area): yaw_deg turns an area light that faces down, and one given "
+                "dir is aimed by it alone: give one of the two"
+            )
         for key, shape in _LIGHT_SHAPES.items():
             if key in light and not shape[0](light[key]):
                 errors.append(f"lights[{i}].{key}: {shape[1]}, not {light[key]!r}")
@@ -227,6 +236,13 @@ _LIGHT_SHAPES = {
     "strength": (lambda v: _number(v) and v > 0, "a positive number"),
     "spot_deg": (lambda v: _number(v) and 0 < v <= 180, "a number of degrees above 0, at most 180"),
     "yaw_deg": (_number, "a number of degrees (an area light's turn about its axis)"),
+}
+#: The keys of :data:`_LIGHT_SHAPES` each type of light reads; another type's key is refused.
+_TYPE_KEYS = {
+    "area": ("pos", "size", "dir", "yaw_deg", "power_w", "colour"),
+    "point": ("pos", "power_w", "colour"),
+    "spot": ("pos", "dir", "spot_deg", "power_w", "colour"),
+    "sun": ("dir", "strength", "colour"),
 }
 #: The keys a light may have besides what :data:`_LIGHT_SHAPES` checks.
 _LIGHT_OTHER_KEYS = ("type", "name")
