@@ -194,7 +194,9 @@ Where the light comes from
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
 strength. ``lights`` as a list (``type: area|point|spot|sun`` with ``pos``, ``size``, ``dir``,
-``power_w``, ``spot_deg`` or ``strength``) replaces rules 2 and 3. Only the ratio between sources
+``power_w``, ``spot_deg`` or ``strength``, and optionally ``name``, ``colour`` (linear RGB) and an area
+light's ``yaw_deg``, its turn about its axis) replaces rules 2 and 3; each key is checked when the
+world loads, and a key a light does not have is refused, naming the light and the key. Only the ratio between sources
 matters: one exposure per world puts the shell's lit walls at a fixed level.
 
 The bake, renderer-neutral
