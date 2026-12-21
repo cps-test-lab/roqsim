@@ -349,6 +349,19 @@ def test_a_robot_with_a_lamp_keeps_the_bake_and_its_lamp():
             r"lights\[0\]\.spot_deg",
         ),
         (
+            {"type": "spot", "pos": [0, 0, 3], "dir": [0, 0, -1], "spot_deg": 0.5, "power_w": 5},
+            r"lights\[0\]\.spot_deg: a number of degrees from 1 to 180",
+        ),
+        (
+            {"type": "point", "pos": [0, 0, 3], "power_w": 10, "colour": [1.0, -0.1, 0.5]},
+            r"lights\[0\]\.colour: three numbers of 0 or more",
+        ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "power_w": 100, "dir": [0, 0, -1]}
+            | {"name": 3, "foo": 1},
+            r"an area light|unknown key",
+        ),
+        (
             {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "yaw_deg": "45", "power_w": 100},
             r"lights\[0\]\.yaw_deg: a number of degrees",
         ),

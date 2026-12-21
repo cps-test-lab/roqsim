@@ -201,7 +201,8 @@ def check_lights(lights: list) -> list[str]:
         foreign = sorted(k for k in light if k in _LIGHT_SHAPES and k not in _TYPE_KEYS[t])
         if foreign:
             has = ", ".join((*_LIGHT_OTHER_KEYS, *_TYPE_KEYS[t]))
-            errors.append(f"lights[{i}] ({t}): a {t} light has no {foreign}; it has {has}")
+            article = "an" if t == "area" else "a"
+            errors.append(f"lights[{i}] ({t}): {article} {t} light has no {foreign}; it has {has}")
         if t == "area" and "dir" in light and "yaw_deg" in light:
             errors.append(
                 f"lights[{i}] (area): yaw_deg turns an area light that faces down, and one given "
@@ -217,12 +218,12 @@ def _number(v) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool) and finite(v)
 
 
-def _numbers(n: int, positive: bool = False):
+def _numbers(n: int, positive: bool = False, negative: bool = True):
     def ok(v) -> bool:
         return (
             isinstance(v, list | tuple)
             and len(v) == n
-            and all(_number(x) and (x > 0 or not positive) for x in v)
+            and all(_number(x) and (x > 0 or not positive) and (x >= 0 or negative) for x in v)
         )
 
     return ok
@@ -236,10 +237,11 @@ _LIGHT_SHAPES = {
         "three numbers, not all zero",
     ),
     "size": (_numbers(2, positive=True), "two positive numbers, metres (an area light's sides)"),
-    "colour": (_numbers(3), "three numbers, linear RGB"),
+    # Blender clamps a negative component to 0 and a spot cone below 1 degree to 1: both are refused.
+    "colour": (_numbers(3, negative=False), "three numbers of 0 or more, linear RGB"),
     "power_w": (lambda v: _number(v) and v > 0, "a positive number, watts"),
     "strength": (lambda v: _number(v) and v > 0, "a positive number"),
-    "spot_deg": (lambda v: _number(v) and 0 < v <= 180, "a number of degrees above 0, at most 180"),
+    "spot_deg": (lambda v: _number(v) and 1 <= v <= 180, "a number of degrees from 1 to 180"),
     "yaw_deg": (_number, "a number of degrees (an area light's turn about its axis)"),
 }
 #: The keys of :data:`_LIGHT_SHAPES` each type of light reads; another type's key is refused.
