@@ -8,7 +8,8 @@
                 [--blender PATH] [--work DIR] [--dry-run] [--set key=value ...]
 
 The world names how it is baked: its ``baked_lighting`` component (``quality``, ``texels_per_m``,
-``samples``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``, ``max_mb``, ``path``).
+``samples``, ``shrink_unseen``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``,
+``max_mb``, ``path``).
 This command loads the world exactly as ``roqsim sim`` does, takes from that component the world as it
 loads (its export, lights and fingerprint, :mod:`roqsim.bake.analysis`), hands it to Blender
 (:mod:`roqsim.bake.blender_bake`, ``--jobs`` processes side by side, largest first) and writes the bake
