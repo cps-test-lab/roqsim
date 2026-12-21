@@ -26,8 +26,10 @@ contact shadows are there); a shell larger than one light map is split by geom.
 
 The geometry is fixed for a bake as a bake needs it: a closed mesh wound inside
 out is turned round (MuJoCo draws it, a bake lights the side a face points to); a per-corner normal
-more than 60 degrees off its face takes the face's (a box of eight shared corners); a sheet drawn from
-both sides is pulled 1 mm apart.
+more than 60 degrees off its face takes the face's (a box of eight shared corners). A sheet drawn
+from both sides stays where it is here and in the baked world; only what Blender bakes has its two
+sides pushed apart, each 0.5 mm along its own normal, 1 mm in all
+(:func:`separate_sheets`, called by :func:`roqsim.bake.run.write_work`).
 """
 
 from __future__ import annotations
