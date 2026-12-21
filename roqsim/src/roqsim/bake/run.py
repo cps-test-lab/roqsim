@@ -825,6 +825,17 @@ def bake(
     per_entity = {
         f.name[: -len(".done.json")]: json.loads(f.read_text()) for f in passes.glob("*.done.json")
     }
+    # What the cap chose is said: a map at its class's cap keeps the density it reached.
+    asked = analysis.settings.texels_per_m
+    for n in names:
+        t = per_entity.get(n, {})
+        if t.get("capped"):
+            cls = analysis.export.entities[n].cls
+            log(
+                f"roqsim bake: {n} reaches {t.get('texels_per_m', 0):g} texels/m of the "
+                f"{asked[cls]:g} asked: its light map is at the {cls} cap ({t['capped']} px, "
+                f"{'prop_cap' if cls == 'props' else 'map_cap'})"
+            )
     t0 = time.perf_counter()
     files, entries, info = finish(analysis, passes)
     times["encode_s"] = round(time.perf_counter() - t0, 2)
