@@ -203,12 +203,12 @@ Where the light comes from
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
 strength. ``lights`` as a list replaces rules 2 and 3. Each light has a ``type``, optionally a
-``name`` and a ``colour`` (linear RGB), and the keys its type reads:
+``name`` and a ``colour`` (linear RGB, no component below 0), and the keys its type reads:
 
 - ``area``: ``pos``, ``size``, ``power_w``; facing down and turned ``yaw_deg`` about its axis, or
   aimed along ``dir``
 - ``point``: ``pos``, ``power_w``
-- ``spot``: ``pos``, ``dir``, ``spot_deg``, ``power_w``
+- ``spot``: ``pos``, ``dir``, ``spot_deg`` (1 to 180), ``power_w``
 - ``sun``: ``dir``, ``strength``
 
 Each key is checked when the world loads. A key the light's type does not read, and ``yaw_deg``
