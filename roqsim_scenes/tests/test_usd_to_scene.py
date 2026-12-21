@@ -364,6 +364,14 @@ def test_a_gprim_is_imported_as_its_own_object(tmp_path):
     xs = [v[0] for v in _verts(scene["_dir"], box)]
     assert min(xs) == pytest.approx(0.0) and max(xs) == pytest.approx(2.0)
     assert by_prim["/W/Holder/Ball"]["rgba_from"] == "default"
+    assert "double_sided" not in box
+
+
+def test_a_double_sided_gprim_says_so(tmp_path):
+    body = '\n    def Cube "Box"\n    {\n        uniform bool doubleSided = 1\n    }'
+    scene = _import(tmp_path, _stage(tmp_path / "g2.usda", 1.0, body))
+    (box,) = scene["objects"]
+    assert box["prim"] == "/W/Box" and box.get("double_sided") is True
 
 
 def test_an_animated_transform_is_read_at_the_time_the_stage_gives(tmp_path):

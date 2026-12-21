@@ -279,14 +279,14 @@ def _drawn(prim) -> bool:
 
 
 def double_sided_table(stage) -> dict[str, bool]:
-    """Each mesh prim's ``doubleSided``, by prim path (an instance's meshes by their proxies' paths,
-    which the tagged stage gives them)."""
+    """Each mesh's and gprim's ``doubleSided``, by prim path (an instance's by their proxies'
+    paths, which the tagged stage gives them)."""
     from pxr import Usd, UsdGeom
 
     return {
-        str(prim.GetPath()): bool(UsdGeom.Mesh(prim).GetDoubleSidedAttr().Get())
+        str(prim.GetPath()): bool(UsdGeom.Gprim(prim).GetDoubleSidedAttr().Get())
         for prim in stage.Traverse(Usd.TraverseInstanceProxies())
-        if prim.IsA(UsdGeom.Mesh)
+        if prim.IsA(UsdGeom.Gprim)
     }
 
 
