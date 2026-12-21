@@ -327,6 +327,14 @@ def test_a_robot_with_a_lamp_keeps_the_bake_and_its_lamp():
             {"type": "spot", "pos": [0, 0, 3], "dir": [0, 0, -1], "spot_deg": 200, "power_w": 5},
             r"lights\[0\]\.spot_deg",
         ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "yaw_deg": "45", "power_w": 100},
+            r"lights\[0\]\.yaw_deg: a number of degrees",
+        ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "power": 100, "power_w": 100},
+            r"lights\[0\] \(area\): unknown key\(s\) \['power'\]",
+        ),
     ],
 )
 def test_a_light_of_the_wrong_shape_is_refused_when_the_world_loads(light, says):
@@ -363,6 +371,17 @@ def test_small_triangles_side_by_side_stay_where_they_are():
     b = np.array([[s, 0, 0], [s, s, 0], [0, s, 0]], float)
     tri = np.stack([a, b[::-1]])  # facing away from each other, as a fold can
     assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_sheet_whose_sides_straddle_a_rounding_boundary_is_pushed_apart():
+    """Its two sides are 20 nm apart, well within the tolerance, but on either side of 0.05 mm."""
+    from roqsim.bake.export import separate_sheets
+
+    x = 5e-5
+    front = np.array([[x - 1e-8, 0, 0], [x - 1e-8, 0.05, 0], [x - 1e-8, 0, 0.05]], float)
+    back = (front + [2e-8, 0, 0])[::-1]
+    out = separate_sheets(np.stack([front, back]))
+    assert np.abs(out[:, :, 0] - np.stack([front, back])[:, :, 0]).max() == pytest.approx(5e-4)
 
 
 def test_a_sheet_drawn_twice_the_same_way_round_stays():

@@ -200,12 +200,16 @@ Where the light comes from
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
 strength. ``lights`` as a list (``type: area|point|spot|sun`` with ``pos``, ``size``, ``dir``,
-``power_w``, ``spot_deg`` or ``strength``) replaces rules 2 and 3. ``sky`` is a uniform white sky's radiance, in W/(m² sr), a number of 0 or more, checked when the
-world loads. Its default, ``null``, takes the rule's: 0.0025 with the default light, 0 with fixtures,
-MJCF lights or a ``lights`` list. A sky lights every face open to it, as an environment's dome light
-does, so faces turned away from the lamps are not left to bounced light alone. Open to all of it, a
-face receives pi times ``sky`` in W/m²; an area light of ``power_w`` P gives about P / (pi d²) at d
-metres under it. The bake says the sky it used, and whether it was the rule's. Only the ratio between sources
+``power_w``, ``spot_deg`` or ``strength``, and optionally ``name``, ``colour`` (linear RGB) and an area
+light's ``yaw_deg``, its turn about its axis) replaces rules 2 and 3; each key is checked when the
+world loads, and a key a light does not have is refused, naming the light and the key.
+
+``sky`` is a uniform white sky's radiance, in W/(m² sr), a finite number of 0 or more, checked when
+the world loads. Its default, ``null``, takes the rule's: 0.0025 with the default light, 0 with
+fixtures, MJCF lights or a ``lights`` list. A sky lights every face open to it, as an environment's
+dome light does, so faces turned away from the lamps are not left to bounced light alone. Open to all
+of it, a face receives pi times ``sky`` in W/m²; an area light of ``power_w`` P gives about
+P / (pi d²) at d metres under it. The bake says the sky it used, and whether it was the rule's. Only the ratio between sources
 matters: one exposure per world puts the shell's lit walls at a fixed level.
 
 The bake, renderer-neutral
@@ -281,9 +285,11 @@ Limits
   where Cycles bakes it, lies in both; a layout that leaves one shared fails the bake, naming the
   light map.
 - A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
-  margins take more texels than its area. Its light map then grows past what its area asks, up to
-  8192 px, until its faces reach three quarters of ``texels_per_m``; past that the bake fails,
-  naming the light map. ``bake.json`` records each map's size and the texels per metre reached.
+  margins take more texels than its area. Its light map then grows past what its area asks until its
+  faces reach three quarters of ``texels_per_m``, up to its class's cap (``prop_cap`` for a prop,
+  ``map_cap`` else, from the quality preset). At the cap it keeps the density it reached, and the bake
+  says so, naming the map, the density and the cap. ``bake.json`` records each map's size and the
+  texels per metre reached.
 - A shell face whose outward ray meets nothing -- a wall's outside, the ceiling's top -- is laid out at
   a twentieth of the resolution, as the cameras of a world seen from inside never see it. In a world
   seen from outside (an object on an open floor) those faces are what the cameras see:

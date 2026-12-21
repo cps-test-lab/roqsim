@@ -193,6 +193,10 @@ def check_lights(lights: list) -> list[str]:
         missing = [k for k in need if k not in light]
         if missing:
             errors.append(f"lights[{i}] ({t}): missing {missing}")
+        unknown = sorted(k for k in light if k not in _LIGHT_SHAPES and k not in _LIGHT_OTHER_KEYS)
+        if unknown:
+            known = ", ".join((*_LIGHT_OTHER_KEYS, *_LIGHT_SHAPES))
+            errors.append(f"lights[{i}] ({t}): unknown key(s) {unknown}; a light has {known}")
         for key, shape in _LIGHT_SHAPES.items():
             if key in light and not shape[0](light[key]):
                 errors.append(f"lights[{i}].{key}: {shape[1]}, not {light[key]!r}")
@@ -226,7 +230,10 @@ _LIGHT_SHAPES = {
     "power_w": (lambda v: _number(v) and v > 0, "a positive number, watts"),
     "strength": (lambda v: _number(v) and v > 0, "a positive number"),
     "spot_deg": (lambda v: _number(v) and 0 < v <= 180, "a number of degrees above 0, at most 180"),
+    "yaw_deg": (_number, "a number of degrees (an area light's turn about its axis)"),
 }
+#: The keys a light may have besides what :data:`_LIGHT_SHAPES` checks.
+_LIGHT_OTHER_KEYS = ("type", "name")
 
 
 def resolve(
