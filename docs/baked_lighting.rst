@@ -200,7 +200,9 @@ Where the light comes from
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
 strength. ``lights`` as a list (``type: area|point|spot|sun`` with ``pos``, ``size``, ``dir``,
-``power_w``, ``spot_deg`` or ``strength``) replaces rules 2 and 3. Only the ratio between sources
+``power_w``, ``spot_deg`` or ``strength``, and optionally ``name``, ``colour`` (linear RGB) and an area
+light's ``yaw_deg``, its turn about its axis) replaces rules 2 and 3; each key is checked when the
+world loads, and a key a light does not have is refused, naming the light and the key. Only the ratio between sources
 matters: one exposure per world puts the shell's lit walls at a fixed level.
 
 The bake, renderer-neutral
@@ -265,9 +267,11 @@ Limits
   where Cycles bakes it, lies in both; a layout that leaves one shared fails the bake, naming the
   light map.
 - A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
-  margins take more texels than its area. Its light map then grows past what its area asks, up to
-  8192 px, until its faces reach three quarters of ``texels_per_m``; past that the bake fails,
-  naming the light map. ``bake.json`` records each map's size and the texels per metre reached.
+  margins take more texels than its area. Its light map then grows past what its area asks until its
+  faces reach three quarters of ``texels_per_m``, up to its class's cap (``prop_cap`` for a prop,
+  ``map_cap`` else, from the quality preset). At the cap it keeps the density it reached, and the bake
+  says so, naming the map, the density and the cap. ``bake.json`` records each map's size and the
+  texels per metre reached.
 - A shell face whose outward ray meets nothing -- a wall's outside, the ceiling's top -- is laid out at
   a twentieth of the resolution, as the cameras of a world seen from inside never see it. In a world
   seen from outside (an object on an open floor) those faces are what the cameras see:

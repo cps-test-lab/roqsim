@@ -175,6 +175,18 @@ def test_a_rebake_reuses_the_layout_of_what_did_not_change(fake_blender, tmp_pat
     assert sorted(summary["uv_reused"]) == ["P", "floor", "shell"]
 
 
+def test_a_shell_layout_is_not_reused_across_a_change_of_shrink_unseen(fake_blender, tmp_path):
+    """The shell's layout shrank its unseen faces, or did not: laid out afresh when that changes."""
+    for shrink in (True, False):
+        world = write_world(tmp_path, shrink_unseen=shrink)
+        engine, plugin = _plugin(world)
+        try:
+            summary = run.bake(plugin, blender=fake_blender())
+        finally:
+            engine.shutdown()
+    assert sorted(summary["uv_reused"]) == ["P", "floor"]
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
@@ -714,6 +726,47 @@ def test_many_small_islands_get_the_map_they_need(tmp_path):
     assert islands.reached_density(uv, area, size, walls) >= islands.MIN_REACHED * tpm
 
 
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_light_map_stays_within_its_cap_and_says_the_density_it_reached(tmp_path):
+    """The same islands under a map_cap of the size the export asked: the map does not grow past it,
+    and the bake says the density it reached and records it."""
+    from dataclasses import replace
+
+    from test_bake_export import room
+
+    tpm = 8.0
+    xml = room().replace("<asset>", "<asset>" + _bits(), 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="bits" type="mesh" mesh="bits" pos="-1 -1 0.3" '
+        'contype="0" conaffinity="0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": tpm, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    said = []
+    try:
+        asked = plugin.analysis.export.entities["shell"].size
+        plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
+        summary = run.bake(
+            plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True, log=said.append
+        )
+    finally:
+        engine.shutdown()
+    size = np.load(tmp_path / "work" / "passes" / "shell.light.npy").shape[0]
+    assert size == asked
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    reached = meta["entities"]["shell"]["times"]["texels_per_m"]
+    assert reached < tpm
+    assert any(
+        f"shell reaches {reached:g} texels/m of the {tpm:g} asked" in s and "map_cap" in s
+        for s in said
+    )
+    assert summary["entities"] == 3
+
+
 def test_the_settings_record_shrink_unseen_only_when_it_is_off():
     """A bake made before the key stays fresh: its settings record is the same."""
     from roqsim.bake.settings import settings_for
@@ -769,7 +822,7 @@ keep = np.array([[1, 2], [0, 2], [0, 1]])[n]  # project it onto the other two
 uv = np.take_along_axis(p, np.repeat(keep[:, None, :], 3, 1), 2)
 layer.data.foreach_set("uv", (uv * 0.1 + 0.5).astype(np.float32).ravel())
 before = int(ns["overlapping_faces"](ob).sum())
-separated = ns["separate_overlaps"]("shell", ob)
+separated = ns["separate_overlaps"]("shell", ob, 4096)
 left = ns["overlapping_faces"](ob)
 after = int(left.sum())
 uv = ns["uv_array"](me.uv_layers["lightmap"])
@@ -804,3 +857,52 @@ def test_faces_that_share_lightmap_texels_are_given_their_own(tmp_path):
     got = json.loads((tmp_path / "dump.json").read_text())
     assert got["before"] > 0 and got["separated"] == got["before"]
     assert got["after"] == 0, got
+
+
+def _sharing_script(tmp_path, monkeypatch, body: str) -> None:
+    """The real bake script with its texel-sharing check replaced by *body* for the prop ``P``."""
+    script = Path(run.blender_script()).read_text()
+    marker = "def _sharing(ob, size) -> np.ndarray:\n"
+    assert marker in script
+    patched = script.replace(marker, "def _real_sharing(ob, size) -> np.ndarray:\n", 1)
+    patched += (
+        "\n\nCALLS = {}\n\n\ndef _sharing(ob, size):\n"
+        "    out = _real_sharing(ob, size)\n"
+        "    if not ob.name.startswith('P'):\n"
+        "        return out\n"
+        "    CALLS[ob.name] = CALLS.get(ob.name, 0) + 1\n" + body
+    )
+    faulty = tmp_path / "sharing_bake.py"
+    # the replaced check must be defined before the entity loop runs
+    loop = "for ename in ENTITIES:\n"
+    head, tail = patched.split(loop, 1)
+    extra = patched[patched.index("\n\nCALLS = {}") :]
+    faulty.write_text(head + extra + "\n\n" + loop + tail[: tail.index("\n\nCALLS = {}")])
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    shutil.copy(_ISLANDS, faulty.parent)
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_still_sharing_after_the_settling_rounds_fail_that_light_map(tmp_path, monkeypatch):
+    _sharing_script(tmp_path, monkeypatch, "    out[:] = True\n    return out\n")
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    work = tmp_path / "work"
+    with pytest.raises(
+        BakeRunError,
+        match=r"could not bake 1 light map\(s\): P: EntityError: .* faces still share a light-map "
+        r"texel with another face after 3 rounds",
+    ):
+        _bake(world, device="cpu", jobs=1, work=work)
+    assert len(list((work / "passes").glob("*.done.json"))) == 2
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_sharing_for_two_rounds_are_settled_by_the_third(tmp_path, monkeypatch):
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 2:\n        out[0] = True\n    return out\n",
+    )
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    summary = _bake(world, device="cpu", jobs=1)
+    assert summary["entities"] == 3

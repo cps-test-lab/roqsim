@@ -1,6 +1,7 @@
 """Convert an IsaacSim/USD world into a roqsim static scene (per-object OBJ + a JSON manifest).
 
-It runs inside Blender (4.x, which ships a USD importer); ``roqsim`` starts Blender for it::
+It runs inside Blender (4.1 or later, which ships a USD importer and the corner normals it reads);
+``roqsim`` starts Blender for it::
 
     roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name> \
         [--unit-scale S] [--material-rgba NAME=R,G,B[,A]]
@@ -24,17 +25,29 @@ MuJoCo's too, so the OBJ holds Blender's world coordinates unchanged, written by
 to single-precision round-trip (Blender's own exporter rounds to the micrometre).
 
 **Materials.** A MuJoCo geom has one material, so a mesh whose faces are bound to several materials
-(``GeomSubset``) becomes one object per material, ``<prim>__<material>``, holding exactly that
-material's faces. A ``UsdPreviewSurface`` gives its diffuse colour (``rgba_from: preview``). A material
-that only an MDL shader describes cannot be carried (MuJoCo, glTF and Blender do not read MDL); its
-object takes ``--material-rgba`` for that material when given, else the shader's own diffuse colour
-input when it has one (``OmniSurface``'s ``diffuse_reflection_color``, ``OmniPBR``'s
-``diffuse_color_constant``), else a neutral grey -- and either way the manifest names the MDL module
-(``mdl``) and the stand-in, and the summary lists every such material.
+becomes one object per material, ``<prim>__<material>``, holding exactly that material's faces. Which
+face is bound to what is read from the stage, not from Blender's import: the ``GeomSubset``\ s of
+family ``materialBind`` (another family's subsets are ignored), and for a face in none of them the
+mesh's own binding, else none (the default grey). A face two of a mesh's subsets claim takes the first,
+and the manifest lists such meshes (``overlapping_subsets``). Materials are told apart by prim path, so
+two of one name stay two. A ``UsdPreviewSurface`` gives its diffuse colour and opacity
+(``rgba_from: preview``). A material that only an MDL shader describes cannot be carried (MuJoCo, glTF
+and Blender do not read MDL); its object takes ``--material-rgba`` for that material when given, else
+the shader's own diffuse colour input when it has one (``OmniSurface``'s ``diffuse_reflection_color``,
+``OmniPBR``'s ``diffuse_color_constant``), else a neutral grey -- and either way the manifest names the
+MDL module (``mdl``) and the stand-in, and the summary lists every such material.
+``--material-rgba`` names a material by prim name (every material of that name) or path; a name the
+stage does not hold is an error.
+
+**Which prim a face is.** Blender's importer renames prims and merges a mesh into its parent, so the
+tool does not match by name: it imports the stage through a layer over it (written beside the output,
+removed after) that tags every face of every mesh with its prim and its index (``primvars:roqsim_prim``,
+``primvars:roqsim_face``), with instancing turned off so every mesh can be tagged.
 
 **Both sides.** A mesh the stage marks ``doubleSided`` is meant to be seen from both sides; its
-objects say so (``double_sided``), and the summary counts them. ``scene-to-mjcf`` draws their backs
-for MuJoCo, whose renderer shows a face from its front only (:mod:`roqsim.double_sided`).
+objects say so (``double_sided``), matched by prim path, and the summary counts them.
+``scene-to-mjcf`` draws their backs for MuJoCo, whose renderer shows a face from its front only
+(:mod:`roqsim.double_sided`).
 
 **What is not drawn.** Blender imports what the stage draws: a prim authored ``invisible``, or of
 purpose ``guide`` or ``proxy``, is skipped. Each such mesh is listed in the manifest (``hidden``) with
@@ -80,21 +93,25 @@ def stage_unit_scale(stage) -> float:
 
 
 def material_table(stage) -> dict[str, dict]:
-    """Each USD material by prim name: ``{"mdl": module or None, "rgba": colour or None}``.
+    """Each USD material by prim path: ``{"name", "mdl", "rgba"}``.
 
-    ``mdl`` is set for a material only an MDL shader describes (no ``UsdPreviewSurface``); ``rgba`` is
-    then that shader's own diffuse colour input, when it has one. A name two materials share maps to
-    ``None``: which of them Blender kept under that name cannot be told.
+    ``mdl`` is the module of a material only an MDL shader describes (no ``UsdPreviewSurface``), and
+    ``rgba`` then that shader's own diffuse colour input, when it has one; for a
+    ``UsdPreviewSurface``, ``rgba`` is its diffuse colour and opacity; else ``None``.
     """
     from pxr import Usd, UsdShade
 
-    table: dict[str, dict | None] = {}
+    table: dict[str, dict] = {}
     for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
         if not prim.IsA(UsdShade.Material):
             continue
         mat = UsdShade.Material(prim)
-        entry: dict = {"mdl": None, "rgba": None}
-        if not mat.ComputeSurfaceSource()[0]:
+        entry: dict = {"name": prim.GetName(), "mdl": None, "rgba": None}
+        surface = mat.ComputeSurfaceSource()[0]
+        if surface:
+            if surface.GetIdAttr().Get() == "UsdPreviewSurface":
+                entry["rgba"] = _preview_rgba(surface)
+        else:
             shader = mat.ComputeSurfaceSource("mdl")[0]
             if shader:
                 asset = shader.GetPrim().GetAttribute("info:mdl:sourceAsset").Get()
@@ -104,24 +121,106 @@ def material_table(stage) -> dict[str, dict]:
                     if inp and inp.Get() is not None:
                         entry["rgba"] = [round(float(c), 4) for c in inp.Get()] + [1.0]
                         break
-        name = prim.GetName()
-        table[name] = None if name in table else entry
+        table[str(prim.GetPath())] = entry
     return table
 
 
-def double_sided_table(stage) -> dict[str, bool | None]:
-    """Each drawn mesh prim's ``doubleSided``, by prim name; ``None`` for a name two prims share
-    with different values, as which of them Blender kept under that name cannot be told."""
-    from pxr import Usd, UsdGeom
+def _preview_rgba(shader) -> list[float]:
+    """A ``UsdPreviewSurface``'s diffuse colour and opacity, its own fallbacks where unauthored."""
+    colour = shader.GetInput("diffuseColor")
+    opacity = shader.GetInput("opacity")
+    c = colour.Get() if colour and colour.Get() is not None else (0.18, 0.18, 0.18)
+    a = opacity.Get() if opacity and opacity.Get() is not None else 1.0
+    return [round(float(v), 4) for v in c] + [round(float(a), 4)]
 
-    table: dict[str, bool | None] = {}
-    for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+
+def face_materials(mesh) -> tuple[list[str | None], list[int], list[str]]:
+    """Per face of a ``UsdGeom.Mesh``, the index of the material it is bound to.
+
+    Returns ``(materials, index per face, overlapping)``: the bound materials' paths (``None`` for no
+    material), each face's index into them, and the names of the subsets that claim a face another
+    claims first. Only ``GeomSubset``\ s of family ``materialBind`` bind; a face in none of them
+    takes the mesh's own binding.
+    """
+    from pxr import UsdGeom, UsdShade
+
+    n = len(mesh.GetFaceVertexCountsAttr().Get() or [])
+    own = UsdShade.MaterialBindingAPI(mesh.GetPrim()).ComputeBoundMaterial()[0]
+    materials: list[str | None] = [str(own.GetPath()) if own else None]
+    index = [0] * n
+    claimed = [False] * n
+    overlapping: list[str] = []
+    subsets = UsdGeom.Subset.GetGeomSubsets(mesh, UsdGeom.Tokens.face, "materialBind")
+    for sub in subsets:
+        bound = UsdShade.MaterialBindingAPI(sub.GetPrim()).ComputeBoundMaterial()[0]
+        path = str(bound.GetPath()) if bound else None
+        if path not in materials:
+            materials.append(path)
+        k = materials.index(path)
+        for f in sub.GetIndicesAttr().Get() or []:
+            if not 0 <= f < n:
+                continue
+            if claimed[f]:
+                if sub.GetPrim().GetName() not in overlapping:
+                    overlapping.append(sub.GetPrim().GetName())
+                continue
+            claimed[f] = True
+            index[f] = k
+    return materials, index, overlapping
+
+
+def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple]]:
+    """Write at *layer_path* a layer over *stage*'s root that tags every face of every mesh with its
+    prim (``primvars:roqsim_prim``, an index into the returned paths) and its index
+    (``primvars:roqsim_face``), with every instance made a plain prim so its meshes can be tagged.
+
+    Returns the mesh prims' paths and, per index, :func:`face_materials` of that mesh.
+    """
+    from pxr import Sdf, Usd, UsdGeom, Vt
+
+    layer = Sdf.Layer.CreateNew(layer_path)
+    layer.subLayerPaths.append(stage.GetRootLayer().identifier)
+    over = Usd.Stage.Open(layer)
+    UsdGeom.SetStageUpAxis(over, UsdGeom.GetStageUpAxis(stage))
+    UsdGeom.SetStageMetersPerUnit(over, UsdGeom.GetStageMetersPerUnit(stage))
+    while True:  # an instance may hold instances
+        instances = [p.GetPath() for p in over.Traverse() if p.IsInstance()]
+        if not instances:
+            break
+        for path in instances:
+            over.OverridePrim(path).SetInstanceable(False)
+    paths: list[str] = []
+    faces: dict[int, tuple] = {}
+    for prim in over.Traverse():
         if not prim.IsA(UsdGeom.Mesh):
             continue
-        value = bool(UsdGeom.Mesh(prim).GetDoubleSidedAttr().Get())
-        name = prim.GetName()
-        table[name] = value if table.get(name, value) == value else None
-    return table
+        mesh = UsdGeom.Mesh(prim)
+        n = len(mesh.GetFaceVertexCountsAttr().Get() or [])
+        i = len(paths)
+        paths.append(str(prim.GetPath()))
+        faces[i] = face_materials(mesh)
+        api = UsdGeom.PrimvarsAPI(over.OverridePrim(prim.GetPath()))
+        uniform = UsdGeom.Tokens.uniform
+        api.CreatePrimvar("roqsim_prim", Sdf.ValueTypeNames.IntArray, uniform).Set(
+            Vt.IntArray([i] * n)
+        )
+        api.CreatePrimvar("roqsim_face", Sdf.ValueTypeNames.IntArray, uniform).Set(
+            Vt.IntArray(list(range(n)))
+        )
+    layer.Save()
+    return paths, faces
+
+
+def double_sided_table(stage) -> dict[str, bool]:
+    """Each mesh prim's ``doubleSided``, by prim path (an instance's meshes by their proxies' paths,
+    which the tagged stage gives them)."""
+    from pxr import Usd, UsdGeom
+
+    return {
+        str(prim.GetPath()): bool(UsdGeom.Mesh(prim).GetDoubleSidedAttr().Get())
+        for prim in stage.Traverse(Usd.TraverseInstanceProxies())
+        if prim.IsA(UsdGeom.Mesh)
+    }
 
 
 def hidden_meshes(stage) -> list[dict]:
@@ -156,42 +255,36 @@ def parse_material_rgba(items: list[str]) -> dict[str, list[float]]:
     return out
 
 
-def _preview_rgba(mat) -> list[float]:
-    """Diffuse RGBA of a Blender material (Principled BSDF base colour, else viewport colour)."""
-    if mat.use_nodes:
-        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        if bsdf is not None:
-            c = bsdf.inputs["Base Color"].default_value
-            a = bsdf.inputs["Alpha"].default_value
-            return [round(c[0], 4), round(c[1], 4), round(c[2], 4), round(float(a), 4)]
-    c = mat.diffuse_color
-    return [round(c[0], 4), round(c[1], 4), round(c[2], 4), round(c[3], 4)]
+def check_material_rgba(override: dict, table: dict) -> None:
+    """Every ``--material-rgba`` name is a material of the stage, by prim name or path."""
+    known = {e["name"] for e in table.values()} | set(table)
+    unknown = sorted(set(override) - known)
+    if unknown:
+        raise SystemExit(
+            f"--material-rgba names no material of the stage: {', '.join(unknown)} "
+            f"(its materials: {', '.join(sorted({e['name'] for e in table.values()})) or 'none'})"
+        )
 
 
-def _usd_name(mat) -> str:
-    """The USD prim name of a Blender material (Blender suffixes a repeated name with ``.NNN``)."""
-    return re.sub(r"\.\d{3}$", "", mat.name)
-
-
-def _look(mat, table: dict, override: dict) -> dict:
-    """What a part is drawn with: its ``rgba``, where that came from, and its material."""
-    if mat is None:
+def _look(path: str | None, table: dict, override: dict) -> dict:
+    """What a part bound to the material at *path* is drawn with: its ``rgba``, where that came
+    from, and its material."""
+    if path is None or path not in table:
         return {"rgba": list(_DEFAULT_RGBA), "rgba_from": "default"}
-    name = _usd_name(mat)
-    info = table.get(name)
-    look: dict = {"material": name}
-    if info and info["mdl"]:
+    info = table[path]
+    name = info["name"]
+    stated = override.get(path, override.get(name))
+    look: dict = {"material": name, "material_path": path}
+    if info["mdl"]:
         look["mdl"] = info["mdl"]
-        if name in override:
-            look.update(rgba=override[name], rgba_from="--material-rgba")
-        elif info["rgba"]:
-            look.update(rgba=info["rgba"], rgba_from="mdl-input")
-        else:
-            look.update(rgba=list(_DEFAULT_RGBA), rgba_from="default")
-    elif name in override:
-        look.update(rgba=override[name], rgba_from="--material-rgba")
+    if stated is not None:
+        look.update(rgba=stated, rgba_from="--material-rgba")
+    elif info["mdl"] and info["rgba"]:
+        look.update(rgba=info["rgba"], rgba_from="mdl-input")
+    elif info["rgba"] and not info["mdl"]:
+        look.update(rgba=info["rgba"], rgba_from="preview")
     else:
-        look.update(rgba=_preview_rgba(mat), rgba_from="preview")
+        look.update(rgba=list(_DEFAULT_RGBA), rgba_from="default")
     return look
 
 
@@ -200,7 +293,9 @@ def write_obj(path: str, obj) -> int:
 
     Positions are written with nine significant digits, which round-trips the single-precision
     coordinates Blender holds, where Blender's own OBJ exporter rounds to the micrometre. Each corner
-    keeps its normal (the source's split normals) and, where the mesh has them, its UV.
+    keeps its normal (the source's split normals) and, where the mesh has them, its UV. A world
+    transform that mirrors (negative determinant) turns the faces inside out, so their corners are
+    written in the reverse order, keeping each face's winding with its normal.
     """
     import numpy as np
 
@@ -233,38 +328,63 @@ def write_obj(path: str, obj) -> int:
         corners = [f"{a}/{b}/{c}" for a, b, c in zip(v1, t1, n1, strict=True)]
     else:
         corners = [f"{a}//{c}" for a, c in zip(v1, n1, strict=True)]
-    lines += [
-        f"f {a} {b} {c}"
-        for a, b, c in zip(corners[0::3], corners[1::3], corners[2::3], strict=True)
-    ]
+    first, second, third = corners[0::3], corners[1::3], corners[2::3]
+    if np.linalg.det(m[:3, :3]) < 0:
+        second, third = third, second
+    lines += [f"f {a} {b} {c}" for a, b, c in zip(first, second, third, strict=True)]
     with open(path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     return n_t
 
 
-def _parts(obj):
-    """``(material, object)`` per material of *obj*: itself when it has one material, else a temporary
-    object per material slot holding exactly that slot's faces (vertices and normals untouched)."""
+def _face_attr(obj, name: str):
+    import numpy as np
+
+    attr = obj.data.attributes.get(name)
+    if attr is None or attr.domain != "FACE":
+        raise SystemExit(
+            f"usd-to-scene: Blender's object {obj.name!r} carries no {name} tag; the tool cannot tell "
+            "which prim it is"
+        )
+    out = np.empty(len(obj.data.polygons), np.int64)
+    attr.data.foreach_get("value", out)
+    return out
+
+
+def _parts(obj, faces: dict[int, tuple], paths: list[str]):
+    """``(prim path, material path, object)`` per material of *obj*'s faces, as the stage binds them
+    (:func:`face_materials`): *obj* itself when all its faces share one, else a temporary object per
+    material holding exactly its faces (vertices and normals untouched)."""
     import bmesh
     import bpy
+    import numpy as np
 
-    slots = [s.material for s in obj.material_slots]
-    if len(slots) <= 1:
-        yield (slots[0] if slots else None), obj, False
+    prims = np.unique(_face_attr(obj, "roqsim_prim"))
+    if len(prims) != 1:
+        raise SystemExit(
+            f"usd-to-scene: Blender's object {obj.name!r} holds faces of several prims"
+        )
+    i = int(prims[0])
+    materials, index, _ = faces[i]
+    per_face = np.asarray(index, np.int64)[_face_attr(obj, "roqsim_face")]
+    used = np.unique(per_face)
+    if len(used) == 1:
+        yield paths[i], materials[int(used[0])], obj, False
         return
-    for i, mat in enumerate(slots):
+    for k in used:
+        keep = per_face == k
         me = obj.data.copy()
         bm = bmesh.new()
         bm.from_mesh(me)
-        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index != i], context="FACES")
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if not keep[f.index]], context="FACES")
         bm.to_mesh(me)
         bm.free()
-        if not me.polygons:
-            bpy.data.meshes.remove(me)
-            continue
-        part = bpy.data.objects.new(f"{obj.name}__{mat.name if mat else i}", me)
+        path = materials[int(k)]
+        label = path.rsplit("/", 1)[-1] if path else "default"
+        part = bpy.data.objects.new(f"{obj.name}__{label}", me)
         part.matrix_world = obj.matrix_world
-        yield mat, part, True
+        yield paths[i], path, part, True
 
 
 def main() -> None:
@@ -301,22 +421,30 @@ def main() -> None:
     else:
         unit_scale, unit_from = args.unit_scale, "--unit-scale"
     table = material_table(stage)
+    check_material_rgba(override, table)
     sides = double_sided_table(stage)
     hidden = hidden_meshes(stage)
-    del stage
 
     meshes_dir = os.path.join(args.out_dir, "meshes")
     os.makedirs(meshes_dir, exist_ok=True)
+    tagged = os.path.join(os.path.abspath(args.out_dir), ".usd_to_scene_tagged.usdc")
+    if os.path.exists(tagged):
+        os.remove(tagged)
+    paths, faces = tag_stage(stage, tagged)
+    del stage
+    overlapping = [{"prim": paths[i], "subsets": f[2]} for i, f in sorted(faces.items()) if f[2]]
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    bpy.ops.wm.usd_import(filepath=os.path.abspath(args.input_usd), import_materials=True)
+    try:
+        bpy.ops.wm.usd_import(filepath=tagged, import_materials=False)
+    finally:
+        os.remove(tagged)
 
     scale = mathutils.Matrix.Scale(unit_scale, 4)
     objs = [o for o in bpy.data.objects if o.type == "MESH" and o.data.polygons]
 
     used: set[str] = set()
     entries: list[dict] = []
-    unknown_sides: set[str] = set()
     lo = [float("inf")] * 3
     hi = [float("-inf")] * 3
 
@@ -330,17 +458,14 @@ def main() -> None:
                 lo[i] = min(lo[i], w[i])
                 hi[i] = max(hi[i], w[i])
 
-        two_sided = sides.get(re.sub(r"\.\d{3}$", "", obj.name))
-        for mat, part, temporary in _parts(obj):
+        for prim, mat, part, temporary in _parts(obj, faces, paths):
             slug = _safe(part.name, used)
             rel = os.path.join("meshes", f"{slug}.obj")
             triangles = write_obj(os.path.join(args.out_dir, rel), part)
-            entry = {"name": slug, "mesh": rel, **_look(mat, table, override)}
+            entry = {"name": slug, "mesh": rel, "prim": prim, **_look(mat, table, override)}
             entry.update(triangles=triangles, collide=True)
-            if two_sided:
+            if sides.get(prim):
                 entry["double_sided"] = True
-            elif two_sided is None:
-                unknown_sides.add(obj.name)
             entries.append(entry)
             if temporary:
                 me = part.data
@@ -351,8 +476,10 @@ def main() -> None:
     for e in entries:
         if e.get("mdl"):
             s = stand_ins.setdefault(
-                e["material"], {"mdl": e["mdl"], "rgba": e["rgba"], "from": e["rgba_from"], "n": 0}
+                e["material_path"],
+                {"name": e["material"], "mdl": e["mdl"], "rgba": e["rgba"], "from": e["rgba_from"]},
             )
+            s["n"] = s.get("n", 0)
             s["n"] += 1
 
     # The stamp of roqsim_scenes.scene_manifest, written literally: this runs under Blender's own
@@ -368,13 +495,14 @@ def main() -> None:
         "bounds_max": [round(v, 4) for v in hi],
         "objects": entries,
         "hidden": hidden,
+        "overlapping_subsets": overlapping,
     }
     with open(os.path.join(args.out_dir, "scene.json"), "w") as fh:
         json.dump(manifest, fh, indent=2)
 
-    for name, s in sorted(stand_ins.items()):
+    for _path, s in sorted(stand_ins.items()):
         print(
-            f"  MDL material {name!r} ({s['mdl']}) cannot be carried: {s['n']} object(s) drawn "
+            f"  MDL material {s['name']!r} ({s['mdl']}) cannot be carried: {s['n']} object(s) drawn "
             f"rgba {s['rgba']} ({s['from']})"
         )
     sided = sum(1 for e in entries if e.get("double_sided"))
@@ -382,11 +510,10 @@ def main() -> None:
         f"  {sided} of {len(entries)} object(s) are double-sided (doubleSided): scene-to-mjcf draws "
         "their backs for MuJoCo"
     )
-    if unknown_sides:
+    for o in overlapping:
         print(
-            f"  {len(unknown_sides)} mesh(es) match no single prim's doubleSided (a name two prims "
-            f"share with different values, or none), drawn one-sided: "
-            f"{', '.join(sorted(unknown_sides)[:5])}"
+            f"  {o['prim']}: material subsets {', '.join(o['subsets'])} claim faces an earlier "
+            "subset claims; those faces take the first (scene.json: 'overlapping_subsets')"
         )
     if hidden:
         print(

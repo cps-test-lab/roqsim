@@ -232,7 +232,7 @@ one prim out.
 
 ## Importing another USD
 
-Stage 1 runs inside a **Blender 4.x** that ships a USD importer. The command finds Blender on `PATH`
+Stage 1 runs inside a **Blender 4.1 or later** that ships a USD importer. The command finds Blender on `PATH`
 and runs the tool inside it, so the incantation is not yours to remember:
 
 ```
@@ -241,10 +241,13 @@ roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name>
 
 The stage's `metersPerUnit` scales it to metres; a stage that does not author one is in centimetres,
 USD's fallback. `--unit-scale` overrides the stage. A mesh whose faces are
-bound to several materials becomes one object per material. A material that only an MDL shader
-describes cannot be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given, else the
-shader's own diffuse colour input, else grey, and the import names each such material and its
-stand-in. Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under
+bound to several materials becomes one object per material, split by the stage's `materialBind`
+subsets (a face in none takes the mesh's own binding; subsets claiming one face are listed under
+`overlapping_subsets`). Materials are told apart by prim path. A material that only an MDL shader
+describes cannot be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given (a name or
+path the stage does not hold is an error), else the shader's own diffuse colour input, else grey, and
+the import names each such material and its stand-in. A mirrored mesh keeps its faces wound with
+their normals. Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under
 `hidden` in `scene.json`. A mesh the stage marks `doubleSided` gives objects marked
 `double_sided`, which `scene-to-mjcf` draws from both sides. Then bake with `roqsim scenes scene-to-mjcf --scene <name>`.
 See `THIRD_PARTY.md` for the depot import's provenance.
