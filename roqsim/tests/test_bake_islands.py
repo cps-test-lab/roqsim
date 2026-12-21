@@ -143,3 +143,34 @@ def test_a_face_over_half_a_large_map_is_checked_in_bounded_memory():
         tracemalloc.stop()
     assert shared.tolist() == [True, True]
     assert peak < 400e6
+
+
+def test_a_large_face_among_many_small_neighbours_is_checked_quickly():
+    """200 small faces lie in its box but beside it: only their own centres are tried."""
+    import time
+
+    rng = np.random.default_rng(0)
+    big = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]])
+    c = 0.55 + rng.random((200, 1, 2)) * 0.4  # above the big face's diagonal
+    small = c + np.array([[0.0, 0.0], [0.002, 0.0], [0.0, 0.002]])
+    uv = np.concatenate([big, small])
+    t = time.perf_counter()
+    shared = islands.shares_texels(uv, 4096, np.array([0]))
+    assert shared.tolist() == [False] and time.perf_counter() - t < 10.0
+
+
+def test_a_face_of_no_area_shares_no_texel():
+    uv = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], [[0.3, 0.3], [0.3, 0.3], [0.3, 0.3]]])
+    assert islands.shares_texels(uv, 16, np.array([0, 1])).tolist() == [False, False]
+
+
+def test_a_small_island_scaled_up_does_not_lift_the_large_faces_density():
+    """A 0.5 m² face at 5 texels per metre and a 0.5 cm² sliver scaled up to 1000 texels per metre:
+    about 5.1 over their area, where the two taken together would say 11."""
+    size = 100
+    big = np.array([[0.0, 0.0], [0.05, 0.0], [0.0, 0.05]])  # (5 / 100)² x 0.5 m² of the map
+    small = np.array([[0.5, 0.5], [0.6, 0.5], [0.5, 0.6]])
+    uv = np.stack([big, small])
+    area = np.array([0.5, 0.5e-4])
+    d = islands.reached_density(uv, area, size, np.ones(2, bool))
+    assert d == pytest.approx((0.5 * 5 + 0.5e-4 * 1000) / 0.50005, rel=1e-6)

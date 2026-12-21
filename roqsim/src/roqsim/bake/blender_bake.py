@@ -556,6 +556,10 @@ def _pack_and_grow(me, vid, size, skip, area, unseen_mask):
     )
 
 
+#: The most a light map grows in one round of laying out again.
+GROW_STEP = 1.5
+
+
 def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     """Lay out *ob*'s lightmap UVs; returns what it did, with the map's ``size``: the export's, or
     larger where the islands need more at *texels_per_m*, up to *cap* texels across. At the cap it
@@ -572,7 +576,8 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.object.mode_set(mode="OBJECT")
         info["uv_reused"] = True
-        info["size"] = size
+        grown = UV_FROM / f"{name}.size"  # the size the layout was made for, when it grew
+        info["size"] = int(grown.read_text()) if grown.exists() else size
         return info
     unseen = set(unseen_faces(ob)) if shrink_unseen else set()
     bpy.ops.object.mode_set(mode="EDIT")
@@ -622,7 +627,8 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
         me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
         enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
         # Packing islands into one another's hollows leaves a few overlapping: each of those faces
-        # is laid out on its own and the islands packed again, at the map's margin.
+        # is laid out on its own and the islands packed again as the first time, the small ones
+        # grown and the whole kept in the square.
         for _ in range(SETTLE_ROUNDS):
             sharing = _sharing(ob, size)
             if not sharing.any():
@@ -630,10 +636,8 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             layer = me.uv_layers["lightmap"]
             uv = islands.detach(uv_array(layer), np.flatnonzero(sharing), True)
             layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
-            pack(4.0 / size)
-            reached = islands.reached_density(
-                uv_array(me.uv_layers["lightmap"]), area, size, ~unseen_mask
-            )
+            more, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+            enlarged += more
         if reached >= target_tpm:
             break
         if size >= cap:
@@ -646,7 +650,10 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             )
             break
         # Packed into too small a square, every island shrank: lay out again on a larger one.
-        grown_size = max(size * 1.25, size * target_tpm / max(reached, 1e-6) * 1.1)
+        # Density does not grow in step with the map (an island's least size is in texels), so a
+        # step is at most GROW_STEP: a larger one overshoots to many times the map needed.
+        want = size * target_tpm / max(reached, 1e-6) * 1.1
+        grown_size = min(max(size * 1.25, want), size * GROW_STEP)
         size = min(cap, int(math.ceil(grown_size / 64) * 64))
     check_uv(name, me.uv_layers["lightmap"], "packing")
     left = int(_sharing(ob, size).sum())
@@ -655,7 +662,10 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             f"{left} faces still share a light-map texel with another face after "
             f"{SETTLE_ROUNDS} rounds of packing; each would be baked with another's light"
         )
-    info.update({"size": size, "texels_per_m": round(reached, 1)})
+    # A map with no face of area seen has no density to say (JSON has no infinity).
+    info.update(
+        {"size": size, "texels_per_m": round(reached, 1) if math.isfinite(reached) else None}
+    )
     info.update(
         {
             "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
