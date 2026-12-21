@@ -912,10 +912,11 @@ the time a thing there needs to be perceived: a way it has not seen along it tur
 and the time restarts whenever the way leaves the view, as a person turns and looks before stepping
 off. The way is in view when the path its body sweeps is: within ``fov`` of its heading less that
 path's angular half width where it would stand short of a thing (``atan(width / 2 / stop_gap)``, 37
-degrees for a walker). A push aside is the model turning its way more than that from its route's
-while something it perceives is within the probe's ``lookahead``; a wall alone pushes nothing. A way
-it already sees as it is let go, it takes at once, and having gone along it, it goes as before until
-it is held or pushed again: at its corners, with nobody near, it never looks. While a thing it
+degrees for a walker). A push aside is the model turning its way more than ``fov`` less that half
+width (38 degrees for a walker) from its route's while something it perceives is within the
+probe's ``lookahead`` plus its width; a wall alone pushes nothing. A way it already sees as it is
+let go, it takes at once, and having gone along it, it goes as before until it is held or pushed
+again: at its corners, with nobody near, it never looks. While a thing it
 perceives comes at it, it does not stand to look: its model answers for it. A look that has gone on
 as long as ``memory`` becomes a hold, said once as a warning and the event ``look_held``; it is a
 wait like the others (above), which ``reroute`` bounds at ``yield_time``, and the mover never walks

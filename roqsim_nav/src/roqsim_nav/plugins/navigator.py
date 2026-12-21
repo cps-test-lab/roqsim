@@ -1366,8 +1366,9 @@ class NavigatorPlugin(Plugin):
 
     def _pushed(self, wanted, clear: float) -> bool:
         """Whether its model pushes it aside for someone near: the way the model gives is more than
-        ``clear`` off the way its route asks for, while a thing it perceives is within its probe's
-        ``lookahead`` plus its width, in any direction (a wall alone does not count)."""
+        ``clear`` (``perception.fov`` less :meth:`_in_view_margin`) off the way its route asks
+        for, while a thing it perceives is within its probe's ``lookahead`` plus its width, in any
+        direction (a wall alone does not count)."""
         pref = np.asarray(self._core.pref_vel, dtype=float)
         if float(np.hypot(pref[0], pref[1])) < STOPPED:
             return False
