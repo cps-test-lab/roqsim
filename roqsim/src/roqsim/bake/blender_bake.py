@@ -490,9 +490,10 @@ def _pack_and_grow(me, vid, size, skip, area, unseen_mask):
     )
 
 
-def layout(name, ob, size, shrink_unseen, texels_per_m):
+def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     """Lay out *ob*'s lightmap UVs; returns what it did, with the map's ``size``: the export's, or
-    larger where the islands need more at *texels_per_m* (up to ``islands.LAYOUT_CAP``)."""
+    larger where the islands need more at *texels_per_m*, up to *cap* texels across. At the cap it
+    keeps the density it reaches, and says so: the density asked is then more than the cap holds."""
     me = ob.data
     uv2 = me.uv_layers.new(name="lightmap")
     me.uv_layers.active = uv2
@@ -544,26 +545,28 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
         lab, shown, texels_per_m, MIN_ISLAND * 1.5, 4.0, islands.PACKING_LOSS
     )
     info["islands_before_packing"] = int(lab.max()) + 1 if len(lab) else 0
-    size = max(size, int(math.ceil(need / 64.0) * 64))
+    cap = max(int(cap), size)  # the export never asks more than the cap
+    size = min(cap, max(size, int(math.ceil(need / 64.0) * 64)))
     base = uv_array(me.uv_layers["lightmap"]).astype(np.float32)
     skip = unseen_mask | (area < 1e-6)
     target_tpm = islands.MIN_REACHED * texels_per_m
-    size = min(size, islands.LAYOUT_CAP)
     while True:
         me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
         enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
         if reached >= target_tpm:
             break
-        if size >= islands.LAYOUT_CAP:
-            sys.exit(
+        if size >= cap:
+            info["capped"] = cap
+            print(
                 f"roqsim-bake: {name}: its {info['islands_before_packing']} UV islands reach "
-                f"{reached:.0f} texels/m on the largest light map a layout makes "
-                f"({islands.LAYOUT_CAP} px), under the {target_tpm:g} its class asks at least; "
-                "lower texels_per_m for its class"
+                f"{reached:.0f} texels/m of the {texels_per_m:g} asked on its largest light map "
+                f"({cap} px, its class's cap)",
+                flush=True,
             )
+            break
         # Packed into too small a square, every island shrank: lay out again on a larger one.
         grown_size = max(size * 1.25, size * target_tpm / max(reached, 1e-6) * 1.1)
-        size = min(islands.LAYOUT_CAP, int(math.ceil(grown_size / 64) * 64))
+        size = min(cap, int(math.ceil(grown_size / 64) * 64))
     check_uv(name, me.uv_layers["lightmap"], "packing")
     info.update({"size": size, "texels_per_m": round(reached, 1)})
     info.update(
@@ -662,8 +665,14 @@ def bake_entity(ename):
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
+    cap = SET["prop_cap"] if spec["class"] == "props" else SET["map_cap"]
     info = layout(
-        ename, ob, size, spec["class"] == "shell", float(SET["texels_per_m"][spec["class"]])
+        ename,
+        ob,
+        size,
+        spec["class"] == "shell",
+        float(SET["texels_per_m"][spec["class"]]),
+        cap,
     )
     size = info["size"]
     t_uv = round(time.time() - t0, 2)

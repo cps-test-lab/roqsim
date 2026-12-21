@@ -16,10 +16,9 @@ import numpy as np
 
 #: The room a packed layout takes over its islands' area (the export sizes a light map with it).
 PACKING_LOSS = 1.4
-#: The largest light map a layout may grow to for its islands; past it the bake fails, naming it.
-LAYOUT_CAP = 8192
-#: The least fraction of the asked texels per metre a layout must reach: under it, it lays out again
-#: on a larger map, and at LAYOUT_CAP the bake fails, naming the entity.
+#: The least fraction of the asked texels per metre a layout aims for: under it, it lays out again
+#: on a larger map, up to its class's cap (``prop_cap``, else ``map_cap``), where it keeps what it
+#: reaches and the bake says so.
 MIN_REACHED = 0.75
 
 
