@@ -295,3 +295,70 @@ def test_no_lender_farther_than_the_reach():
     uv, pos, nm = _three([(1, 0, 0), (1, 0.5, 0), (far, 0, 0)])
     out, lent_by = islands.borrow_texels(uv, pos, np.zeros(3, int), nm, _UP)
     assert lent_by[2] == -1 and np.allclose(out[2], uv[2])
+
+
+def test_a_face_over_half_a_large_map_is_checked_in_bounded_memory():
+    """Its texel centres are taken a block at a time: all of them at once would be gigabytes."""
+    import tracemalloc
+
+    uv = np.array(
+        [
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],  # half of the map
+            [[0.10, 0.10], [0.11, 0.10], [0.10, 0.11]],  # a small face lying on it
+        ]
+    )
+    tracemalloc.start()
+    try:
+        shared = islands.shares_texels(uv, 4096, np.array([0, 1]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert shared.tolist() == [True, True]
+    assert peak < 400e6
+
+
+def test_many_faces_in_one_cell_find_their_lender_in_bounded_memory():
+    """4000 lenders and 4000 borrowers in one cell are 16 M candidate pairs: taken in chunks."""
+    import tracemalloc
+
+    rng = np.random.default_rng(0)
+    src = rng.random((4000, 3)) * 1e-3
+    dst = rng.random((4000, 3)) * 1e-3
+    part = np.zeros(4000, int)
+    tracemalloc.start()
+    try:
+        near, d = islands._nearest_within(src, part, dst, part, 1e-3)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    brute = np.linalg.norm(dst[:, None] - src[None], axis=2)
+    assert np.allclose(d, brute.min(1)) and peak < 400e6
+
+
+def test_parts_too_many_for_one_key_are_taken_in_groups():
+    """A cell key of part and place would not fit in an int64 for so many parts at this cell size."""
+    rng = np.random.default_rng(1)
+    h = 1e-6
+    src = rng.random((200, 3))
+    src_part = rng.integers(0, 10, 200) * 10**9  # part ids far apart, as any labels may be
+    dst = src + rng.uniform(-h / 4, h / 4, src.shape)
+    near, d = islands._nearest_within(src, src_part, dst, src_part, h)
+    assert (src_part[near] == src_part).all() and (d <= h).all()
+    assert (near == np.arange(200)).all()
+
+
+def test_a_part_too_large_to_key_is_refused():
+    pts = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    with pytest.raises(ValueError, match="too many to key"):
+        islands._nearest_within(pts, np.zeros(2, int), pts, np.zeros(2, int), 1e-7)
+
+
+def test_a_face_of_another_part_is_not_found_through_an_overflowing_key():
+    """2^20 cells along each axis and part ids 16 apart: a key of part and place in one int64 wraps
+    to the same value for both parts."""
+    far = float(2**20 - 3)
+    src = np.array([[0.2, 0.2, 0.2], [far, far, far]])
+    src_part = np.array([16, 0])
+    dst = np.array([[0.3, 0.3, 0.3]])
+    near, d = islands._nearest_within(src, src_part, dst, np.array([0]), 1.0)
+    assert near.tolist() == [-1] and np.isinf(d).all()

@@ -1028,3 +1028,46 @@ def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path):
         assert faces == 2 * int(m.mesh_facenum[m.geom_dataid[geom["sheet"]]])
     finally:
         engine.shutdown()
+
+
+def test_the_plugin_docstring_lists_every_key_of_its_schema():
+    import re
+
+    from roqsim.plugins import baked_lighting
+
+    listed = re.findall(r"^      (\w+):", baked_lighting.__doc__, re.M)
+    assert sorted(listed) == sorted(baked_lighting.BakedLightingPlugin.CONFIG_SCHEMA)
+
+
+def test_on_a_shell_map_only_the_double_sided_geom_may_take_its_back(tmp_path):
+    """A mesh plate sharing the shell's light map with a double-sided sheet stays single-sided: with
+    every back brighter than its front, only the sheet's faces take theirs."""
+    from roqsim.bake import run
+
+    plate = (
+        '<mesh name="plate" inertia="shell" vertex="0 0 0  0.4 0 0  0.4 0.4 0  0 0.4 0" '
+        'face="0 1 2  0 2 3"/>'
+    )
+    world = _sheet_world(tmp_path)
+    xml = (world.parent / "room.xml").read_text()
+    xml = xml.replace("<asset>", "<asset>" + plate, 1).replace(
+        "<worldbody>",
+        '<worldbody><geom name="plate" type="mesh" mesh="plate" pos="1 0 1.5" contype="0" '
+        'conaffinity="0"/>',
+        1,
+    )
+    spec = mujoco.MjSpec.from_string(xml)
+    analysis, _ = analyse_spec(spec, PRESETS["default"])
+    names = [g.name for g in analysis.export.geoms]
+    sheet, plate_id = names.index("sheet"), names.index("plate")
+    ent = next(e for e in analysis.export.entities.values() if sheet in e.geom)
+    assert ent.cls != "props" and plate_id in ent.geom
+    n, size = len(ent.geom), 64
+    g = int(np.ceil(np.sqrt(n)))
+    i = np.arange(n)
+    corner = np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]]) / g
+    uv = np.stack([(i % g) / g, (i // g) / g], 1)[:, None] + corner[None]
+    front = np.zeros((size, size, 3), np.float32)
+    back = np.ones((size, size, 3), np.float32)
+    flip, _ = run.choose_sides(front, back, uv, size, run.keeps_front(analysis, ent))
+    assert flip[ent.geom == sheet].all() and not flip[ent.geom != sheet].any()

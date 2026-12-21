@@ -54,6 +54,7 @@ schema)::
       quality: default      # default (sized for a CPU) | high (full quality, for a GPU; > 5 MB)
       texels_per_m: {}      # light-map resolution per class, over the preset: {shell, floor, props}
       samples: 0            # Cycles samples per texel, over the preset (0: the preset's)
+      shrink_unseen: true   # a shell face nothing in the world sees is laid out at a twentieth
       denoise: true         # Open Image Denoise over the passes
       lights: auto          # auto (fixtures, else MJCF lights, else the default) | a list of lights
       sky: null             # a uniform white sky's radiance, W/(m² sr), lighting every face open

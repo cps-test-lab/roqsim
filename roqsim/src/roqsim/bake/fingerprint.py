@@ -169,7 +169,11 @@ def compare(stored: dict, current: dict) -> dict:
             for k in set(current.get("settings", {})) | set(stored.get("settings", {}))
             if current.get("settings", {}).get(k) != stored.get("settings", {}).get(k)
         )
-        reasons.append(f"the bake's settings differ ({', '.join(diff)})")
+        if "layout" in diff:
+            reasons.append("its light maps were laid out before faces were kept off shared texels")
+            diff.remove("layout")
+        if diff:
+            reasons.append(f"the bake's settings differ ({', '.join(diff)})")
     status = "stale" if reasons else ("partial" if missing else "fresh")
     return {
         "status": status,

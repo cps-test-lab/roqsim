@@ -182,17 +182,6 @@ def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
         ) * (p[:, None, 1] - b[None, :, 1])
 
     for k, f in enumerate(np.asarray(faces, dtype=np.int64)):
-        x0, y0 = np.floor(lo[f] * size - 0.5).astype(int)
-        x1, y1 = np.ceil(hi[f] * size - 0.5).astype(int)
-        xs, ys = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
-        pts = (np.stack([xs.ravel(), ys.ravel()], 1) + 0.5) / size
-        own = uv[f][None]
-        d = [side(pts, own[:, i], own[:, (i + 1) % 3])[:, 0] for i in range(3)]
-        mine = pts[
-            ((d[0] >= 0) & (d[1] >= 0) & (d[2] >= 0)) | ((d[0] <= 0) & (d[1] <= 0) & (d[2] <= 0))
-        ]
-        if not len(mine):
-            continue
         near = np.flatnonzero(
             (hi[:, 0] >= lo[f, 0])
             & (lo[:, 0] <= hi[f, 0])
@@ -202,15 +191,38 @@ def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
         near = near[near != f]
         if not len(near):
             continue
-        t = uv[near]
-        # Points times triangles in blocks of at most SHARE_BLOCK, whatever the face's size.
-        step = max(1, SHARE_BLOCK // len(near))
-        for s in range(0, len(mine), step):
-            p = mine[s : s + step]
-            e = [side(p, t[:, i], t[:, (i + 1) % 3]) for i in range(3)]
-            inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | ((e[0] < 0) & (e[1] < 0) & (e[2] < 0))
-            if inside.any():
-                out[k] = True
+        x0, y0 = np.floor(lo[f] * size - 0.5).astype(int)
+        x1, y1 = np.ceil(hi[f] * size - 0.5).astype(int)
+        own = uv[f][None]
+        # The face's texel centres a block of rows at a time, and those it holds against its near
+        # triangles in blocks of at most SHARE_BLOCK pairs: bounded whatever the face's size.
+        rows = max(1, SHARE_BLOCK // (x1 - x0 + 1))
+        tri_step = min(len(near), SHARE_BLOCK)
+        pt_step = max(1, SHARE_BLOCK // tri_step)
+        xs = np.arange(x0, x1 + 1)
+        for r in range(y0, y1 + 1, rows):
+            gx, gy = np.meshgrid(xs, np.arange(r, min(r + rows, y1 + 1)))
+            pts = (np.stack([gx.ravel(), gy.ravel()], 1) + 0.5) / size
+            d = [side(pts, own[:, i], own[:, (i + 1) % 3])[:, 0] for i in range(3)]
+            mine = pts[
+                ((d[0] >= 0) & (d[1] >= 0) & (d[2] >= 0))
+                | ((d[0] <= 0) & (d[1] <= 0) & (d[2] <= 0))
+            ]
+            del pts, d
+            for s in range(0, len(mine), pt_step):
+                p = mine[s : s + pt_step]
+                for t0 in range(0, len(near), tri_step):
+                    t = uv[near[t0 : t0 + tri_step]]
+                    e = [side(p, t[:, i], t[:, (i + 1) % 3]) for i in range(3)]
+                    inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | (
+                        (e[0] < 0) & (e[1] < 0) & (e[2] < 0)
+                    )
+                    if inside.any():
+                        out[k] = True
+                        break
+                if out[k]:
+                    break
+            if out[k]:
                 break
     return out
 
@@ -253,7 +265,7 @@ def fill_buried(maps: list[np.ndarray], buried: np.ndarray, rounds: int) -> int:
 #: The cell sides, in metres, a face holding no texel of its own looks for a lender in, finest first;
 #: the last is the farthest a lender may be.
 BORROW_REACH = (1e-3, 2e-3, 4e-3, 8e-3, 16e-3, 32e-3)
-#: Candidate pairs compared at once.
+#: Candidate pairs compared at once, however many points share a cell.
 _BORROW_CHUNK = 1 << 21
 
 
@@ -262,45 +274,66 @@ def _nearest_within(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per point of *dst*, the nearest point of *src* of its part among the 27 cells of side *h*
     round it, and its distance (-1 and inf where there is none). A nearest found within *h* is the
-    nearest of all: a nearer one would lie in those cells."""
+    nearest of all: a nearer one would lie in those cells.
+
+    Candidate pairs are compared at most :data:`_BORROW_CHUNK` at a time, however many share a cell.
+    A cell is keyed by its part and its place in one int64; parts are taken in groups small enough
+    for the key to fit."""
+    src, dst = np.asarray(src, np.float64), np.asarray(dst, np.float64)
+    best = np.full(len(dst), -1, np.int64)
+    dist = np.full(len(dst), np.inf)
+    if not len(src) or not len(dst):
+        return best, dist
+    parts, inv = np.unique(np.concatenate([src_part, dst_part]), return_inverse=True)
+    sp, dp = inv[: len(src)], inv[len(src) :]
     cell_src = np.floor(src / h).astype(np.int64)
     cell_dst = np.floor(dst / h).astype(np.int64)
     lo = np.minimum(cell_src.min(0), cell_dst.min(0)) - 1
-    span = np.maximum(cell_src.max(0), cell_dst.max(0)) - lo + 2
+    span = [int(v) for v in np.maximum(cell_src.max(0), cell_dst.max(0)) - lo + 2]
+    room = (1 << 62) // (span[0] * span[1] * span[2])
+    if room < 1:
+        raise ValueError(f"a part spans {span} cells of {h} m: too many to key in one int64")
+    for g0 in range(0, len(parts), room):
+        s_sel = np.flatnonzero((sp >= g0) & (sp < g0 + room))
+        d_sel = np.flatnonzero((dp >= g0) & (dp < g0 + room))
+        if not len(s_sel) or not len(d_sel):
+            continue
 
-    def key(cells, part):
-        c = cells - lo
-        return ((part.astype(np.int64) * span[0] + c[:, 0]) * span[1] + c[:, 1]) * span[2] + c[:, 2]
+        def key(cells, part, g0=g0):
+            c = cells - lo
+            return (((part - g0) * span[0] + c[:, 0]) * span[1] + c[:, 1]) * span[2] + c[:, 2]
 
-    src_key = key(cell_src, src_part)
-    order = np.argsort(src_key, kind="stable")
-    ordered = src_key[order]
-    best = np.full(len(dst), -1, np.int64)
-    dist = np.full(len(dst), np.inf)
-    for dx in (-1, 0, 1):
-        for dy in (-1, 0, 1):
-            for dz in (-1, 0, 1):
-                k = key(cell_dst + [dx, dy, dz], dst_part)
-                first = np.searchsorted(ordered, k, "left")
-                count = np.searchsorted(ordered, k, "right") - first
-                for s in range(0, len(dst), _BORROW_CHUNK):
-                    cnt = count[s : s + _BORROW_CHUNK]
-                    total = int(cnt.sum())
-                    if not total:
-                        continue
-                    who = np.repeat(np.arange(s, s + len(cnt)), cnt)
-                    at = np.repeat(first[s : s + _BORROW_CHUNK] - np.cumsum(cnt) + cnt, cnt)
-                    cand = order[at + np.arange(total)]
-                    d = np.linalg.norm(src[cand] - dst[who], axis=1)
-                    # the nearest candidate per point: sort by point, then distance
-                    o = np.lexsort((d, who))
-                    who, cand, d = who[o], cand[o], d[o]
-                    head = np.ones(len(who), bool)
-                    head[1:] = who[1:] != who[:-1]
-                    who, cand, d = who[head], cand[head], d[head]
-                    better = d < dist[who]
-                    best[who[better]], dist[who[better]] = cand[better], d[better]
+        src_key = key(cell_src[s_sel], sp[s_sel])
+        order = s_sel[np.argsort(src_key, kind="stable")]
+        ordered = np.sort(src_key, kind="stable")
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    k = key(cell_dst[d_sel] + [dx, dy, dz], dp[d_sel])
+                    first = np.searchsorted(ordered, k, "left")
+                    count = np.searchsorted(ordered, k, "right") - first
+                    _nearest_pairs(src, dst, order, d_sel, first, count, best, dist)
     return best, dist
+
+
+def _nearest_pairs(src, dst, order, d_sel, first, count, best, dist) -> None:
+    """Lower *best*/*dist* of each point ``d_sel[i]`` over its ``count[i]`` candidates
+    ``order[first[i]:first[i] + count[i]]``, the pairs taken :data:`_BORROW_CHUNK` at a time."""
+    cum = np.cumsum(count)
+    total = int(cum[-1]) if len(cum) else 0
+    for a in range(0, total, _BORROW_CHUNK):
+        pair = np.arange(a, min(a + _BORROW_CHUNK, total), dtype=np.int64)
+        i = np.searchsorted(cum, pair, "right")  # the point each pair is of
+        cand = order[first[i] + pair - (cum[i] - count[i])]
+        who = d_sel[i]
+        d = np.linalg.norm(src[cand] - dst[who], axis=1)
+        o = np.lexsort((d, who))  # by point, then distance: the first of each point is its nearest
+        who, cand, d = who[o], cand[o], d[o]
+        head = np.ones(len(who), bool)
+        head[1:] = who[1:] != who[:-1]
+        who, cand, d = who[head], cand[head], d[head]
+        better = d < dist[who]
+        best[who[better]], dist[who[better]] = cand[better], d[better]
 
 
 def borrow_texels(
