@@ -262,3 +262,36 @@ def test_a_patch_sharing_no_corner_with_its_surface_borrows_from_the_nearest_fac
     written[0:4, 0:4] = True
     _, lent_by = islands.borrow_texels(uv, pos, np.zeros(2, int), _normal_map(8, written), _UP[:2])
     assert lent_by.tolist() == [-1, 0]
+
+
+def _three(mids, size=10):
+    """Faces of one part with middles at *mids* (mm): the first two stand on texels of their own,
+    the last on none."""
+    tri = np.array([[0, 0, 0], [0.03, 0, 0], [0, 0.03, 0]]) - [0.01, 0.01, 0]
+    pos = np.array([tri + m for m in mids], float) * 1e-3
+    uv = np.array(
+        [
+            [[0.0, 0.0], [0.2, 0.0], [0.0, 0.2]],
+            [[0.8, 0.8], [1.0, 0.8], [0.8, 1.0]],
+            [[0.5, 0.5], [0.5001, 0.5], [0.5, 0.5001]],
+        ]
+    )
+    written = np.zeros((size, size), bool)
+    written[0:2, 0:2] = True
+    written[8:10, 8:10] = True
+    return uv, pos, _normal_map(size, written)
+
+
+def test_the_nearest_lender_is_taken_not_the_first_in_its_cell():
+    """Both lenders lie in one 1 mm cell; the second is nearer."""
+    uv, pos, nm = _three([(0.05, 0.05, 0), (0.85, 0.85, 0), (0.9, 0.9, 0)])
+    _, lent_by = islands.borrow_texels(uv, pos, np.zeros(3, int), nm, _UP)
+    assert lent_by.tolist() == [-1, -1, 1]
+
+
+def test_no_lender_farther_than_the_reach():
+    """The lenders lie in the cell next to the face's, at almost twice the reach."""
+    far = 1 + 1000 * islands.BORROW_REACH[-1] * 1.9
+    uv, pos, nm = _three([(1, 0, 0), (1, 0.5, 0), (far, 0, 0)])
+    out, lent_by = islands.borrow_texels(uv, pos, np.zeros(3, int), nm, _UP)
+    assert lent_by[2] == -1 and np.allclose(out[2], uv[2])

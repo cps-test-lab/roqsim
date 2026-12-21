@@ -741,8 +741,10 @@ def passes(name, ob, size, suffix="", texels_per_m=0.0):
     t0 = time.time()
     reach = max(BURIED_MIN_REACH, 0.5 / texels_per_m) if texels_per_m > 0 else BURIED_MIN_REACH
     world.light_settings.distance = reach
-    near = bake_pass(ob, size, "ao_near", type="AO")
-    world.light_settings.distance = AO_DISTANCE
+    try:
+        near = bake_pass(ob, size, "ao_near", type="AO")
+    finally:  # the next pass and entity look the full distance, whatever happened here
+        world.light_settings.distance = AO_DISTANCE
     # A texel the bake wrote (its normal is never zero): the empty space between islands is not
     # buried, only unused.
     buried = (near.mean(2) < BURIED_OPEN) & (out["normal"].sum(2) > 0)

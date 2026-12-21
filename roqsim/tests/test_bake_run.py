@@ -968,3 +968,39 @@ def test_faces_sharing_for_two_rounds_are_settled_by_the_third(tmp_path, monkeyp
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
     summary = _bake(world, device="cpu", jobs=1)
     assert summary["entities"] == 3
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_failed_covering_pass_leaves_the_next_light_map_its_full_ao_distance(
+    tmp_path, monkeypatch
+):
+    """The covering pass shortens the AO distance; failing inside it, it gives the distance back."""
+    script = Path(run.blender_script()).read_text()
+    marker = "def bake_pass(ob, size, kind, **kw):\n"
+    entry = "def bake_entity(ename):\n"
+    assert marker in script and entry in script
+    patched = script.replace(
+        marker,
+        marker + '    if kind == "ao_near" and ob.name == ENTITIES[0]:\n'
+        '        raise RuntimeError("injected fault")\n',
+        1,
+    ).replace(
+        entry,
+        entry + '    print("AO_DISTANCE", ename, world.light_settings.distance, flush=True)\n',
+        1,
+    )
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(patched)
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    shutil.copy(_ISLANDS, faulty.parent)
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    work = tmp_path / "work"
+    with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\)"):
+        _bake(world, device="cpu", jobs=1, work=work)
+    said = [
+        ln.split()
+        for log in work.glob("*.log")
+        for ln in log.read_text().splitlines()
+        if ln.startswith("AO_DISTANCE")
+    ]
+    assert len(said) == 3 and all(float(w[2]) == 1.0 for w in said)
