@@ -940,16 +940,14 @@ def test_another_process_pruning_the_cache_fails_no_load(tmp_path, monkeypatch):
     assert pages[0].shape == (4, 8, 3) and meta["pages"] == [[8, 4]]
 
 
-#: A static sheet drawn from both sides: its front, and its back (the same quad wound the other way),
-#: named as its back in the model, as scene-to-mjcf writes it (roqsim.double_sided).
+#: A static sheet drawn from both sides: one mesh holding its two faces and then their twins, named
+#: double-sided in the model, as scene-to-mjcf writes it (roqsim.double_sided).
 _SHEET = """
   <asset>
     <mesh name="sheet" inertia="shell" vertex="0 0 0  0.4 0 0  0.4 0 0.4  0 0 0.4"
-          face="0 1 2  0 2 3"/>
-    <mesh name="sheet__back" inertia="shell" vertex="0 0 0  0.4 0 0  0.4 0 0.4  0 0 0.4"
-          face="0 2 1  0 3 2"/>
+          face="0 1 2  0 2 3  2 1 0  3 2 0"/>
   </asset>
-  <custom><text name="roqsim:double_sided_backs" data='{"sheet__back": "sheet"}'/></custom>
+  <custom><text name="roqsim:double_sided" data='["sheet"]'/></custom>
 """
 
 
@@ -960,25 +958,24 @@ def _sheet_world(tmp_path):
         .replace(
             "<worldbody>",
             '<worldbody><geom name="sheet" type="mesh" mesh="sheet" pos="-1 0 0.5" contype="0" '
-            'conaffinity="0"/><geom name="sheet__back" type="mesh" mesh="sheet__back" pos="-1 0 0.5" '
-            'contype="0" conaffinity="0"/>',
+            'conaffinity="0"/>',
             1,
         )
     )
     return write_world(tmp_path, xml=xml)
 
 
-def test_a_double_sided_geom_is_baked_from_both_sides_and_its_back_left_out(tmp_path):
+def test_a_double_sided_geom_is_baked_from_both_sides_each_face_once(tmp_path):
     world = _sheet_world(tmp_path)
     spec = mujoco.MjSpec.from_file(str(world.parent / "room.xml"))
     analysis, _ = analyse_spec(spec, PRESETS["default"])
     export = analysis.export
     names = [g.name for g in export.geoms]
-    assert "sheet__back" not in names
-    sheet = export.geoms[names.index("sheet")]
-    assert sheet.double_sided
-    holder = next(e for e in export.entities.values() if names.index("sheet") in e.geom)
+    sheet = names.index("sheet")
+    assert export.geoms[sheet].double_sided
+    holder = next(e for e in export.entities.values() if sheet in e.geom)
     assert holder.two_sided
+    assert int((holder.geom == sheet).sum()) == 2  # its two faces, not their twins
     assert analysis.fingerprint["geoms"]["sheet"]["double_sided"] is True
     assert "double_sided" not in analysis.fingerprint["geoms"]["wall_e"]
 
@@ -990,14 +987,12 @@ def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path):
     try:
         assert codes(engine) == ["bake_used"]
         m = engine.ctx.model
-        geom = {
-            n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ("sheet", "sheet__back")
-        }
+        sheet = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet")
         visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet__baked")
-        # the back is drawn by the baked mesh, which holds the sheet's faces both ways round
-        assert m.geom_group[geom["sheet"]] == 3 and m.geom_group[geom["sheet__back"]] == 3
+        # the baked mesh holds the sheet's faces both ways round, as the sheet's own mesh does
+        assert m.geom_group[sheet] == 3
         faces = int(m.mesh_facenum[m.geom_dataid[visual]])
-        assert faces == 2 * int(m.mesh_facenum[m.geom_dataid[geom["sheet"]]])
+        assert faces == int(m.mesh_facenum[m.geom_dataid[sheet]]) == 4
     finally:
         engine.shutdown()
 

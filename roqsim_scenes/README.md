@@ -221,11 +221,12 @@ radians about its footprint centre, as a world's `pose:` reads its `yaw`). Textu
 a UV'd mesh).
 
 **Both sides.** MuJoCo's renderer shows a face from its front only. An object marked `double_sided`
-(by `usd-to-scene`, from USD's `doubleSided`) gets a back geom: the same triangles wound the other
-way, drawn and never collided, named as its back in the model text element
-`roqsim:double_sided_backs` (`roqsim.double_sided`), so the bake and the glTF export leave it out.
-Other readers see it as a geom of its own (a segmentation camera labels it `<front>__back`).
-`--single-sided` draws such objects from their front only.
+(by `usd-to-scene`, from USD's `doubleSided`) keeps one geom whose mesh holds each face twice: as the
+source has it, then wound the other way with its normal turned round. It stays one object to every
+reader (a segmentation camera gives it one label, a coverage estimate counts it once) and collides
+by its hull as before. The model text element `roqsim:double_sided` names such geoms
+(`roqsim.double_sided`), so the bake and the glTF export take each face once. The object's mesh
+must be an OBJ. `--single-sided` draws such objects from their front only.
 
 **Collision** is convex per object by default (`collision: convex`); walls/columns/doors are near-convex
 so their hulls are exact, a concave prop collides as its filled hull. `collision: none` makes the scene

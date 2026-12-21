@@ -49,7 +49,7 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .. import double_sided, presence
+from .. import presence
 from . import compose_cache
 from .analysis import Analysis
 from .settings import RIG, fill_direction, rig_light
@@ -771,7 +771,7 @@ def compose(
                 pool = pooled.setdefault((root_id, tname), [])
                 pool.append((cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows], rec))
                 if rec.double_sided:
-                    # Its back: the same faces turned round, on the same texels.
+                    # Its twins: the same faces turned round, on the same texels.
                     pool.append((cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, ~sub.flip[rows], rec))
                 continue
             # Its visual mesh in its body's frame.
@@ -805,13 +805,6 @@ def compose(
         _add_visual(spec, body, name, name, tname, *_mesh_arrays(pos, nrm, uv, flip))
     stats["merged"] = {"geoms": len(merged), "meshes": len(pooled)}
     stats["atlas"] = {"pages": [list(dims) for dims in page_dims], "materials": len(materials)}
-    for key in list(replaced):
-        rec = by_key.get(key)
-        if rec is not None and rec.double_sided:
-            # Its back is drawn by the baked mesh too, which holds both sides.
-            back = spec.geom(double_sided.back_name(rec.name))
-            if back is not None:
-                back.group = 3
     for g in replaced.values():
         g.group = 3  # still collides, still met by every ray; drawn as its bake
     # The light sources glow, in their own colour or the one the world named.
