@@ -292,8 +292,10 @@ def _contact(engine, seconds):
     entities = engine.ctx.entities
     mine = [g for g in entity_geoms(model, entities.get("pedestrian"), strict=False) if solid(g)]
     its = [g for g in entity_geoms(model, entities.get("robot"), strict=False) if solid(g)]
-    body = lambda n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, entities.get(n).body)  # noqa: E731
-    wb, rb = body("pedestrian"), body("robot")
+    wb, rb = (
+        mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, entities.get(n).body)
+        for n in ("pedestrian", "robot")
+    )
     lw, lr = data.xpos[wb][:2].copy(), data.xpos[rb][:2].copy()
     for k in range(int(seconds / engine.ctx.dt)):
         engine.step()
@@ -312,8 +314,8 @@ def _contact(engine, seconds):
 #: The grid of the encounter: how fast the robot creeps (m/s) and how long it stands first (s).
 CREEPS = (0.18, 0.30, 0.36)
 DWELLS = (5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0)
-#: The cells where the walker before this change touches the robot not at all: every one of the
-#: slowest robot, and two more. In every other cell it walked into the robot.
+#: The cells where a walker that does not look before it sets off touches the robot not at all:
+#: every one of the slowest robot, and two more. In every other cell such a walker walks into it.
 CLEAR_BEFORE = {(0.18, d) for d in DWELLS} | {(0.30, 6.5), (0.36, 5.0)}
 
 
@@ -321,7 +323,7 @@ CLEAR_BEFORE = {(0.18, d) for d in DWELLS} | {(0.30, 6.5), (0.36, 5.0)}
 def test_over_the_grid_no_contact_is_the_walkers_and_none_is_new(tmp_path, creep, dwell):
     """Over robots creeping at 0.18 to 0.36 m/s after standing 5 to 8 s: the walker never walks
     into the robot (a contact is the walker's where it closes on the robot at 0.05 m/s or more),
-    and where the walker before this change touched the robot not at all, nothing touches.
+    and where a walker that does not look touches the robot not at all, nothing touches.
 
     Two cells keep a contact, the robot's: at 0.30 m/s after 5.0 s and 0.36 m/s after 7.5 s, orca
     backs the walker against the dividing wall beside the doorway, facing away; once orca lets it
@@ -380,7 +382,7 @@ def _never_looks(engine, seconds):
 
 def test_a_walker_with_nobody_near_never_looks_at_its_corners(tmp_path):
     """Through the doorway and round a right-angled corner, the robot standing far away: its model
-    holds and pushes it for nobody, so it never stands to look at the corner, as on main."""
+    holds and pushes it for nobody, so it never stands to look at the corner."""
     goals = [[0.5, 2.0], [0.5, 0.0], [-3.5, 0.0]]
     engine = _engine(tmp_path, robot_at=(4.0, -4.0), goals=goals)
     try:
@@ -391,7 +393,7 @@ def test_a_walker_with_nobody_near_never_looks_at_its_corners(tmp_path):
 
 def test_a_walker_steered_by_give_way_never_looks(tmp_path):
     """give_way holds a held walker still, so it cannot have drifted to face away: the encounter
-    under give_way has the walker never stand to look, as on main."""
+    under give_way has the walker never stand to look."""
     engine = _engine(tmp_path, steer="give_way")
     try:
         assert _never_looks(engine, 16.0) == 0, "a give_way walker stood to look"
@@ -410,3 +412,13 @@ def test_a_field_of_view_narrower_than_the_way_it_looks_along_is_refused_at_load
         with pytest.raises(Exception) as err:
             _engine(tmp_path)
     assert "perception.fov" in str(err.value)
+
+
+def test_a_give_way_walker_with_that_field_of_view_still_loads(tmp_path):
+    """give_way never has a walker look, so a field of view that narrow refuses no such world."""
+    import roqsim_walker.output as walker_output
+
+    narrow = {**walker_output.WALKER_PERCEPTION, "fov": 30.0}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(walker_output.WalkerOutput, "perception", narrow)
+        _engine(tmp_path, steer="give_way").shutdown()

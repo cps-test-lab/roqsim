@@ -445,7 +445,7 @@ def test_two_groups_steering_through_each_other_keep_apart_and_arrive(tmp_path, 
         for n, _, goal in walkers:
             assert np.linalg.norm(_xy(engine, n) - goal) < 0.3, f"{n} did not arrive"
         said = ", ".join(f"{pair} {depth * 100:.1f} cm" for pair, depth in sorted(touches.items()))
-        if touches and set(touches) == {"g0e-g1e"} and 0.02 < touches["g0e-g1e"] < 0.07:
+        if touches and set(touches) == {"g0e-g1e"} and 0.04 < touches["g0e-g1e"] < 0.07:
             raise _KnownTouch(said)
         assert not touches, f"into each other: {said}"
     finally:

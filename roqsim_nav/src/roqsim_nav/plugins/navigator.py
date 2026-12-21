@@ -637,9 +637,6 @@ class NavigatorPlugin(Plugin):
         self._last_pose: tuple[float, np.ndarray] | None = None
         #: The speed the probe's pace has reached (m/s), or ``None`` while nothing paces it.
         self._paced_speed: float | None = None
-        #: Since when the way it is to go has been in its view, ``None`` while it is not; since
-        #: when it has stood to look, ``None`` while it does not; and whether its look ran past
-        #: its bound (:meth:`_looks_first`).
         #: Whether its model held it or pushed it aside since it last went along a way it has
         #: seen along; since when that way has been in its view (``None`` while it is not); since
         #: when it has stood to look; and whether it said its look became a hold
@@ -892,7 +889,8 @@ class NavigatorPlugin(Plugin):
                     f"orca), or set `perception: false`."
                 )
             margin = self._in_view_margin()
-            if self._yields and self._output.turns_in_hold and self._sight.fov <= margin:
+            looks = self._yields and self._output.turns_in_hold
+            if looks and getattr(service.model, "drifts_held", False) and self._sight.fov <= margin:
                 # It moves only along a way in its view by this margin (`_looks_first`): with a
                 # narrower field of view no way ever is, and it would stand looking for good.
                 raise RegistryError(
@@ -1297,8 +1295,8 @@ class NavigatorPlugin(Plugin):
         view, as a person turns and looks before stepping off. The way is in view where the path
         its body sweeps is: within ``perception.fov`` of its heading less that path's angular half
         width where it would stand short of a thing (:meth:`_in_view_margin`). A way it already
-        sees as the model lets it go, it takes at once; having gone along its way, it goes as on
-        main until its model holds or pushes it again.
+        sees as the model lets it go, it takes at once; having gone along its way, it does not look
+        again until its model holds or pushes it again.
 
         While a thing it perceives comes at it, it does not stand to look: its model, which
         perceives that thing, answers for it. A look that has gone on as long as a person keeps a
@@ -1309,7 +1307,7 @@ class NavigatorPlugin(Plugin):
         (:attr:`~roqsim_nav.outputs.NavOutput.turns_in_hold`) looks: one that cannot turn would
         never come to face the way. A mover on its route (not steered), one steered by a model
         that holds a held agent still (``give_way``), one that perceives everything, one with
-        nobody near it, and one backing off in a recovery go as on main."""
+        nobody near it, and one backing off in a recovery never look."""
         now = float(ctx.sim_time)
         sight = self._sight
         if (
@@ -1369,7 +1367,7 @@ class NavigatorPlugin(Plugin):
     def _pushed(self, wanted, clear: float) -> bool:
         """Whether its model pushes it aside for someone near: the way the model gives is more than
         ``clear`` off the way its route asks for, while a thing it perceives is within its probe's
-        ``lookahead`` and width (a wall alone does not count)."""
+        ``lookahead`` plus its width, in any direction (a wall alone does not count)."""
         pref = np.asarray(self._core.pref_vel, dtype=float)
         if float(np.hypot(pref[0], pref[1])) < STOPPED:
             return False
@@ -1386,14 +1384,14 @@ class NavigatorPlugin(Plugin):
         return math.atan2(0.5 * probe.width, max(probe.stop_gap, 1e-6))
 
     def _approached(self) -> bool:
-        """Whether a thing it perceives comes at it within its probe's ``lookahead`` (and its
-        width), closing at :data:`~roqsim_nav.caution._CROSSING` or more: then its model, which
-        perceives that thing, answers for it, and it does not stand to look."""
+        """Whether a thing it perceives comes at it within its probe's ``lookahead`` plus its
+        width, in any direction, closing at :data:`~roqsim_nav.caution._CROSSING` or more: then
+        its model, which perceives that thing, answers for it, and it does not stand to look."""
         return self._near(lambda xy, v, rel, dist: -float(v @ rel) / dist >= _CROSSING)
 
     def _near(self, test) -> bool:
-        """Whether a thing it perceives within its probe's ``lookahead`` and width passes
-        ``test(xy, v, rel, dist)``."""
+        """Whether a thing it perceives within its probe's ``lookahead`` plus its width of it, in
+        any direction, passes ``test(xy, v, rel, dist)``."""
         probe = self._caution
         perceived = probe.perceived if probe.perceived is not None else ()
         pos = np.asarray(self._state.pos, dtype=float)
