@@ -295,3 +295,23 @@ def test_no_lender_farther_than_the_reach():
     uv, pos, nm = _three([(1, 0, 0), (1, 0.5, 0), (far, 0, 0)])
     out, lent_by = islands.borrow_texels(uv, pos, np.zeros(3, int), nm, _UP)
     assert lent_by[2] == -1 and np.allclose(out[2], uv[2])
+
+
+def test_a_face_over_half_a_large_map_is_checked_in_bounded_memory():
+    """Its texel centres are taken a block at a time: all of them at once would be gigabytes."""
+    import tracemalloc
+
+    uv = np.array(
+        [
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],  # half of the map
+            [[0.10, 0.10], [0.11, 0.10], [0.10, 0.11]],  # a small face lying on it
+        ]
+    )
+    tracemalloc.start()
+    try:
+        shared = islands.shares_texels(uv, 4096, np.array([0, 1]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert shared.tolist() == [True, True]
+    assert peak < 400e6

@@ -187,6 +187,34 @@ def test_a_shell_layout_is_not_reused_across_a_change_of_shrink_unseen(fake_blen
     assert sorted(summary["uv_reused"]) == ["P", "floor"]
 
 
+def test_a_layout_made_before_texels_were_kept_apart_is_not_reused(fake_blender, tmp_path):
+    """Its faces may share texels; laid out afresh, and the bake it belongs to is stale."""
+    from roqsim.bake import fingerprint as fp
+
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    for record in (meta["settings"], meta["fingerprint"]["settings"]):
+        del record["layout"]  # as a bake made before the layout was recorded
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        verdict = fp.compare(meta["fingerprint"], plugin.analysis.fingerprint)
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert summary["uv_reused"] == []
+    assert verdict["status"] == "stale"
+    assert verdict["reasons"] == [
+        "its light maps were laid out before faces were kept off shared texels"
+    ]
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""

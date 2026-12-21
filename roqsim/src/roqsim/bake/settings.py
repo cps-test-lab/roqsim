@@ -61,6 +61,10 @@ class BakeSettings:
     #: A shell face whose outward ray meets nothing (a wall's outside, the ceiling's top) is laid out
     #: at a twentieth of the resolution: the cameras of a world seen from inside never see it.
     shrink_unseen: bool = True
+    #: How the light maps are laid out, raised when a layout of before would bake differently: 2
+    #: keeps every face on texel centres of its own. A bake recording an older one, or none, is
+    #: stale, and its layout is not reused.
+    layout: int = 2
 
     def as_record(self) -> dict:
         record = asdict(self)
