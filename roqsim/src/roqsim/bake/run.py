@@ -682,11 +682,16 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         return []
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
+    # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
+    old_shrink = meta.get("settings", {}).get("shrink_unseen", True)
+    shrink_changed = old_shrink != analysis.settings.shrink_unseen
     reused = []
     into.mkdir(parents=True, exist_ok=True)
     for name, ent in analysis.export.entities.items():
         entry = meta.get("entities", {}).get(name)
         if not entry or entry.get("size") != ent.size:
+            continue
+        if shrink_changed and ent.cls == "shell":
             continue
         keys = {analysis.export.geoms[int(g)].key for g in np.unique(ent.geom)}
         if keys != {k for k, v in old_geoms.items() if name in v.get("entities", {})}:
@@ -836,6 +841,17 @@ def bake(
     per_entity = {
         f.name[: -len(".done.json")]: json.loads(f.read_text()) for f in passes.glob("*.done.json")
     }
+    # What the cap chose is said: a map at its class's cap keeps the density it reached.
+    asked = analysis.settings.texels_per_m
+    for n in names:
+        t = per_entity.get(n, {})
+        if t.get("capped"):
+            cls = analysis.export.entities[n].cls
+            log(
+                f"roqsim bake: {n} reaches {t.get('texels_per_m', 0):g} texels/m of the "
+                f"{asked[cls]:g} asked: its light map is at the {cls} cap ({t['capped']} px, "
+                f"{'prop_cap' if cls == 'props' else 'map_cap'})"
+            )
     t0 = time.perf_counter()
     files, entries, info = finish(analysis, passes)
     times["encode_s"] = round(time.perf_counter() - t0, 2)

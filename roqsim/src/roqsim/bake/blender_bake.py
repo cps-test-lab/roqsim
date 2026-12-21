@@ -502,7 +502,7 @@ def _sharing(ob, size) -> np.ndarray:
     return out
 
 
-def separate_overlaps(name, ob) -> int:
+def separate_overlaps(name, ob, cap) -> int:
     """Give every face texels of its own: no two faces may share a light-map texel, or one is baked
     with the other's light. Smart UV Project puts faces one behind another that face the same way
     into one island on top of each other (the front of a hollow part and its inside). The faces
@@ -520,9 +520,10 @@ def separate_overlaps(name, ob) -> int:
         uv = islands.detach(uv_array(layer), np.flatnonzero(sel), each)
         layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
         # This packing only places the islands apart; the layout packs them for its map later. Its
-        # margin is the largest map's four texels: the map's own (a prop's starts at 512) taken by
-        # every island at once would shrink them below what single-precision UVs hold.
-        pack(4.0 / islands.LAYOUT_CAP)
+        # margin is four texels of the largest map the layout may make (*cap*): the map's own (a
+        # prop's starts small) taken by every island at once would shrink them below what
+        # single-precision UVs hold.
+        pack(4.0 / cap)
     return int(first.sum())
 
 
@@ -562,9 +563,10 @@ def _pack_and_grow(me, vid, size, skip, area, unseen_mask):
     )
 
 
-def layout(name, ob, size, shrink_unseen, texels_per_m):
+def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     """Lay out *ob*'s lightmap UVs; returns what it did, with the map's ``size``: the export's, or
-    larger where the islands need more at *texels_per_m* (up to ``islands.LAYOUT_CAP``)."""
+    larger where the islands need more at *texels_per_m*, up to *cap* texels across. At the cap it
+    keeps the density it reaches, and says so: the density asked is then more than the cap holds."""
     me = ob.data
     uv2 = me.uv_layers.new(name="lightmap")
     me.uv_layers.active = uv2
@@ -605,7 +607,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
     vid = np.empty(len(me.loops), np.int64)
     me.loops.foreach_get("vertex_index", vid)
     vid = vid.reshape(-1, 3)
-    info["faces_overlapping"] = separate_overlaps(name, ob)
+    info["faces_overlapping"] = separate_overlaps(name, ob, max(int(cap), size))
     area = np.empty(len(me.polygons), np.float64)
     me.polygons.foreach_get("area", area)
     unseen_mask = np.zeros(len(me.polygons), bool)
@@ -618,11 +620,11 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
         lab, shown, texels_per_m, MIN_ISLAND * 1.5, 4.0, islands.PACKING_LOSS
     )
     info["islands_before_packing"] = int(lab.max()) + 1 if len(lab) else 0
-    size = max(size, int(math.ceil(need / 64.0) * 64))
+    cap = max(int(cap), size)  # the export never asks more than the cap
+    size = min(cap, max(size, int(math.ceil(need / 64.0) * 64)))
     base = uv_array(me.uv_layers["lightmap"]).astype(np.float32)
     skip = unseen_mask | (area < 1e-6)
     target_tpm = islands.MIN_REACHED * texels_per_m
-    size = min(size, islands.LAYOUT_CAP)
     while True:
         me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
         enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
@@ -641,22 +643,24 @@ def layout(name, ob, size, shrink_unseen, texels_per_m):
             )
         if reached >= target_tpm:
             break
-        if size >= islands.LAYOUT_CAP:
-            sys.exit(
+        if size >= cap:
+            info["capped"] = cap
+            print(
                 f"roqsim-bake: {name}: its {info['islands_before_packing']} UV islands reach "
-                f"{reached:.0f} texels/m on the largest light map a layout makes "
-                f"({islands.LAYOUT_CAP} px), under the {target_tpm:g} its class asks at least; "
-                "lower texels_per_m for its class"
+                f"{reached:.0f} texels/m of the {texels_per_m:g} asked on its largest light map "
+                f"({cap} px, its class's cap)",
+                flush=True,
             )
+            break
         # Packed into too small a square, every island shrank: lay out again on a larger one.
         grown_size = max(size * 1.25, size * target_tpm / max(reached, 1e-6) * 1.1)
-        size = min(islands.LAYOUT_CAP, int(math.ceil(grown_size / 64) * 64))
+        size = min(cap, int(math.ceil(grown_size / 64) * 64))
     check_uv(name, me.uv_layers["lightmap"], "packing")
     left = int(_sharing(ob, size).sum())
     if left:
-        sys.exit(
-            f"roqsim-bake: {name}: {left} faces still share a light-map texel with another face "
-            "after packing; each would be baked with another's light"
+        raise EntityError(
+            f"{left} faces still share a light-map texel with another face after "
+            f"{SETTLE_ROUNDS} rounds of packing; each would be baked with another's light"
         )
     info.update({"size": size, "texels_per_m": round(reached, 1)})
     info.update(
@@ -771,12 +775,14 @@ def bake_entity(ename):
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
+    cap = SET["prop_cap"] if spec["class"] == "props" else SET["map_cap"]
     info = layout(
         ename,
         ob,
         size,
         spec["class"] == "shell" and SET.get("shrink_unseen", True),
         float(SET["texels_per_m"][spec["class"]]),
+        cap,
     )
     size = info["size"]
     t_uv = round(time.time() - t0, 2)

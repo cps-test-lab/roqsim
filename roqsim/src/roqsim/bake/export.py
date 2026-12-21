@@ -226,42 +226,92 @@ def sane_normals(tri: np.ndarray, nrm: np.ndarray, max_deg: float = 60.0) -> np.
     return np.where(off[..., None], fn[:, None, :], n)
 
 
+#: The cell sizes (m) coincident triangles are looked for in: a triangle is looked up at the finest
+#: cell no smaller than its tolerance, among the 27 cells round its centroid's.
+_SHEET_CELLS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
+#: Candidate pairs compared at once.
+_SHEET_CHUNK = 1 << 20
+
+_CELL = np.dtype([("x", "<i8"), ("y", "<i8"), ("z", "<i8")])
+
+
+def _as_cells(c: np.ndarray) -> np.ndarray:
+    out = np.empty(len(c), _CELL)
+    out["x"], out["y"], out["z"] = c[:, 0], c[:, 1], c[:, 2]
+    return out
+
+
+def _sheet_pairs(cen: np.ndarray, tol: np.ndarray, fn: np.ndarray):
+    """Pairs ``(i, j)`` whose centroids lie within the larger of their tolerances and whose normals
+    face away from each other: what :func:`separate_sheets` compares corner by corner."""
+    level = np.minimum(np.searchsorted(_SHEET_CELLS, tol), len(_SHEET_CELLS) - 1)
+    offsets = np.array(np.meshgrid(*[[-1, 0, 1]] * 3, indexing="ij")).reshape(3, -1).T
+    for k, size in enumerate(_SHEET_CELLS):
+        mine = np.flatnonzero(level == k)
+        if not len(mine):
+            continue
+        cell = np.floor(cen / size).astype(np.int64)
+        cell -= cell.min(0) - 1
+        span = cell.max(0) + 2
+        if float(span[0]) * float(span[1]) * float(span[2]) < 2**62:
+            # one integer per cell: fast to sort and search
+            def encode(c, span=span):
+                return (c[:, 0] * span[1] + c[:, 1]) * span[2] + c[:, 2]
+
+            keys = encode(cell)
+            order = np.argsort(keys, kind="stable")
+        else:
+            encode = _as_cells
+            keys = encode(cell)
+            order = np.argsort(keys, order=("x", "y", "z"))
+        ordered = keys[order]
+        for off in offsets:
+            want = encode(cell[mine] + off)
+            lo = np.searchsorted(ordered, want, "left")
+            hi = np.searchsorted(ordered, want, "right")
+            n = hi - lo
+            for start in range(0, len(mine), _SHEET_CHUNK):
+                sl = slice(start, start + _SHEET_CHUNK)
+                cnt = n[sl]
+                if not cnt.sum():
+                    continue
+                i = np.repeat(mine[sl], cnt)
+                first = np.repeat(lo[sl] - np.cumsum(cnt) + cnt, cnt)
+                j = order[first + np.arange(cnt.sum())]
+                keep = (i != j) & (np.einsum("ij,ij->i", fn[i], fn[j]) < -0.5)
+                i, j = i[keep], j[keep]
+                d = np.linalg.norm(cen[i] - cen[j], axis=1)
+                keep = d <= np.maximum(tol[i], tol[j])
+                yield i[keep], j[keep]
+
+
 def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
     """Push each of two coincident, opposite triangles half of *gap* along its own normal.
 
     For the bake only (:func:`roqsim.bake.run.write_work`), so each side of a sheet gets a light of
     its own; the world draws them where they are.
 
-    Coincident: the same three corners, to a thousandth of the pair's longest edge (at least a
-    micrometre); opposite: facing away from each other. Rounding the corners to 0.1 mm only finds
-    the candidates: two small triangles side by side round to the same corners as well, and pushing
-    them apart would move a fine part's surface by half the gap."""
+    Coincident: each corner of one within a thousandth of the pair's longest edge (at least a
+    micrometre) of a corner of the other; opposite: facing away from each other. Pairs are looked
+    for by their centroids, among the cells round each, so two that straddle a cell's boundary are
+    found as well; two small triangles side by side are not coincident, and stay where they are."""
     fn = face_normals(tri)
     a = _areas(tri)
-    key = np.sort(np.round(tri, 4), axis=1).reshape(len(tri), -1)
-    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
-    inv = inv.ravel()
-    cand = np.flatnonzero((cnt[inv] > 1) & (a > 1e-12))
-    if not len(cand):
+    live = np.flatnonzero(a > 1e-12)
+    if len(live) < 2:
         return tri
-    # Each candidate's corners in one order (lexicographic), to compare a pair corner by corner.
-    corners = tri[cand]
-    order = np.lexsort((corners[..., 2], corners[..., 1], corners[..., 0]), axis=1)
-    corners = np.take_along_axis(corners, order[..., None], axis=1)
-    edge = np.linalg.norm(corners - corners[:, [1, 2, 0]], axis=2).max(1)
-    by_key = np.argsort(inv[cand], kind="stable")
-    groups = np.split(by_key, np.flatnonzero(np.diff(inv[cand][by_key])) + 1)
+    t = tri[live].astype(np.float64)
+    edge = np.linalg.norm(t - t[:, [1, 2, 0]], axis=2).max(1)
+    tol = np.maximum(1e-6, 1e-3 * edge)
     shared = np.zeros(len(tri), bool)
-    for grp in groups:
-        for i in range(len(grp)):
-            for j in range(i + 1, len(grp)):
-                p, q = grp[i], grp[j]
-                tol = max(1e-6, 1e-3 * max(edge[p], edge[q]))
-                if (
-                    np.abs(corners[p] - corners[q]).max() <= tol
-                    and float(fn[cand[p]] @ fn[cand[q]]) < -0.5
-                ):
-                    shared[cand[p]] = shared[cand[q]] = True
+    for i, j in _sheet_pairs(t.mean(1), tol, fn[live]):
+        if not len(i):
+            continue
+        pair_tol = np.maximum(tol[i], tol[j])
+        # every corner of i near some corner of j
+        dist = np.linalg.norm(t[i][:, :, None, :] - t[j][:, None, :, :], axis=3)
+        same = (dist.min(2) <= pair_tol[:, None]).all(1)
+        shared[live[i[same]]] = shared[live[j[same]]] = True
     if not shared.any():
         return tri
     out = tri.copy()

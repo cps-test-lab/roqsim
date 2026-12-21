@@ -179,3 +179,139 @@ def test_a_double_sided_mesh_says_so_and_is_counted(tmp_path):
     by_name = {o["name"]: o for o in scene["objects"]}
     assert by_name["Two"].get("double_sided") is True and "double_sided" not in by_name["One"]
     assert "1 of 2 object(s) are double-sided" in scene["_log"]
+
+
+def _faces(scene_dir: Path, entry: dict) -> list[tuple[int, int, int, int]]:
+    """Each face's three corner positions' indices and its first corner's normal index."""
+    out = []
+    for ln in (scene_dir / entry["mesh"]).read_text().splitlines():
+        if ln.startswith("f "):
+            corners = [c.split("/") for c in ln.split()[1:]]
+            out.append((*(int(c[0]) - 1 for c in corners), int(corners[0][2]) - 1))
+    return out
+
+
+def test_a_mirrored_mesh_keeps_each_face_wound_with_its_normal(tmp_path):
+    """A transform of negative determinant turns the faces round; the OBJ winds them back."""
+    import numpy as np
+
+    body = (
+        """
+    def Xform "Mirror"
+    {
+        double3 xformOp:scale = (-1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+"""
+        + _QUAD.format(name="Q", api="", extra="")
+        + "\n    }"
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    entry = scene["objects"][0]
+    lines = (scene["_dir"] / entry["mesh"]).read_text().splitlines()
+    v = np.array([[float(x) for x in ln.split()[1:]] for ln in lines if ln.startswith("v ")])
+    vn = np.array([[float(x) for x in ln.split()[1:]] for ln in lines if ln.startswith("vn ")])
+    for a, b, c, n in _faces(scene["_dir"], entry):
+        assert np.cross(v[b] - v[a], v[c] - v[a]) @ vn[n] > 0
+
+
+def test_faces_are_split_by_the_materialbind_subsets_of_the_stage(tmp_path):
+    """Faces in no subset take the mesh's own binding; a subset of another family binds nothing;
+    a face two subsets claim takes the first, and the mesh is reported."""
+    other = _subset("look", "0, 1", "Sheet").replace('"materialBind"', '"partition"')
+    extra = _bind("Sheet") + _subset("a", "0", "Red") + _subset("b", "0", "Chrome") + other
+    api = 'prepend apiSchemas = ["MaterialBindingAPI"]'
+    scene = _import(
+        tmp_path,
+        _stage(tmp_path / "m.usda", 1.0, _MATERIALS + _QUAD.format(name="Q", api=api, extra=extra)),
+    )
+    by_mat = {o["material"]: o["triangles"] for o in scene["objects"]}
+    assert by_mat == {"Red": 1, "Sheet": 1}
+    assert scene["overlapping_subsets"] == [{"prim": "/W/Q", "subsets": ["b"]}]
+    assert "claim faces an earlier subset claims" in scene["_log"]
+
+
+def test_two_materials_of_one_name_stay_two(tmp_path):
+    """An MDL material and a preview one, both named Paint: each part is drawn with its own."""
+    looks = """
+    def Scope "A"
+    {
+        def Material "Paint"
+        {
+            token outputs:surface.connect = </W/A/Paint/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.1, 0.8, 0.1)
+                token outputs:surface
+            }
+        }
+    }
+    def Scope "B"
+    {
+        def Material "Paint"
+        {
+            token outputs:mdl:surface.connect = </W/B/Paint/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniSurface.mdl@
+                color3f inputs:diffuse_reflection_color = (0.3, 0.3, 0.9)
+                token outputs:out
+            }
+        }
+    }"""
+    api = 'prepend apiSchemas = ["MaterialBindingAPI"]'
+    body = (
+        looks
+        + _QUAD.format(name="P", api=api, extra="rel material:binding = </W/A/Paint>")
+        + _QUAD.format(name="M", api=api, extra="rel material:binding = </W/B/Paint>")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    by_prim = {o["prim"]: o for o in scene["objects"]}
+    assert by_prim["/W/P"]["rgba_from"] == "preview" and "mdl" not in by_prim["/W/P"]
+    assert by_prim["/W/P"]["rgba"][:3] == pytest.approx([0.1, 0.8, 0.1], abs=1e-3)
+    assert (
+        by_prim["/W/M"]["mdl"] == "OmniSurface.mdl" and by_prim["/W/M"]["rgba_from"] == "mdl-input"
+    )
+
+
+def test_a_material_rgba_naming_no_material_is_an_error(tmp_path):
+    usd = _stage(tmp_path / "m.usda", 1.0, _MATERIALS + _QUAD.format(name="Q", api="", extra=""))
+    cmd = [shutil.which("roqsim") or "roqsim", "scenes", "usd-to-scene", str(usd)]
+    cmd += [str(tmp_path / "scene"), "t", "--material-rgba", "Chrom=0.5,0.5,0.5"]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "names no material of the stage: Chrom" in proc.stdout + proc.stderr
+
+
+def test_a_mesh_inside_an_instance_is_imported(tmp_path):
+    body = (
+        """
+    def Xform "Proto"
+    {"""
+        + _QUAD.format(name="Q", api="", extra="")
+        + """
+    }
+    def Xform "Copy" (instanceable = true; references = </W/Proto>)
+    {
+        double3 xformOp:translate = (0, 0, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }"""
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    assert sorted(o["prim"] for o in scene["objects"]) == ["/W/Copy/Q", "/W/Proto/Q"]
+
+
+def test_double_sided_is_matched_by_prim_path(tmp_path):
+    """Two meshes of one name, one double-sided: each object says what its own prim says."""
+    body = (
+        '\n    def Xform "A"\n    {'
+        + _QUAD.format(name="Q", api="", extra="uniform bool doubleSided = 1")
+        + '\n    }\n    def Xform "B"\n    {'
+        + _QUAD.format(name="Q", api="", extra="")
+        + "\n    }"
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    by_prim = {o["prim"]: o for o in scene["objects"]}
+    assert by_prim["/W/A/Q"].get("double_sided") is True
+    assert "double_sided" not in by_prim["/W/B/Q"]
