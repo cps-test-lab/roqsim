@@ -93,3 +93,15 @@ def test_the_density_reached_is_over_the_seen_triangles():
     area = np.array([0.125, 0.125])  # both 0.5 m legs
     seen = np.array([True, False])
     assert islands.reached_density(uv, area, 100, seen) == pytest.approx(100.0)
+
+
+def test_a_small_island_scaled_up_does_not_lift_the_large_faces_density():
+    """A 0.5 m² face at 5 texels per metre and a 0.5 cm² sliver scaled up to 1000 texels per metre:
+    about 5.1 over their area, where the two taken together would say 11."""
+    size = 100
+    big = np.array([[0.0, 0.0], [0.05, 0.0], [0.0, 0.05]])  # (5 / 100)² x 0.5 m² of the map
+    small = np.array([[0.5, 0.5], [0.6, 0.5], [0.5, 0.6]])
+    uv = np.stack([big, small])
+    area = np.array([0.5, 0.5e-4])
+    d = islands.reached_density(uv, area, size, np.ones(2, bool))
+    assert d == pytest.approx((0.5 * 5 + 0.5e-4 * 1000) / 0.50005, rel=1e-6)

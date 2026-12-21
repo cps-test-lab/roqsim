@@ -245,7 +245,9 @@ be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given (a name
 does not hold is an error), else the shader's own diffuse colour input, else grey, and the import
 names each such material and its stand-in. A mirrored mesh keeps its faces wound with their normals.
 Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under `hidden` in
-`scene.json`, and so are prims scaled to nothing, under `collapsed`. Then bake with `roqsim scenes scene-to-mjcf --scene <name>`.
+`scene.json`, and so are prims scaled to nothing, under `collapsed`. A `PointInstancer` is not
+imported; `scene.json` names it with its instance count, under `point_instancers`. An animated stage
+is read at its start time code. Then bake with `roqsim scenes scene-to-mjcf --scene <name>`.
 See `THIRD_PARTY.md` for the depot import's provenance.
 
 ### The cluttered variant
