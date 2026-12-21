@@ -290,3 +290,178 @@ def test_a_mesh_inside_an_instance_is_imported(tmp_path):
     )
     scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
     assert sorted(o["prim"] for o in scene["objects"]) == ["/W/Copy/Q", "/W/Proto/Q"]
+
+
+def _red() -> str:
+    """One preview material, Red, for a stage that holds no other."""
+    return """
+    def Scope "Looks"
+    {
+        def Material "Red"
+        {
+            token outputs:surface.connect = </W/Looks/Red/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.8, 0.1, 0.1)
+                token outputs:surface
+            }
+        }
+    }"""
+
+
+def test_a_gprim_is_imported_as_its_own_object(tmp_path):
+    """Blender turns a Cube or a Sphere into a mesh, which carries no tag of its prim."""
+    body = (
+        _red()
+        + """
+    def Cube "Box" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        double size = 2
+        double3 xformOp:translate = (1, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </W/Looks/Red>
+    }
+    def Xform "Holder"
+    {
+        def Sphere "Ball"
+        {
+            double radius = 0.5
+        }
+    }"""
+        + _QUAD.format(name="Q", api="", extra="")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "g.usda", 1.0, body))
+    by_prim = {o["prim"]: o for o in scene["objects"]}
+    assert set(by_prim) == {"/W/Box", "/W/Holder/Ball", "/W/Q"}
+    box = by_prim["/W/Box"]
+    assert box["rgba"] == [0.8, 0.1, 0.1, 1.0] and box["rgba_from"] == "preview"
+    xs = [v[0] for v in _verts(scene["_dir"], box)]
+    assert min(xs) == pytest.approx(0.0) and max(xs) == pytest.approx(2.0)
+    assert by_prim["/W/Holder/Ball"]["rgba_from"] == "default"
+
+
+def test_an_animated_transform_is_read_at_the_time_the_stage_gives(tmp_path):
+    """The tagging layer keeps the stage's time codes per second: at 60, its samples are not read
+    as if at 24. Blender reads the stage at frame 1, 5/30 of the way to x = 5."""
+    usd = tmp_path / "d_geo.usda"
+    usd.write_text(
+        """#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Z"
+    timeCodesPerSecond = 60
+    framesPerSecond = 60
+    startTimeCode = 30
+    endTimeCode = 90
+)
+def Xform "W"
+{
+    def Mesh "M"
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        double3 xformOp:translate.timeSamples = {0: (0, 0, 0), 30: (5, 0, 0), 90: (9, 0, 0)}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+"""
+    )
+    scene = _import(tmp_path, usd)
+    (entry,) = scene["objects"]
+    assert min(v[0] for v in _verts(scene["_dir"], entry)) == pytest.approx(5 / 30, abs=1e-6)
+
+
+_IFACE = """
+    def Scope "Looks"
+    {
+        def Material "Iface"
+        {
+            color3f inputs:baseColor = (0.1, 0.7, 0.2)
+            float inputs:alpha = 0.5
+            token outputs:surface.connect = </W/Looks/Iface/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </W/Looks/Iface.inputs:baseColor>
+                float inputs:opacity.connect = </W/Looks/Iface.inputs:alpha>
+                token outputs:surface
+            }
+        }
+        def Material "Textured"
+        {
+            token outputs:surface.connect = </W/Looks/Textured/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </W/Looks/Textured/T.outputs:rgb>
+                token outputs:surface
+            }
+            def Shader "T"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @wood.png@
+                float3 outputs:rgb
+            }
+        }
+        def Material "Pbr"
+        {
+            color3f inputs:tint = (0.3, 0.2, 0.1)
+            token outputs:surface.connect = </W/Looks/Pbr/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniPBR.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+                color3f inputs:diffuse_color_constant.connect = </W/Looks/Pbr.inputs:tint>
+                token outputs:out
+            }
+        }
+    }"""
+
+
+def test_a_colour_is_read_where_its_connections_lead(tmp_path):
+    """A preview surface's inputs and an MDL shader's colour on the material's interface are read
+    there; one a texture computes has no colour to read and takes the grey, not as `preview`. The
+    MDL shader on the universal output is named as MDL."""
+    body = (
+        _IFACE
+        + _QUAD.format(
+            name="A", api='prepend apiSchemas = ["MaterialBindingAPI"]', extra=_bind("Iface")
+        )
+        + _QUAD.format(
+            name="B", api='prepend apiSchemas = ["MaterialBindingAPI"]', extra=_bind("Textured")
+        )
+        + _QUAD.format(
+            name="C", api='prepend apiSchemas = ["MaterialBindingAPI"]', extra=_bind("Pbr")
+        )
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "c_iface.usda", 1.0, body))
+    by_prim = {o["prim"]: o for o in scene["objects"]}
+    a, b, c = (by_prim[f"/W/{n}"] for n in "ABC")
+    assert a["rgba"] == [0.1, 0.7, 0.2, 0.5] and a["rgba_from"] == "preview"
+    assert b["rgba_from"] == "default" and b["material"] == "Textured"
+    assert c["mdl"] == "OmniPBR.mdl" and c["rgba_from"] == "mdl-input"
+    assert c["rgba"] == [0.3, 0.2, 0.1, 1.0]
+
+
+def test_a_prim_scaled_to_nothing_is_listed_not_written(tmp_path):
+    flat = (
+        'float3 xformOp:scale = (0, 1, 1)\n        uniform token[] xformOpOrder = ["xformOp:scale"]'
+    )
+    body = _QUAD.format(name="Flat", api="", extra=flat) + _QUAD.format(name="Q", api="", extra="")
+    scene = _import(tmp_path, _stage(tmp_path / "z.usda", 1.0, body))
+    assert [o["prim"] for o in scene["objects"]] == ["/W/Q"]
+    assert scene["collapsed"] == ["/W/Flat"]
+
+
+def test_the_tool_compiles_without_warnings():
+    """Its docstrings hold backslashes, which a plain string would read as escapes."""
+    import warnings
+
+    import roqsim_scenes.cli.usd_to_scene as tool
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        compile(Path(tool.__file__).read_text(), tool.__file__, "exec")
