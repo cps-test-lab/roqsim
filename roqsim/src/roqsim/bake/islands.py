@@ -278,7 +278,7 @@ def _nearest_within(
 
     Candidate pairs are compared at most :data:`_BORROW_CHUNK` at a time, however many share a cell.
     A cell is keyed by its part and its place in one int64; parts are taken in groups small enough
-    for the key to fit."""
+    for the key to fit, and faces spanning more cells than one key holds are refused."""
     src, dst = np.asarray(src, np.float64), np.asarray(dst, np.float64)
     best = np.full(len(dst), -1, np.int64)
     dist = np.full(len(dst), np.inf)
@@ -292,7 +292,10 @@ def _nearest_within(
     span = [int(v) for v in np.maximum(cell_src.max(0), cell_dst.max(0)) - lo + 2]
     room = (1 << 62) // (span[0] * span[1] * span[2])
     if room < 1:
-        raise ValueError(f"a part spans {span} cells of {h} m: too many to key in one int64")
+        raise ValueError(
+            f"the faces span {span} cells of {h} m, too many to key in one int64: a light map this "
+            "large cannot be searched for lenders"
+        )
     for g0 in range(0, len(parts), room):
         s_sel = np.flatnonzero((sp >= g0) & (sp < g0 + room))
         d_sel = np.flatnonzero((dp >= g0) & (dp < g0 + room))
