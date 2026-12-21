@@ -101,8 +101,9 @@ class Entity:
     @property
     def two_sided(self) -> bool:
         """A prop's mesh is not always wound one way, so both sides are baked and each face keeps the
-        one that sees the light; the shell is made to face the room and baked from that side, unless
-        it holds a geom drawn from both sides."""
+        one that sees the light; the shell is made to face the room and baked from that side. A shell
+        map holding a geom drawn from both sides is baked from both too, and only that geom's faces
+        may keep their back (:func:`roqsim.bake.run.keeps_front`)."""
         return self.cls == "props" or self.double_sided
 
 
