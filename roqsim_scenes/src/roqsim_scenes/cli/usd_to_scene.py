@@ -57,8 +57,8 @@ the manifest (``collapsed``) and not written.
 
 **Both sides.** A mesh the stage marks ``doubleSided`` is meant to be seen from both sides; its
 objects say so (``double_sided``), matched by prim path, and the summary counts them.
-``scene-to-mjcf`` draws their backs for MuJoCo, whose renderer shows a face from its front only
-(:mod:`roqsim.double_sided`).
+``scene-to-mjcf`` draws each of their faces a second time, reverse-wound, for MuJoCo, whose
+renderer shows a face from its front only (:mod:`roqsim.double_sided`).
 
 **What is not drawn.** Blender imports what the stage draws: a prim authored ``invisible``, or of
 purpose ``guide`` or ``proxy``, is skipped. Each such mesh is listed in the manifest (``hidden``) with

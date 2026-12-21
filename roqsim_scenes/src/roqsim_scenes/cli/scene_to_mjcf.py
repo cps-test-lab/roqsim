@@ -458,21 +458,56 @@ def _add_prop(spec: mujoco.MjSpec, spec_str: str) -> str:
     return name
 
 
-def back_obj(src: str, dst: str) -> None:
-    """Write *src*'s OBJ seen from behind to *dst*: every face wound the other way, every normal
-    turned round; positions and texture coordinates as they are."""
-    out = []
+def twin_obj(src: str, dst: str) -> int:
+    """Write *src*'s OBJ to *dst* as triangles (a polygon fanned from its first corner, as MuJoCo
+    fans it), each then a second time, wound the other way with its normal turned round, in the
+    same order (:func:`roqsim.double_sided.twinned`); returns the triangles written. Positions and
+    texture coordinates are shared, so each twin lies on its face."""
+    if Path(src).suffix.lower() != ".obj":
+        raise SystemExit(f"scene-to-mjcf: a double-sided object needs an OBJ mesh, not {src}")
+    lines, tris, normals = [], [], []
+    counts = {"v": 0, "vt": 0, "vn": 0}
     with open(src) as fh:
         for line in fh:
-            if line.startswith("vn "):
-                out.append("vn " + " ".join(repr(-float(x)) for x in line.split()[1:4]) + "\n")
-            elif line.startswith("f "):
-                corners = line.split()[1:]
-                out.append("f " + " ".join(reversed(corners)) + "\n")
-            else:
-                out.append(line)
+            key = line.split(maxsplit=1)[0] if line.strip() else ""
+            if key == "f":
+                c = [_absolute(x, counts) for x in line.split()[1:]]
+                tris += [(c[0], c[i], c[i + 1]) for i in range(1, len(c) - 1)]
+                continue
+            if key in counts:
+                counts[key] += 1
+                if key == "vn":
+                    normals.append([-float(x) for x in line.split()[1:4]])
+            lines.append(line if line.endswith("\n") else line + "\n")
+    base = counts["vn"]
+    lines += ["vn " + " ".join(repr(x) for x in n) + "\n" for n in normals]
+    lines += ["f " + " ".join(_corner(*c) for c in t) + "\n" for t in tris]
+    for t in tris:
+        twin = [(v, vt, None if vn is None else vn + base) for v, vt, vn in reversed(t)]
+        lines.append("f " + " ".join(_corner(*c) for c in twin) + "\n")
     with open(dst, "w") as fh:
-        fh.writelines(out)
+        fh.writelines(lines)
+    return 2 * len(tris)
+
+
+def _corner(v: int, vt: int | None, vn: int | None) -> str:
+    if vt is None and vn is None:
+        return str(v)
+    return f"{v}/{'' if vt is None else vt}/{'' if vn is None else vn}"
+
+
+def _absolute(corner: str, counts: dict) -> tuple:
+    """An OBJ face corner ``v[/vt][/vn]`` as absolute indices (``None`` where it has none); a
+    negative index counts back from the elements read so far."""
+    parts = corner.split("/") + ["", ""]
+    out = []
+    for value, key in zip(parts[:3], ("v", "vt", "vn"), strict=True):
+        if not value:
+            out.append(None)
+            continue
+        i = int(value)
+        out.append(i if i > 0 else counts[key] + 1 + i)
+    return tuple(out)
 
 
 def build_spec(
@@ -480,11 +515,11 @@ def build_spec(
     config: dict,
     props: list[str],
     uv_scaler: UVScaler,
-    back_dir: str | None = None,
+    twin_dir: str | None = None,
 ) -> mujoco.MjSpec:
     """Build the MjSpec for a scene + props. ``uv_scaler`` must outlive the caller's asset relocation,
-    as must *back_dir*, where the backs of double-sided objects are written; without one (``None``),
-    a double-sided object is drawn from its front only."""
+    as must *twin_dir*, where the meshes of double-sided objects are written with their twin faces;
+    without one (``None``), a double-sided object is drawn from its front only."""
     with open(scene_json) as fh:
         manifest = json.load(fh)
     scene_manifest_format.check(manifest, scene_json)
@@ -500,7 +535,7 @@ def build_spec(
     mat_names: dict[int, str] = {}
     uv_scales: dict[int, float] = {}
     src_mat_names: dict[str, str] = {}
-    pairs: dict[str, str] = {}
+    sided: list[str] = []
 
     for obj in manifest["objects"]:
         name = f"scene_{obj['name']}"
@@ -514,6 +549,13 @@ def build_spec(
             )
         if mat_idx is not None and uv_scales[mat_idx] != 1.0:
             mesh_file = uv_scaler.scaled(mesh_file, uv_scales[mat_idx], name)
+        if obj.get("double_sided") and twin_dir is not None and obj.get("render", True):
+            # MuJoCo draws a face from its front only: the mesh holds each face again, reverse-
+            # wound, and stays one geom, so every reader sees one object (roqsim.double_sided).
+            twin_file = os.path.join(twin_dir, f"{name}{Path(mesh_file).suffix}")
+            twin_obj(mesh_file, twin_file)
+            mesh_file = twin_file
+            sided.append(name)
 
         m = spec.add_mesh()
         m.name = name
@@ -548,28 +590,8 @@ def build_spec(
             # A collision stand-in with a distinct visual mesh: keep it in group 3 so it still
             # collides and can be toggled on for debugging, but does not box in the mesh it stands for.
             g.group = 3
-        elif obj.get("double_sided") and back_dir is not None:
-            # MuJoCo draws a face from its front only: the back is a geom of its own, drawn, never
-            # collided, and named as the back so other readers leave it out (roqsim.double_sided).
-            back = double_sided.back_name(name)
-            back_file = os.path.join(back_dir, f"{back}{Path(mesh_file).suffix}")
-            back_obj(mesh_file, back_file)
-            bm = spec.add_mesh()
-            bm.name = back
-            bm.file = back_file
-            bm.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
-            bg = spec.worldbody.add_geom()
-            bg.name = back
-            bg.type = mujoco.mjtGeom.mjGEOM_MESH
-            bg.meshname = back
-            bg.pos = origin
-            bg.material = g.material
-            bg.rgba = list(g.rgba)
-            bg.contype = 0
-            bg.conaffinity = 0
-            pairs[back] = name
 
-    double_sided.record(spec, pairs)
+    double_sided.record(spec, sided)
     _add_ground_plane(spec, manifest, origin, config, meshdir)
     _add_lights(spec, manifest, origin, config)
     for p in props:
@@ -610,7 +632,7 @@ def main(argv: list | None = None) -> None:
     ap.add_argument(
         "--single-sided",
         action="store_true",
-        help="draw a double-sided object from its front only, without a back geom",
+        help="draw a double-sided object from its front only, without its twin faces",
     )
     args = ap.parse_args(argv)
 
@@ -624,9 +646,9 @@ def main(argv: list | None = None) -> None:
     )
 
     uv_scaler = UVScaler(prefix="scene_to_mjcf_uv_")  # kept alive until the assets are copied
-    backs = tempfile.TemporaryDirectory(prefix="scene_to_mjcf_backs_")
+    twins = tempfile.TemporaryDirectory(prefix="scene_to_mjcf_twins_")
     spec = build_spec(
-        scene_json, config, args.prop, uv_scaler, None if args.single_sided else backs.name
+        scene_json, config, args.prop, uv_scaler, None if args.single_sided else twins.name
     )
     with open(scene_json) as fh:
         sided = sum(1 for o in json.load(fh)["objects"] if o.get("double_sided"))
@@ -636,7 +658,7 @@ def main(argv: list | None = None) -> None:
             + (
                 "drawn from their front only (--single-sided)"
                 if args.single_sided
-                else "drawn from both sides, each with a back geom (--single-sided: front only)"
+                else "drawn from both sides, each face twice (--single-sided: front only)"
             )
         )
 

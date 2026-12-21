@@ -1362,13 +1362,13 @@ def test_a_light_shining_straight_up_is_turned_half_round():
 _TWO_SIDED = """
 <mujoco>
   <asset>
+    <mesh name="q2" inertia="shell" vertex="0 0 0  1 0 0  1 0 1  0 0 1"
+          face="0 1 2  0 2 3  2 1 0  3 2 0"/>
     <mesh name="q" inertia="shell" vertex="0 0 0  1 0 0  1 0 1  0 0 1" face="0 1 2  0 2 3"/>
-    <mesh name="q_back" inertia="shell" vertex="0 0 0  1 0 0  1 0 1  0 0 1" face="0 2 1  0 3 2"/>
   </asset>
-  <custom><text name="roqsim:double_sided_backs" data='{"sheet__back": "sheet"}'/></custom>
+  <custom><text name="roqsim:double_sided" data='["sheet"]'/></custom>
   <worldbody>
-    <geom contype="0" conaffinity="0" name="sheet" type="mesh" mesh="q" rgba="0.8 0.2 0.2 1"/>
-    <geom contype="0" conaffinity="0" name="sheet__back" type="mesh" mesh="q_back" rgba="0.8 0.2 0.2 1"/>
+    <geom contype="0" conaffinity="0" name="sheet" type="mesh" mesh="q2" rgba="0.8 0.2 0.2 1"/>
     <geom contype="0" conaffinity="0" name="other" type="mesh" mesh="q" rgba="0.8 0.2 0.2 1" pos="0 2 0"/>
   </worldbody>
 </mujoco>
@@ -1376,10 +1376,13 @@ _TWO_SIDED = """
 
 
 def test_a_double_sided_geom_is_one_mesh_with_a_double_sided_material(tmp_path):
-    """glTF draws a surface from both sides by its material; MuJoCo's back geom is left out."""
+    """glTF draws a surface from both sides by its material; MuJoCo's twin faces are left out."""
     model, data = _compile(_TWO_SIDED)
     glb = _export(model, data, tmp_path)
     nodes = {glb.nodes[n]["extras"]["geom"]: n for n in glb.geom_nodes()}
     assert set(nodes) == {"sheet", "other"}
-    mats = {k: glb.json["materials"][glb.primitive(n)["material"]] for k, n in nodes.items()}
+    prims = {k: glb.primitive(n) for k, n in nodes.items()}
+    mats = {k: glb.json["materials"][p["material"]] for k, p in prims.items()}
     assert mats["sheet"].get("doubleSided") is True and "doubleSided" not in mats["other"]
+    faces = {k: len(glb.accessor(p["indices"])) // 3 for k, p in prims.items()}
+    assert faces == {"sheet": 2, "other": 2}  # the sheet's two faces, not their twins
