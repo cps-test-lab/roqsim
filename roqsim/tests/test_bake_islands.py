@@ -123,3 +123,23 @@ def test_a_texel_centre_in_two_faces_is_shared_an_edge_touch_is_not():
     assert islands.shares_texels(uv, 16, np.array([0, 1])).tolist() == [True, True]
     uv = np.array([a, beside, sliver], float)
     assert islands.shares_texels(uv, 16, np.array([0, 1, 2])).tolist() == [False, False, False]
+
+
+def test_a_face_over_half_a_large_map_is_checked_in_bounded_memory():
+    """Its texel centres are taken a block at a time: all of them at once would be gigabytes."""
+    import tracemalloc
+
+    uv = np.array(
+        [
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],  # half of the map
+            [[0.10, 0.10], [0.11, 0.10], [0.10, 0.11]],  # a small face lying on it
+        ]
+    )
+    tracemalloc.start()
+    try:
+        shared = islands.shares_texels(uv, 4096, np.array([0, 1]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert shared.tolist() == [True, True]
+    assert peak < 400e6

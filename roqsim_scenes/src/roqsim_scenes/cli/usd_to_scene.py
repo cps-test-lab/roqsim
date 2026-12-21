@@ -1,4 +1,4 @@
-"""Convert an IsaacSim/USD world into a roqsim static scene (per-object OBJ + a JSON manifest).
+r"""Convert an IsaacSim/USD world into a roqsim static scene (per-object OBJ + a JSON manifest).
 
 It runs inside Blender (4.1 or later, which ships a USD importer and the corner normals it reads);
 ``roqsim`` starts Blender for it::
@@ -6,7 +6,8 @@ It runs inside Blender (4.1 or later, which ships a USD importer and the corner 
     roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name> \
         [--unit-scale S] [--material-rgba NAME=R,G,B[,A]]
 
-For each USD mesh prim it writes ``<name>/meshes/<obj>.obj`` (world-space, in **metres**, MuJoCo
+For each USD mesh prim, and each ``Cube``, ``Sphere``, ``Cylinder``, ``Cone`` or ``Capsule`` that
+Blender turns into a mesh, it writes ``<name>/meshes/<obj>.obj`` (world-space, in **metres**, MuJoCo
 Z-up) and records the prim in ``<name>/scene.json`` with its diffuse ``rgba``, its material, where
 that colour came from (``rgba_from``), its triangle count and a ``collide`` flag. Stage 2,
 ``scene_to_mjcf.py``, reads that manifest and bakes one MuJoCo geom per object into a plain MJCF
@@ -29,20 +30,30 @@ becomes one object per material, ``<prim>__<material>``, holding exactly that ma
 face is bound to what is read from the stage, not from Blender's import: the ``GeomSubset``\ s of
 family ``materialBind`` (another family's subsets are ignored), and for a face in none of them the
 mesh's own binding, else none (the default grey). A face two of a mesh's subsets claim takes the first,
-and the manifest lists such meshes (``overlapping_subsets``). Materials are told apart by prim path, so
-two of one name stay two. A ``UsdPreviewSurface`` gives its diffuse colour and opacity
-(``rgba_from: preview``). A material that only an MDL shader describes cannot be carried (MuJoCo, glTF
-and Blender do not read MDL); its object takes ``--material-rgba`` for that material when given, else
-the shader's own diffuse colour input when it has one (``OmniSurface``'s ``diffuse_reflection_color``,
-``OmniPBR``'s ``diffuse_color_constant``), else a neutral grey -- and either way the manifest names the
-MDL module (``mdl``) and the stand-in, and the summary lists every such material.
+and the manifest lists such meshes (``overlapping_subsets``). A gprim takes its own binding. Materials
+are told apart by prim path, so two of one name stay two.
+
+A ``UsdPreviewSurface`` gives its diffuse colour and opacity (``rgba_from: preview``), each read where
+its input's connections lead (a material's interface input, another shader's input); one an input
+leaves to a texture or another shader's output has no colour to read, and the part takes the neutral
+grey (``rgba_from: default``). A material whose surface is an MDL shader, on the ``mdl`` output or the
+universal one, cannot be carried (MuJoCo, glTF and Blender do not read MDL); its object takes
+``--material-rgba`` for that material when given, else the shader's own diffuse colour input when it
+gives a value (``OmniSurface``'s ``diffuse_reflection_color``, ``OmniPBR``'s
+``diffuse_color_constant``), else the grey -- and either way the manifest names the MDL module
+(``mdl``) and the stand-in, and the summary lists every such material.
 ``--material-rgba`` names a material by prim name (every material of that name) or path; a name the
 stage does not hold is an error.
 
 **Which prim a face is.** Blender's importer renames prims and merges a mesh into its parent, so the
 tool does not match by name: it imports the stage through a layer over it (written beside the output,
 removed after) that tags every face of every mesh with its prim and its index (``primvars:roqsim_prim``,
-``primvars:roqsim_face``), with instancing turned off so every mesh can be tagged.
+``primvars:roqsim_face``), with instancing turned off so every mesh can be tagged. The layer carries
+the stage's time codes per second, frames per second and start and end time codes, so an animated
+transform is read at the time the stage itself gives. A gprim carries no tag through Blender's
+import, so each is imported on its own (``prim_path_mask``), and the mesh that import makes is it.
+An object whose world transform collapses a dimension (a zero scale) draws nothing; it is listed in
+the manifest (``collapsed``) and not written.
 
 **Both sides.** A mesh the stage marks ``doubleSided`` is meant to be seen from both sides; its
 objects say so (``double_sided``), matched by prim path, and the summary counts them.
@@ -64,6 +75,9 @@ import sys
 
 # Default gray for a prim whose material carries no usable diffuse colour.
 _DEFAULT_RGBA = [0.7, 0.7, 0.72, 1.0]
+
+#: The gprims Blender's USD importer turns into meshes.
+_GPRIMS = ("Cube", "Sphere", "Cylinder", "Cone", "Capsule")
 
 #: The diffuse colour inputs of the MDL shaders that have one, in the order they are tried.
 _MDL_COLOUR_INPUTS = ("diffuse_reflection_color", "diffuse_color_constant")
@@ -95,9 +109,9 @@ def stage_unit_scale(stage) -> float:
 def material_table(stage) -> dict[str, dict]:
     """Each USD material by prim path: ``{"name", "mdl", "rgba"}``.
 
-    ``mdl`` is the module of a material only an MDL shader describes (no ``UsdPreviewSurface``), and
-    ``rgba`` then that shader's own diffuse colour input, when it has one; for a
-    ``UsdPreviewSurface``, ``rgba`` is its diffuse colour and opacity; else ``None``.
+    ``mdl`` is the module of a material whose surface is an MDL shader, and ``rgba`` then that
+    shader's own diffuse colour input, when it gives a value; for a ``UsdPreviewSurface``, ``rgba``
+    is its diffuse colour and opacity, ``None`` where an input gives no value to read.
     """
     from pxr import Usd, UsdShade
 
@@ -107,35 +121,68 @@ def material_table(stage) -> dict[str, dict]:
             continue
         mat = UsdShade.Material(prim)
         entry: dict = {"name": prim.GetName(), "mdl": None, "rgba": None}
-        surface = mat.ComputeSurfaceSource()[0]
-        if surface:
-            if surface.GetIdAttr().Get() == "UsdPreviewSurface":
-                entry["rgba"] = _preview_rgba(surface)
+        universal = mat.ComputeSurfaceSource()[0]
+        if universal and universal.GetIdAttr().Get() == "UsdPreviewSurface":
+            entry["rgba"] = _preview_rgba(universal)
         else:
             shader = mat.ComputeSurfaceSource("mdl")[0]
+            if not shader and universal and _mdl_asset(universal):
+                shader = universal  # an MDL shader on the universal output, as Omniverse writes
             if shader:
-                asset = shader.GetPrim().GetAttribute("info:mdl:sourceAsset").Get()
-                entry["mdl"] = os.path.basename(asset.path) if asset else "unknown.mdl"
+                entry["mdl"] = os.path.basename(_mdl_asset(shader)) or "unknown.mdl"
                 for key in _MDL_COLOUR_INPUTS:
-                    inp = shader.GetInput(key)
-                    if inp and inp.Get() is not None:
-                        entry["rgba"] = [round(float(c), 4) for c in inp.Get()] + [1.0]
+                    value = _input_value(shader, key)
+                    if value is not None and value is not _NO_VALUE:
+                        entry["rgba"] = [round(float(c), 4) for c in value] + [1.0]
                         break
         table[str(prim.GetPath())] = entry
     return table
 
 
-def _preview_rgba(shader) -> list[float]:
-    """A ``UsdPreviewSurface``'s diffuse colour and opacity, its own fallbacks where unauthored."""
-    colour = shader.GetInput("diffuseColor")
-    opacity = shader.GetInput("opacity")
-    c = colour.Get() if colour and colour.Get() is not None else (0.18, 0.18, 0.18)
-    a = opacity.Get() if opacity and opacity.Get() is not None else 1.0
+def _mdl_asset(shader) -> str:
+    """The path of *shader*'s MDL module, or ``""`` for a shader that is not MDL."""
+    if shader.GetImplementationSource() != "sourceAsset":
+        return ""
+    asset = shader.GetSourceAsset("mdl")
+    return asset.path if asset else ""
+
+
+#: What an input means where its connection is not a value (a texture), as opposed to unauthored.
+_NO_VALUE = object()
+
+
+def _input_value(shader, name: str):
+    """The value *shader*'s input *name* takes, read where its connections lead (an interface input
+    of its material, another shader's input): ``None`` where it is not authored there, ``_NO_VALUE``
+    where it leads to a shader's output, whose value is computed (a texture)."""
+    from pxr import UsdShade
+
+    inp = shader.GetInput(name)
+    if not inp:
+        return None
+    sources = inp.GetValueProducingAttributes()
+    if not sources:
+        return None
+    src = sources[0]
+    if UsdShade.Utils.GetType(src.GetName()) == UsdShade.AttributeType.Output:
+        return _NO_VALUE
+    return src.Get()
+
+
+def _preview_rgba(shader) -> list[float] | None:
+    """A ``UsdPreviewSurface``'s diffuse colour and opacity, its own fallbacks where unauthored;
+    ``None`` where either is computed (a texture), with no value to read."""
+    c = _input_value(shader, "diffuseColor")
+    a = _input_value(shader, "opacity")
+    if c is _NO_VALUE or a is _NO_VALUE:
+        return None
+    c = (0.18, 0.18, 0.18) if c is None else c
+    a = 1.0 if a is None else a
     return [round(float(v), 4) for v in c] + [round(float(a), 4)]
 
 
 def face_materials(mesh) -> tuple[list[str | None], list[int], list[str]]:
-    """Per face of a ``UsdGeom.Mesh``, the index of the material it is bound to.
+    r"""Per face of a ``UsdGeom.Mesh``, the index of the material it is bound to.
 
     Returns ``(materials, index per face, overlapping)``: the bound materials' paths (``None`` for no
     material), each face's index into them, and the names of the subsets that claim a face another
@@ -169,20 +216,28 @@ def face_materials(mesh) -> tuple[list[str | None], list[int], list[str]]:
     return materials, index, overlapping
 
 
-def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple]]:
+def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list[tuple]]:
     """Write at *layer_path* a layer over *stage*'s root that tags every face of every mesh with its
     prim (``primvars:roqsim_prim``, an index into the returned paths) and its index
     (``primvars:roqsim_face``), with every instance made a plain prim so its meshes can be tagged.
 
-    Returns the mesh prims' paths and, per index, :func:`face_materials` of that mesh.
+    Returns the mesh prims' paths, per index :func:`face_materials` of that mesh, and the drawn
+    gprims Blender turns into meshes, as ``(path, bound material path or None)``.
     """
-    from pxr import Sdf, Usd, UsdGeom, Vt
+    from pxr import Sdf, Usd, UsdGeom, UsdShade, Vt
 
     layer = Sdf.Layer.CreateNew(layer_path)
     layer.subLayerPaths.append(stage.GetRootLayer().identifier)
     over = Usd.Stage.Open(layer)
     UsdGeom.SetStageUpAxis(over, UsdGeom.GetStageUpAxis(stage))
     UsdGeom.SetStageMetersPerUnit(over, UsdGeom.GetStageMetersPerUnit(stage))
+    # A sublayer's time samples are scaled by its time codes per second over the root's, and Blender
+    # reads the frame range from the root: the layer takes the stage's own.
+    over.SetTimeCodesPerSecond(stage.GetTimeCodesPerSecond())
+    over.SetFramesPerSecond(stage.GetFramesPerSecond())
+    if stage.HasAuthoredTimeCodeRange():
+        over.SetStartTimeCode(stage.GetStartTimeCode())
+        over.SetEndTimeCode(stage.GetEndTimeCode())
     while True:  # an instance may hold instances
         instances = [p.GetPath() for p in over.Traverse() if p.IsInstance()]
         if not instances:
@@ -191,7 +246,11 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple]]:
             over.OverridePrim(path).SetInstanceable(False)
     paths: list[str] = []
     faces: dict[int, tuple] = {}
+    gprims: list[tuple] = []
     for prim in over.Traverse():
+        if prim.GetTypeName() in _GPRIMS and _drawn(prim):
+            bound = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
+            gprims.append((str(prim.GetPath()), str(bound.GetPath()) if bound else None))
         if not prim.IsA(UsdGeom.Mesh):
             continue
         mesh = UsdGeom.Mesh(prim)
@@ -208,7 +267,15 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple]]:
             Vt.IntArray(list(range(n)))
         )
     layer.Save()
-    return paths, faces
+    return paths, faces, gprims
+
+
+def _drawn(prim) -> bool:
+    """Whether Blender's import draws *prim*: visible, and of purpose neither guide nor proxy."""
+    from pxr import UsdGeom
+
+    img = UsdGeom.Imageable(prim)
+    return img.ComputeVisibility() != "invisible" and img.ComputePurpose() not in ("guide", "proxy")
 
 
 def double_sided_table(stage) -> dict[str, bool]:
@@ -231,8 +298,7 @@ def hidden_meshes(stage) -> list[dict]:
     for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
         if not prim.IsA(UsdGeom.Mesh):
             continue
-        img = UsdGeom.Imageable(prim)
-        if img.ComputeVisibility() == "invisible" or img.ComputePurpose() in ("guide", "proxy"):
+        if not _drawn(prim):
             counts = UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get() or []
             out.append(
                 {"prim": str(prim.GetPath()), "triangles": int(sum(max(0, n - 2) for n in counts))}
@@ -295,10 +361,13 @@ def write_obj(path: str, obj) -> int:
     coordinates Blender holds, where Blender's own OBJ exporter rounds to the micrometre. Each corner
     keeps its normal (the source's split normals) and, where the mesh has them, its UV. A world
     transform that mirrors (negative determinant) turns the faces inside out, so their corners are
-    written in the reverse order, keeping each face's winding with its normal.
+    written in the reverse order, keeping each face's winding with its normal. A transform that
+    collapses a dimension (:func:`collapsed`) is refused: its faces have no normal to keep.
     """
     import numpy as np
 
+    if collapsed(obj):
+        raise ValueError(f"{obj.name!r}: its world transform collapses a dimension")
     me = obj.data
     me.calc_loop_triangles()
     n_v, n_l, n_t = len(me.vertices), len(me.loops), len(me.loop_triangles)
@@ -337,6 +406,67 @@ def write_obj(path: str, obj) -> int:
     return n_t
 
 
+def collapsed(obj) -> bool:
+    """Whether *obj*'s world transform maps space onto a plane, a line or a point (a zero scale)."""
+    import numpy as np
+
+    sv = np.linalg.svd(np.array(obj.matrix_world, dtype=np.float64)[:3, :3], compute_uv=False)
+    return bool(sv[0] == 0.0 or sv[-1] <= 1e-12 * sv[0])
+
+
+def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
+    """``(prim path, material path, object)`` per gprim of *gprims*, each imported on its own from
+    the stage at *path*: Blender's import carries no tag through a gprim, so the mesh an import of
+    that prim alone makes is it. The gprims the full import made are removed first (it tags every
+    mesh prim, so they are its untagged meshes)."""
+    import bpy
+
+    untagged = [
+        o
+        for o in bpy.data.objects
+        if o.type == "MESH" and o.data.polygons and "roqsim_prim" not in o.data.attributes
+    ]
+    if len(untagged) != len(gprims):
+        raise SystemExit(
+            f"usd-to-scene: Blender made {len(untagged)} untagged mesh(es) "
+            f"({', '.join(sorted(o.name for o in untagged)) or 'none'}) for the stage's "
+            f"{len(gprims)} drawn gprim(s); the tool cannot tell which prim each is"
+        )
+    for o in untagged:
+        _remove(o)
+    out = []
+    for prim, material in gprims:
+        before = set(bpy.data.objects)
+        bpy.ops.wm.usd_import(
+            filepath=path, import_materials=False, import_meshes=False, prim_path_mask=prim
+        )
+        new = [o for o in bpy.data.objects if o not in before]
+        made = [o for o in new if o.type == "MESH" and o.data.polygons]
+        if len(made) != 1:
+            raise SystemExit(
+                f"usd-to-scene: Blender made {len(made)} meshes of the gprim {prim}, not one"
+            )
+        obj = made[0]
+        world = obj.matrix_world.copy()
+        obj.parent = None
+        obj.matrix_world = world  # its parents, the prim's ancestors, are imported again: drop them
+        for o in new:
+            if o is not obj:
+                _remove(o)
+        out.append((prim, material, obj))
+    return out
+
+
+def _remove(obj) -> None:
+    import bpy
+
+    data = obj.data
+    bpy.data.objects.remove(obj)
+    if data is not None and data.users == 0:
+        if isinstance(data, bpy.types.Mesh):
+            bpy.data.meshes.remove(data)
+
+
 def _face_attr(obj, name: str):
     import numpy as np
 
@@ -354,7 +484,9 @@ def _face_attr(obj, name: str):
 def _parts(obj, faces: dict[int, tuple], paths: list[str]):
     """``(prim path, material path, object)`` per material of *obj*'s faces, as the stage binds them
     (:func:`face_materials`): *obj* itself when all its faces share one, else a temporary object per
-    material holding exactly its faces (vertices and normals untouched)."""
+    material holding exactly its faces. Its vertices are *obj*'s; a corner's normal is kept where the
+    stage authors normals, and where it does not, Blender computes it from the faces the part keeps,
+    so a smooth corner on the edge between two materials is smoothed over its own part's faces."""
     import bmesh
     import bpy
     import numpy as np
@@ -390,6 +522,7 @@ def _parts(obj, faces: dict[int, tuple], paths: list[str]):
 def main() -> None:
     import bpy
     import mathutils
+    import numpy as np
     from pxr import Usd
 
     # Named explicitly: this parser runs inside Blender's interpreter, whose argv[0] is `blender`,
@@ -430,27 +563,44 @@ def main() -> None:
     tagged = os.path.join(os.path.abspath(args.out_dir), ".usd_to_scene_tagged.usdc")
     if os.path.exists(tagged):
         os.remove(tagged)
-    paths, faces = tag_stage(stage, tagged)
+    paths, faces, gprims = tag_stage(stage, tagged)
     del stage
     overlapping = [{"prim": paths[i], "subsets": f[2]} for i, f in sorted(faces.items()) if f[2]]
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
     try:
         bpy.ops.wm.usd_import(filepath=tagged, import_materials=False)
+        shapes = import_gprims(tagged, gprims)
     finally:
         os.remove(tagged)
+    shape_objs = {id(obj) for _p, _m, obj in shapes}
 
     scale = mathutils.Matrix.Scale(unit_scale, 4)
     objs = [o for o in bpy.data.objects if o.type == "MESH" and o.data.polygons]
 
     used: set[str] = set()
     entries: list[dict] = []
+    collapsed_prims: list[str] = []
     lo = [float("inf")] * 3
     hi = [float("-inf")] * 3
+
+    def pieces(obj):
+        if id(obj) in shape_objs:
+            prim, mat, _ = next(s for s in shapes if s[2] is obj)
+            return [(prim, mat, obj, False)]
+        return _parts(obj, faces, paths)
 
     for obj in objs:
         # Bake the unit scale into the world transform so the exported OBJ is metres at the origin.
         obj.matrix_world = scale @ obj.matrix_world
+        if collapsed(obj):
+            if id(obj) in shape_objs:
+                collapsed_prims.append(next(s[0] for s in shapes if s[2] is obj))
+            else:
+                collapsed_prims += [
+                    paths[int(i)] for i in np.unique(_face_attr(obj, "roqsim_prim"))
+                ]
+            continue
 
         for c in obj.bound_box:
             w = obj.matrix_world @ mathutils.Vector(c)
@@ -458,7 +608,7 @@ def main() -> None:
                 lo[i] = min(lo[i], w[i])
                 hi[i] = max(hi[i], w[i])
 
-        for prim, mat, part, temporary in _parts(obj, faces, paths):
+        for prim, mat, part, temporary in pieces(obj):
             slug = _safe(part.name, used)
             rel = os.path.join("meshes", f"{slug}.obj")
             triangles = write_obj(os.path.join(args.out_dir, rel), part)
@@ -496,6 +646,7 @@ def main() -> None:
         "objects": entries,
         "hidden": hidden,
         "overlapping_subsets": overlapping,
+        "collapsed": collapsed_prims,
     }
     with open(os.path.join(args.out_dir, "scene.json"), "w") as fh:
         json.dump(manifest, fh, indent=2)
@@ -514,6 +665,11 @@ def main() -> None:
         print(
             f"  {o['prim']}: material subsets {', '.join(o['subsets'])} claim faces an earlier "
             "subset claims; those faces take the first (scene.json: 'overlapping_subsets')"
+        )
+    if collapsed_prims:
+        print(
+            f"  {len(collapsed_prims)} prim(s) whose transform collapses a dimension draw nothing "
+            f"and were skipped: {', '.join(collapsed_prims)} (scene.json: 'collapsed')"
         )
     if hidden:
         print(

@@ -182,17 +182,6 @@ def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
         ) * (p[:, None, 1] - b[None, :, 1])
 
     for k, f in enumerate(np.asarray(faces, dtype=np.int64)):
-        x0, y0 = np.floor(lo[f] * size - 0.5).astype(int)
-        x1, y1 = np.ceil(hi[f] * size - 0.5).astype(int)
-        xs, ys = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
-        pts = (np.stack([xs.ravel(), ys.ravel()], 1) + 0.5) / size
-        own = uv[f][None]
-        d = [side(pts, own[:, i], own[:, (i + 1) % 3])[:, 0] for i in range(3)]
-        mine = pts[
-            ((d[0] >= 0) & (d[1] >= 0) & (d[2] >= 0)) | ((d[0] <= 0) & (d[1] <= 0) & (d[2] <= 0))
-        ]
-        if not len(mine):
-            continue
         near = np.flatnonzero(
             (hi[:, 0] >= lo[f, 0])
             & (lo[:, 0] <= hi[f, 0])
@@ -202,14 +191,37 @@ def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
         near = near[near != f]
         if not len(near):
             continue
-        t = uv[near]
-        # Points times triangles in blocks of at most SHARE_BLOCK, whatever the face's size.
-        step = max(1, SHARE_BLOCK // len(near))
-        for s in range(0, len(mine), step):
-            p = mine[s : s + step]
-            e = [side(p, t[:, i], t[:, (i + 1) % 3]) for i in range(3)]
-            inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | ((e[0] < 0) & (e[1] < 0) & (e[2] < 0))
-            if inside.any():
-                out[k] = True
+        x0, y0 = np.floor(lo[f] * size - 0.5).astype(int)
+        x1, y1 = np.ceil(hi[f] * size - 0.5).astype(int)
+        own = uv[f][None]
+        # The face's texel centres a block of rows at a time, and those it holds against its near
+        # triangles in blocks of at most SHARE_BLOCK pairs: bounded whatever the face's size.
+        rows = max(1, SHARE_BLOCK // (x1 - x0 + 1))
+        tri_step = min(len(near), SHARE_BLOCK)
+        pt_step = max(1, SHARE_BLOCK // tri_step)
+        xs = np.arange(x0, x1 + 1)
+        for r in range(y0, y1 + 1, rows):
+            gx, gy = np.meshgrid(xs, np.arange(r, min(r + rows, y1 + 1)))
+            pts = (np.stack([gx.ravel(), gy.ravel()], 1) + 0.5) / size
+            d = [side(pts, own[:, i], own[:, (i + 1) % 3])[:, 0] for i in range(3)]
+            mine = pts[
+                ((d[0] >= 0) & (d[1] >= 0) & (d[2] >= 0))
+                | ((d[0] <= 0) & (d[1] <= 0) & (d[2] <= 0))
+            ]
+            del pts, d
+            for s in range(0, len(mine), pt_step):
+                p = mine[s : s + pt_step]
+                for t0 in range(0, len(near), tri_step):
+                    t = uv[near[t0 : t0 + tri_step]]
+                    e = [side(p, t[:, i], t[:, (i + 1) % 3]) for i in range(3)]
+                    inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | (
+                        (e[0] < 0) & (e[1] < 0) & (e[2] < 0)
+                    )
+                    if inside.any():
+                        out[k] = True
+                        break
+                if out[k]:
+                    break
+            if out[k]:
                 break
     return out

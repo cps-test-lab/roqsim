@@ -1000,3 +1000,12 @@ def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path):
         assert faces == 2 * int(m.mesh_facenum[m.geom_dataid[geom["sheet"]]])
     finally:
         engine.shutdown()
+
+
+def test_the_plugin_docstring_lists_every_key_of_its_schema():
+    import re
+
+    from roqsim.plugins import baked_lighting
+
+    listed = re.findall(r"^      (\w+):", baked_lighting.__doc__, re.M)
+    assert sorted(listed) == sorted(baked_lighting.BakedLightingPlugin.CONFIG_SCHEMA)

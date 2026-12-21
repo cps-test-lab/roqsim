@@ -8,7 +8,8 @@
                 [--blender PATH] [--work DIR] [--dry-run] [--set key=value ...]
 
 The world names how it is baked: its ``baked_lighting`` component (``quality``, ``texels_per_m``,
-``samples``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``, ``max_mb``, ``path``).
+``samples``, ``shrink_unseen``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``,
+``max_mb``, ``path``).
 This command loads the world exactly as ``roqsim sim`` does, takes from that component the world as it
 loads (its export, lights and fingerprint, :mod:`roqsim.bake.analysis`), hands it to Blender
 (:mod:`roqsim.bake.blender_bake`, ``--jobs`` processes side by side, largest first) and writes the bake
@@ -669,6 +670,8 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     meta = read_meta(root) if root.is_dir() else None
     if not meta or meta.get("format") != FORMAT_VERSION:
         return []
+    if meta.get("settings", {}).get("layout") != analysis.settings.layout:
+        return []  # laid out by an older layout, whose faces may share texels
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
     # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
