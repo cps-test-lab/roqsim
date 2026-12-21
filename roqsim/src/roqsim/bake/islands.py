@@ -122,11 +122,16 @@ def needed_side(
 
 
 def reached_density(uv: np.ndarray, area: np.ndarray, size: int, seen: np.ndarray) -> float:
-    """The texels per metre the layout gives the *seen* triangles of real area, taken together."""
+    """The texels per metre the layout gives the *seen* triangles of real area: each triangle's
+    own, averaged over their area, so a small island scaled up to its least size does not lift the
+    large faces' figure; ``inf`` where there are none."""
     uv_area = uv_areas(uv)
     sel = seen & (area > 0)
     total = float(area[sel].sum())
-    return float(np.sqrt(uv_area[sel].sum() / total) * size) if total > 0 else float("inf")
+    if total <= 0:
+        return float("inf")
+    own = np.sqrt(uv_area[sel] / area[sel]) * size
+    return float((own * area[sel]).sum() / total)
 
 
 #: How far a detached face or group is moved in UV before packing places it: far past the limit at

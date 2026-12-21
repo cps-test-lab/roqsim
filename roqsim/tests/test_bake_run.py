@@ -752,6 +752,14 @@ def test_many_small_islands_get_the_map_they_need(tmp_path):
     walls &= (np.abs(centre[:, 0]) > 1.9) | (np.abs(centre[:, 1]) > 1.9)
     assert size > asked
     assert islands.reached_density(uv, area, size, walls) >= islands.MIN_REACHED * tpm
+    # Baked again, the grown layout is taken over, and baked at the size it was made for.
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "again", keep_work=True)
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    assert np.load(tmp_path / "again" / "passes" / "shell.light.npy").shape[0] == size
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
