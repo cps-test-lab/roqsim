@@ -494,7 +494,7 @@ def _sharing(ob, size) -> np.ndarray:
     return out
 
 
-def separate_overlaps(name, ob) -> int:
+def separate_overlaps(name, ob, cap) -> int:
     """Give every face texels of its own: no two faces may share a light-map texel, or one is baked
     with the other's light. Smart UV Project puts faces one behind another that face the same way
     into one island on top of each other (the front of a hollow part and its inside). The faces
@@ -512,9 +512,10 @@ def separate_overlaps(name, ob) -> int:
         uv = islands.detach(uv_array(layer), np.flatnonzero(sel), each)
         layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
         # This packing only places the islands apart; the layout packs them for its map later. Its
-        # margin is the largest map's four texels: the map's own (a prop's starts at 512) taken by
-        # every island at once would shrink them below what single-precision UVs hold.
-        pack(4.0 / islands.LAYOUT_CAP)
+        # margin is four texels of the largest map the layout may make (*cap*): the map's own (a
+        # prop's starts small) taken by every island at once would shrink them below what
+        # single-precision UVs hold.
+        pack(4.0 / cap)
     return int(first.sum())
 
 
@@ -598,7 +599,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     vid = np.empty(len(me.loops), np.int64)
     me.loops.foreach_get("vertex_index", vid)
     vid = vid.reshape(-1, 3)
-    info["faces_overlapping"] = separate_overlaps(name, ob)
+    info["faces_overlapping"] = separate_overlaps(name, ob, max(int(cap), size))
     area = np.empty(len(me.polygons), np.float64)
     me.polygons.foreach_get("area", area)
     unseen_mask = np.zeros(len(me.polygons), bool)
@@ -649,9 +650,9 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     check_uv(name, me.uv_layers["lightmap"], "packing")
     left = int(_sharing(ob, size).sum())
     if left:
-        sys.exit(
-            f"roqsim-bake: {name}: {left} faces still share a light-map texel with another face "
-            "after packing; each would be baked with another's light"
+        raise EntityError(
+            f"{left} faces still share a light-map texel with another face after "
+            f"{SETTLE_ROUNDS} rounds of packing; each would be baked with another's light"
         )
     info.update({"size": size, "texels_per_m": round(reached, 1)})
     info.update(

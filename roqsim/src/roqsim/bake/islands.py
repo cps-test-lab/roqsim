@@ -163,6 +163,10 @@ def uv_areas(uv: np.ndarray) -> np.ndarray:
     )
 
 
+#: The most texel centres times triangles :func:`shares_texels` compares at once.
+SHARE_BLOCK = 1 << 22
+
+
 def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
     """Per face of *faces*, whether a texel centre of a ``size x size`` map lies inside it and
     inside another triangle of *uv* too: Cycles bakes a texel at its centre, so two faces holding
@@ -199,7 +203,13 @@ def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
         if not len(near):
             continue
         t = uv[near]
-        e = [side(mine, t[:, i], t[:, (i + 1) % 3]) for i in range(3)]
-        inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | ((e[0] < 0) & (e[1] < 0) & (e[2] < 0))
-        out[k] = bool(inside.any())
+        # Points times triangles in blocks of at most SHARE_BLOCK, whatever the face's size.
+        step = max(1, SHARE_BLOCK // len(near))
+        for s in range(0, len(mine), step):
+            p = mine[s : s + step]
+            e = [side(p, t[:, i], t[:, (i + 1) % 3]) for i in range(3)]
+            inside = ((e[0] > 0) & (e[1] > 0) & (e[2] > 0)) | ((e[0] < 0) & (e[1] < 0) & (e[2] < 0))
+            if inside.any():
+                out[k] = True
+                break
     return out

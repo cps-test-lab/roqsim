@@ -822,7 +822,7 @@ keep = np.array([[1, 2], [0, 2], [0, 1]])[n]  # project it onto the other two
 uv = np.take_along_axis(p, np.repeat(keep[:, None, :], 3, 1), 2)
 layer.data.foreach_set("uv", (uv * 0.1 + 0.5).astype(np.float32).ravel())
 before = int(ns["overlapping_faces"](ob).sum())
-separated = ns["separate_overlaps"]("shell", ob)
+separated = ns["separate_overlaps"]("shell", ob, 4096)
 left = ns["overlapping_faces"](ob)
 after = int(left.sum())
 uv = ns["uv_array"](me.uv_layers["lightmap"])
@@ -857,3 +857,52 @@ def test_faces_that_share_lightmap_texels_are_given_their_own(tmp_path):
     got = json.loads((tmp_path / "dump.json").read_text())
     assert got["before"] > 0 and got["separated"] == got["before"]
     assert got["after"] == 0, got
+
+
+def _sharing_script(tmp_path, monkeypatch, body: str) -> None:
+    """The real bake script with its texel-sharing check replaced by *body* for the prop ``P``."""
+    script = Path(run.blender_script()).read_text()
+    marker = "def _sharing(ob, size) -> np.ndarray:\n"
+    assert marker in script
+    patched = script.replace(marker, "def _real_sharing(ob, size) -> np.ndarray:\n", 1)
+    patched += (
+        "\n\nCALLS = {}\n\n\ndef _sharing(ob, size):\n"
+        "    out = _real_sharing(ob, size)\n"
+        "    if not ob.name.startswith('P'):\n"
+        "        return out\n"
+        "    CALLS[ob.name] = CALLS.get(ob.name, 0) + 1\n" + body
+    )
+    faulty = tmp_path / "sharing_bake.py"
+    # the replaced check must be defined before the entity loop runs
+    loop = "for ename in ENTITIES:\n"
+    head, tail = patched.split(loop, 1)
+    extra = patched[patched.index("\n\nCALLS = {}") :]
+    faulty.write_text(head + extra + "\n\n" + loop + tail[: tail.index("\n\nCALLS = {}")])
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    shutil.copy(_ISLANDS, faulty.parent)
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_still_sharing_after_the_settling_rounds_fail_that_light_map(tmp_path, monkeypatch):
+    _sharing_script(tmp_path, monkeypatch, "    out[:] = True\n    return out\n")
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    work = tmp_path / "work"
+    with pytest.raises(
+        BakeRunError,
+        match=r"could not bake 1 light map\(s\): P: EntityError: .* faces still share a light-map "
+        r"texel with another face after 3 rounds",
+    ):
+        _bake(world, device="cpu", jobs=1, work=work)
+    assert len(list((work / "passes").glob("*.done.json"))) == 2
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_sharing_for_two_rounds_are_settled_by_the_third(tmp_path, monkeypatch):
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 2:\n        out[0] = True\n    return out\n",
+    )
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    summary = _bake(world, device="cpu", jobs=1)
+    assert summary["entities"] == 3
