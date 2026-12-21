@@ -752,6 +752,14 @@ def test_many_small_islands_get_the_map_they_need(tmp_path):
     walls &= (np.abs(centre[:, 0]) > 1.9) | (np.abs(centre[:, 1]) > 1.9)
     assert size > asked
     assert islands.reached_density(uv, area, size, walls) >= islands.MIN_REACHED * tpm
+    # Baked again, the grown layout is taken over, and baked at the size it was made for.
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "again", keep_work=True)
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    assert np.load(tmp_path / "again" / "passes" / "shell.light.npy").shape[0] == size
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
@@ -1068,3 +1076,33 @@ def test_a_failed_covering_pass_leaves_the_next_light_map_its_full_ao_distance(
         if ln.startswith("AO_DISTANCE")
     ]
     assert len(said) == 3 and all(float(w[2]) == 1.0 for w in said)
+
+
+def test_faces_laid_out_apart_are_grown_to_the_least_island_size(tmp_path, monkeypatch):
+    """Every face of the prop shares in the first round: laid out apart, each its own island, and
+    each of those grown as any small island is, not left under a texel."""
+    from roqsim.bake import islands
+
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 1:\n        out[:] = True\n    return out\n",
+    )
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 20}, samples=1)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True)
+    finally:
+        engine.shutdown()
+    out = tmp_path / "work" / "passes"
+    uv = np.load(out / "P.uv2.npy").reshape(-1, 3, 2).astype(np.float64)
+    size = np.load(out / "P.light.npy").shape[0]
+    pos = np.load(tmp_path / "work" / "entities" / "P.npz")["pos"].reshape(-1, 3)
+    _, vid = np.unique(np.round(pos, 7), axis=0, return_inverse=True)
+    lab = islands.uv_islands(vid.reshape(-1, 3), uv)
+    # small_islands asks for 1.5 times the least size: under that factor, an island has it.
+    tri = pos.reshape(-1, 3, 3)
+    area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    small = islands.small_islands(lab, uv, size, area < 1e-6, 6.0, 3.0)  # as the bake skips
+    under = {i: f for i, f in small.items() if f >= 1.5}
+    assert not under, f"{len(under)} of {lab.max() + 1} islands under the least size on {size} px"

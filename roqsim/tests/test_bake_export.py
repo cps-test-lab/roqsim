@@ -441,3 +441,45 @@ def test_a_sheet_drawn_twice_the_same_way_round_stays():
     t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
     tri = np.stack([t, t[[1, 2, 0]]])
     assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_bake_from_a_newer_layout_says_so():
+    now = analysed(room())
+    newer = {**now.fingerprint, "settings": {**now.fingerprint["settings"], "layout": 99}}
+    assert fp.compare(newer, now.fingerprint)["reasons"] == [
+        "its light maps were laid out by a newer layout (99, this one is 2)"
+    ]
+
+
+def test_two_faces_looking_into_each_other_are_not_one_sheet():
+    """Within the corner tolerance of a 1 m face, but 0.4 mm apart: pushed, they would cross."""
+    from roqsim.bake.export import separate_sheets
+
+    up = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    down = up[::-1] + [0.0, 0.0, 0.4e-3]
+    tri = np.stack([up, down])
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_finely_tessellated_rod_is_searched_in_bounded_memory():
+    """The sides of a 1 mm rod a metre long: thousands of triangles round one place, every pair a
+    candidate, compared a chunk at a time."""
+    import tracemalloc
+
+    from roqsim.bake.export import separate_sheets
+
+    n = 4000
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    ring = np.stack([1e-3 * np.cos(a), 1e-3 * np.sin(a)], 1)
+    nxt = np.roll(ring, -1, 0)
+    lo = np.concatenate([ring, np.zeros((n, 1))], 1)
+    lo2 = np.concatenate([nxt, np.zeros((n, 1))], 1)
+    hi, hi2 = lo + [0, 0, 1.0], lo2 + [0, 0, 1.0]
+    tri = np.concatenate([np.stack([lo, lo2, hi2], 1), np.stack([lo, hi2, hi], 1)])
+    tracemalloc.start()
+    try:
+        out = separate_sheets(tri)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert np.array_equal(out, tri) and peak < 300e6
