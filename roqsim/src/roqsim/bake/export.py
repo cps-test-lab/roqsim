@@ -224,7 +224,9 @@ def sane_normals(tri: np.ndarray, nrm: np.ndarray, max_deg: float = 60.0) -> np.
 #: The cell sizes (m) coincident triangles are looked for in: a triangle is looked up at the finest
 #: cell no smaller than its tolerance, among the 27 cells round its centroid's.
 _SHEET_CELLS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
-#: Candidate pairs compared at once.
+#: How far (m) one side of a sheet may lie in front of the other, as a modeller's rounding leaves it.
+_SHEET_PLANE = 1e-6
+#: Candidate pairs compared at once, however many triangles share a cell.
 _SHEET_CHUNK = 1 << 20
 
 _CELL = np.dtype([("x", "<i8"), ("y", "<i8"), ("z", "<i8")])
@@ -265,14 +267,14 @@ def _sheet_pairs(cen: np.ndarray, tol: np.ndarray, fn: np.ndarray):
             lo = np.searchsorted(ordered, want, "left")
             hi = np.searchsorted(ordered, want, "right")
             n = hi - lo
-            for start in range(0, len(mine), _SHEET_CHUNK):
-                sl = slice(start, start + _SHEET_CHUNK)
-                cnt = n[sl]
-                if not cnt.sum():
-                    continue
-                i = np.repeat(mine[sl], cnt)
-                first = np.repeat(lo[sl] - np.cumsum(cnt) + cnt, cnt)
-                j = order[first + np.arange(cnt.sum())]
+            cum = np.cumsum(n)
+            total = int(cum[-1])
+            # Pairs a chunk at a time, counted over all of them: however many share a cell.
+            for a in range(0, total, _SHEET_CHUNK):
+                pair = np.arange(a, min(a + _SHEET_CHUNK, total), dtype=np.int64)
+                q = np.searchsorted(cum, pair, "right")  # the query each pair is of
+                i = mine[q]
+                j = order[lo[q] + pair - (cum[q] - n[q])]
                 keep = (i != j) & (np.einsum("ij,ij->i", fn[i], fn[j]) < -0.5)
                 i, j = i[keep], j[keep]
                 d = np.linalg.norm(cen[i] - cen[j], axis=1)
@@ -287,9 +289,10 @@ def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
     its own; the world draws them where they are.
 
     Coincident: each corner of one within a thousandth of the pair's longest edge (at least a
-    micrometre) of a corner of the other; opposite: facing away from each other. Pairs are looked
-    for by their centroids, among the cells round each, so two that straddle a cell's boundary are
-    found as well; two small triangles side by side are not coincident, and stay where they are."""
+    micrometre) of a corner of the other; opposite: facing away from each other, neither in front of
+    the other by more than :data:`_SHEET_PLANE` (two faces looking into each other stay). Pairs are looked for by their centroids, among the cells
+    round each, so two that straddle a cell's boundary are found as well; two small triangles side by
+    side are not coincident, and stay where they are."""
     fn = face_normals(tri)
     a = _areas(tri)
     live = np.flatnonzero(a > 1e-12)
@@ -306,6 +309,10 @@ def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
         # every corner of i near some corner of j
         dist = np.linalg.norm(t[i][:, :, None, :] - t[j][:, None, :, :], axis=3)
         same = (dist.min(2) <= pair_tol[:, None]).all(1)
+        # Two faces looking into each other, the one in front of the other, would be pushed
+        # through each other: two surfaces across a gap, not one sheet.
+        ahead = np.einsum("ij,ij->i", t[j].mean(1) - t[i].mean(1), fn[live[i]])
+        same &= ahead <= _SHEET_PLANE
         shared[live[i[same]]] = shared[live[j[same]]] = True
     if not shared.any():
         return tri
