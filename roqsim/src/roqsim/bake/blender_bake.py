@@ -19,8 +19,9 @@ panel), the lights -- and, per entity of ``--entities``:
    islands' outline with four texels between them, then every island under six texels across or
    three wide scaled up (at most 8 x) and packed again, five rounds at most. Where the faces then
    reach less than three quarters of the asked texels per metre (many small islands, whose least
-   sizes and margins take more than their area), it is laid out again on a larger map, up to
-   8192 px, and past that the bake fails naming the entity. Corners of one geom at
+   sizes and margins take more than their area), it is laid out again on a larger map, up to its
+   class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
+   reached, and the bake says so, naming the map; it does not fail. Corners of one geom at
    one place are welded to 10 µm for the layout, so a prop's parts are islands, not its triangles;
    the light is then baked on the entity's corners at their exact positions, welded only where they
    coincide, the layout carried over corner by corner;
