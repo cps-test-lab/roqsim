@@ -175,6 +175,18 @@ def test_a_rebake_reuses_the_layout_of_what_did_not_change(fake_blender, tmp_pat
     assert sorted(summary["uv_reused"]) == ["P", "floor", "shell"]
 
 
+def test_a_shell_layout_is_not_reused_across_a_change_of_shrink_unseen(fake_blender, tmp_path):
+    """The shell's layout shrank its unseen faces, or did not: laid out afresh when that changes."""
+    for shrink in (True, False):
+        world = write_world(tmp_path, shrink_unseen=shrink)
+        engine, plugin = _plugin(world)
+        try:
+            summary = run.bake(plugin, blender=fake_blender())
+        finally:
+            engine.shutdown()
+    assert sorted(summary["uv_reused"]) == ["P", "floor"]
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""

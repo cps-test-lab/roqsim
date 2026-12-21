@@ -671,11 +671,16 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         return []
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
+    # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
+    old_shrink = meta.get("settings", {}).get("shrink_unseen", True)
+    shrink_changed = old_shrink != analysis.settings.shrink_unseen
     reused = []
     into.mkdir(parents=True, exist_ok=True)
     for name, ent in analysis.export.entities.items():
         entry = meta.get("entities", {}).get(name)
         if not entry or entry.get("size") != ent.size:
+            continue
+        if shrink_changed and ent.cls == "shell":
             continue
         keys = {analysis.export.geoms[int(g)].key for g in np.unique(ent.geom)}
         if keys != {k for k, v in old_geoms.items() if name in v.get("entities", {})}:
