@@ -314,6 +314,14 @@ def test_a_robot_with_a_lamp_keeps_the_bake_and_its_lamp():
             {"type": "spot", "pos": [0, 0, 3], "dir": [0, 0, -1], "spot_deg": 200, "power_w": 5},
             r"lights\[0\]\.spot_deg",
         ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "yaw_deg": "45", "power_w": 100},
+            r"lights\[0\]\.yaw_deg: a number of degrees",
+        ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "power": 100, "power_w": 100},
+            r"lights\[0\] \(area\): unknown key\(s\) \['power'\]",
+        ),
     ],
 )
 def test_a_light_of_the_wrong_shape_is_refused_when_the_world_loads(light, says):
