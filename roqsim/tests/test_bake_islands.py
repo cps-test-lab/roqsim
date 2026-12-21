@@ -143,3 +143,22 @@ def test_a_face_over_half_a_large_map_is_checked_in_bounded_memory():
         tracemalloc.stop()
     assert shared.tolist() == [True, True]
     assert peak < 400e6
+
+
+def test_a_large_face_among_many_small_neighbours_is_checked_quickly():
+    """200 small faces lie in its box but beside it: only their own centres are tried."""
+    import time
+
+    rng = np.random.default_rng(0)
+    big = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]])
+    c = 0.55 + rng.random((200, 1, 2)) * 0.4  # above the big face's diagonal
+    small = c + np.array([[0.0, 0.0], [0.002, 0.0], [0.0, 0.002]])
+    uv = np.concatenate([big, small])
+    t = time.perf_counter()
+    shared = islands.shares_texels(uv, 4096, np.array([0]))
+    assert shared.tolist() == [False] and time.perf_counter() - t < 10.0
+
+
+def test_a_face_of_no_area_shares_no_texel():
+    uv = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], [[0.3, 0.3], [0.3, 0.3], [0.3, 0.3]]])
+    assert islands.shares_texels(uv, 16, np.array([0, 1])).tolist() == [False, False]

@@ -407,3 +407,11 @@ def test_a_sheet_drawn_twice_the_same_way_round_stays():
     t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
     tri = np.stack([t, t[[1, 2, 0]]])
     assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_bake_from_a_newer_layout_says_so():
+    now = analysed(room())
+    newer = {**now.fingerprint, "settings": {**now.fingerprint["settings"], "layout": 99}}
+    assert fp.compare(newer, now.fingerprint)["reasons"] == [
+        "its light maps were laid out by a newer layout (99, this one is 2)"
+    ]

@@ -622,7 +622,8 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
         me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
         enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
         # Packing islands into one another's hollows leaves a few overlapping: each of those faces
-        # is laid out on its own and the islands packed again, at the map's margin.
+        # is laid out on its own and the islands packed again as the first time, the small ones
+        # grown and the whole kept in the square.
         for _ in range(SETTLE_ROUNDS):
             sharing = _sharing(ob, size)
             if not sharing.any():
@@ -630,10 +631,8 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             layer = me.uv_layers["lightmap"]
             uv = islands.detach(uv_array(layer), np.flatnonzero(sharing), True)
             layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
-            pack(4.0 / size)
-            reached = islands.reached_density(
-                uv_array(me.uv_layers["lightmap"]), area, size, ~unseen_mask
-            )
+            more, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+            enlarged += more
         if reached >= target_tpm:
             break
         if size >= cap:
