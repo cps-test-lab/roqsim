@@ -136,6 +136,12 @@ class AvoidanceModel(ABC):
     #: at load time. Empty means "anything", which a model should only choose deliberately.
     params_schema: tuple[str, ...] = ()
 
+
+    #: Whether it keeps moving an agent it holds back: a held agent drifts as the model moves it,
+    #: and may face away from what it gave way to. A navigator whose mover perceives turns it to
+    #: look along its way before it lets the model take it off again (``drifts_held``); a model
+    #: that holds an agent still declares nothing.
+    drifts_held: bool = False
     def configure(self, ctx, params: dict) -> None:
         """Set up for this world. ``ctx`` is available for ``rng_for`` and the compiled model."""
 

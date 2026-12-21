@@ -11,6 +11,7 @@ robot by the time orca lets it go: it must not set off back into it, and it must
 from __future__ import annotations
 
 import math
+import types
 
 import mujoco
 import numpy as np
@@ -53,7 +54,9 @@ CROSSING = (-0.2, 0.0)
 GOAL = (-0.2, -4.0)
 
 
-def _engine(tmp_path, mocap=False, creep=0.24, dwell=6.2):
+def _engine(
+    tmp_path, mocap=False, creep=0.24, dwell=6.2, steer="orca", robot_at=None, goals=None
+):
     """The encounter; with ``mocap``, the walker is a pose-written mover that perceives as it. The
     robot stands ``dwell`` s, then creeps at ``creep`` m/s."""
     (tmp_path / "robot.xml").write_text(ROBOT)
@@ -71,12 +74,12 @@ def _engine(tmp_path, mocap=False, creep=0.24, dwell=6.2):
                 "navigator": {
                     "output": "walker",
                     "speed": 1.03,
-                    "goals": [[0.5, 2.0], list(CROSSING), list(GOAL)],
+                    "goals": goals or [[0.5, 2.0], list(CROSSING), list(GOAL)],
                     "route_mode": "plan",
                     "tracker": "pure_pursuit",
                     "arrival_radius": 0.25,
                     "goal_endpoint": False,
-                    "avoidance": {"steer": "orca", "stop": True},
+                    "avoidance": {"steer": steer, "stop": True},
                 }
             }
         ],
@@ -95,7 +98,10 @@ def _engine(tmp_path, mocap=False, creep=0.24, dwell=6.2):
         }
     # It stands beside the crossing point while the walker comes and is pushed aside, then creeps
     # on across the walker's way back, towards the doorway.
-    stand, near = [0.1, -0.3], [0.233, -0.31]
+    stand, near, end = [0.1, -0.3], [0.233, -0.31], [0.233, 3.69]
+    if robot_at is not None:  # standing away from the walker's way, for good
+        stand = list(robot_at)
+        near, end = [stand[0], stand[1] + 0.01], [stand[0], stand[1] + 0.02]
     robot = {
         "spawn_model": {
             "model": "robot.xml",
@@ -114,7 +120,7 @@ def _engine(tmp_path, mocap=False, creep=0.24, dwell=6.2):
                     "arrival_radius": 0.01,
                     "avoidance": {"stop": False},
                     "recovery": {"enabled": False},
-                    "goals": [stand, near, [0.233, 3.69]],
+                    "goals": [stand, near, end],
                     "dwell": [0.0, dwell, 0.0, 0.0],
                 }
             }
@@ -230,24 +236,29 @@ def test_a_mover_that_cannot_turn_on_the_spot_is_not_held_to_look(tmp_path):
         engine.shutdown()
 
 
-def test_a_look_whose_way_keeps_swinging_out_of_view_ends_within_its_memory(engine):
-    """A way that stays out of view -- as a model swinging it about would keep it -- holds the
-    walker no longer than it keeps a thing in mind: then it goes along it."""
+def test_a_look_as_long_as_a_person_looks_becomes_a_hold_it_reports(engine):
+    """A way that stays out of view -- as a model swinging it about would keep it -- never lets the
+    walker walk off unseen: past its memory, as long as a person would look, the look is a hold,
+    said once as the event ``look_held``, and a wait the waiting rule bounds."""
     nav = engine.ctx.blackboard.get("nav:pedestrian")
     for _ in range(int(1.0 / engine.ctx.dt)):
         engine.step()
+    events = []
+    said = types.SimpleNamespace(emit=lambda who, what, **kw: events.append((who, what, kw)))
     nav._end_look()
-    memory = nav._sight.memory
-    t, held_until = 0.0, None
-    while t < memory + 1.0:
+    nav._setting_off = True  # as its model lets it go
+    memory, start = nav._sight.memory, float(engine.ctx.sim_time)
+    looked = []
+    for k in range(int((memory + 1.0) / 0.05)):
         yaw = float(nav._state.yaw)
-        behind = (math.cos(yaw + math.pi), math.sin(yaw + math.pi))  # always behind its back
-        if not nav._looks_first(t, np.array(behind)):
-            held_until = t
-            break
-        t += 0.05
-    assert held_until is not None, f"it was still looking after {t:.1f} s"
-    assert held_until == pytest.approx(memory, abs=0.06)
+        behind = np.array([math.cos(yaw + math.pi), math.sin(yaw + math.pi)])  # always behind it
+        nav._core.pref_vel = behind
+        at = types.SimpleNamespace(sim_time=start + 0.05 * k, events=said)
+        looked.append(nav._looks_first(at, behind, False))
+    assert all(looked), "it walked off along a way it had not seen"
+    held = [e for e in events if e[1] == "look_held"]
+    assert len(held) == 1 and held[0][0] == "pedestrian", f"it said {held}"
+    assert held[0][2]["seconds"] == pytest.approx(memory, abs=0.06)
 
 
 def test_a_look_counts_as_waiting_under_the_waiting_rule(engine, monkeypatch):
@@ -310,7 +321,12 @@ CLEAR_BEFORE = {(0.18, d) for d in DWELLS} | {(0.30, 6.5), (0.36, 5.0)}
 def test_over_the_grid_no_contact_is_the_walkers_and_none_is_new(tmp_path, creep, dwell):
     """Over robots creeping at 0.18 to 0.36 m/s after standing 5 to 8 s: the walker never walks
     into the robot (a contact is the walker's where it closes on the robot at 0.05 m/s or more),
-    and where the walker before this change touched the robot not at all, nothing touches."""
+    and where the walker before this change touched the robot not at all, nothing touches.
+
+    Two cells keep a contact, the robot's: at 0.30 m/s after 5.0 s and 0.36 m/s after 7.5 s, orca
+    backs the walker against the dividing wall beside the doorway, facing away; once orca lets it
+    go it turns to look while the robot, which never gives way, creeps on, and the robot reaches
+    it within the reaction time after it came into view, as the walker steps away (6 and 16 mm)."""
     engine = _engine(tmp_path, creep=creep, dwell=dwell)
     try:
         contact = _contact(engine, 25.0)
@@ -333,9 +349,9 @@ def test_it_never_stands_to_look_while_what_it_perceives_comes_at_it(tmp_path):
         nav = engine.ctx.blackboard.get("nav:pedestrian")
         looks_first, both = nav._looks_first, []
 
-        def record(now, wanted):
+        def record(ctx, wanted, model_holds):
             away = nav._approached()
-            looked = looks_first(now, wanted)
+            looked = looks_first(ctx, wanted, model_holds)
             if away:
                 both.append(looked)
             return looked
@@ -348,24 +364,39 @@ def test_it_never_stands_to_look_while_what_it_perceives_comes_at_it(tmp_path):
         engine.shutdown()
 
 
-def test_at_every_moment_it_goes_only_along_a_way_it_has_seen_along(engine):
-    """Not only on leaving a hold: every tick it moves, the way it goes has been in its view for
-    its reaction time, or what it perceives comes at it, or its look ran past its bound."""
+def _never_looks(engine, seconds):
+    """Every tick ``seconds`` long: whether the walker stood to look."""
     nav = engine.ctx.blackboard.get("nav:pedestrian")
-    looks_first, unseen = nav._looks_first, []
+    looks_first, looked = nav._looks_first, []
 
-    def record(now, wanted):
-        looked = looks_first(now, wanted)
-        moving = float(np.hypot(*wanted)) > 0.0
-        seen = nav._seen_since is not None and now - nav._seen_since >= nav._sight.reaction - 1e-9
-        if moving and not looked and not seen and not nav._gave_up:
-            if not nav._approached():
-                unseen.append(round(now, 2))
-        return looked
+    def record(*args):
+        looked.append(looks_first(*args))
+        return looked[-1]
 
     nav._looks_first = record
-    _run(engine, 25.0)
-    assert not unseen, f"it went along a way it had not seen along at {unseen[:5]} s"
+    _run(engine, seconds)
+    return sum(looked)
+
+
+def test_a_walker_with_nobody_near_never_looks_at_its_corners(tmp_path):
+    """Through the doorway and round a right-angled corner, the robot standing far away: its model
+    holds and pushes it for nobody, so it never stands to look at the corner, as on main."""
+    goals = [[0.5, 2.0], [0.5, 0.0], [-3.5, 0.0]]
+    engine = _engine(tmp_path, robot_at=(4.0, -4.0), goals=goals)
+    try:
+        assert _never_looks(engine, 12.0) == 0, "it stood to look with nobody near"
+    finally:
+        engine.shutdown()
+
+
+def test_a_walker_steered_by_give_way_never_looks(tmp_path):
+    """give_way holds a held walker still, so it cannot have drifted to face away: the encounter
+    under give_way has the walker never stand to look, as on main."""
+    engine = _engine(tmp_path, steer="give_way")
+    try:
+        assert _never_looks(engine, 16.0) == 0, "a give_way walker stood to look"
+    finally:
+        engine.shutdown()
 
 
 def test_a_field_of_view_narrower_than_the_way_it_looks_along_is_refused_at_load(tmp_path):
