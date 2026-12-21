@@ -197,10 +197,18 @@ def test_sky_given_replaces_the_rules_and_makes_the_bake_stale():
 def test_a_default_lit_bake_recorded_before_the_sky_was_a_radiance_stays_fresh():
     """Its record says 0.05, which Blender's grey world baked as 0.0025, the default's sky now."""
     now = analysed(room(panel=False, lamp=False))
-    before = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": 0.05}}
+    old = {k: v for k, v in now.fingerprint["lights"].items() if k != "sky_unit"}
+    before = {**now.fingerprint, "lights": {**old, "sky": 0.05}}
     assert fp.compare(before, now.fingerprint)["status"] == "fresh"
-    other = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": 0.2}}
+    other = {**now.fingerprint, "lights": {**old, "sky": 0.2}}
     assert fp.compare(other, now.fingerprint)["status"] == "stale"
+
+
+def test_a_bake_given_the_sky_of_0_05_stays_fresh():
+    """A record that says its unit is read as it is: 0.05 given is 0.05, not an old default's."""
+    given = analysed(room(panel=False, lamp=False), sky=0.05)
+    assert given.fingerprint["lights"]["sky"] == 0.05
+    assert fp.compare(given.fingerprint, given.fingerprint)["status"] == "fresh"
 
 
 # -- the fingerprint --------------------------------------------------------------------------------
@@ -328,6 +336,10 @@ def test_a_robot_with_a_lamp_keeps_the_bake_and_its_lamp():
             r"lights\[0\]\.pos: three",
         ),
         ({"type": "point", "pos": [0, 0, 3], "power_w": "10"}, r"lights\[0\]\.power_w: a positive"),
+        (
+            {"type": "point", "pos": [0, 0, 3], "power_w": 10**400},
+            r"lights\[0\]\.power_w: a positive",
+        ),
         (
             {"type": "sun", "dir": [0, 0, 0], "strength": 1.0},
             r"lights\[0\]\.dir: three numbers, not",

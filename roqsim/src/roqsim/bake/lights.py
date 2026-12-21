@@ -39,6 +39,7 @@ import math
 import mujoco
 import numpy as np
 
+from ..schema import finite
 from .export import geom_key, is_static, resolved_rgba
 
 #: A material at least this emissive is a light source (a ceiling panel drawn glowing is 1; a ceiling's
@@ -213,7 +214,7 @@ def check_lights(lights: list) -> list[str]:
 
 
 def _number(v) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    return isinstance(v, int | float) and not isinstance(v, bool) and finite(v)
 
 
 def _numbers(n: int, positive: bool = False):
@@ -255,8 +256,9 @@ _LIGHT_OTHER_KEYS = ("type", "name")
 def resolve(
     m: mujoco.MjModel, d: mujoco.MjData, lights, sources: list[dict], bounds, sky=None
 ) -> dict:
-    """The bake's light: ``{"rule", "lights", "sky", "sky_given", "emitters", "stand_ins"}``; *sky*,
-    when given, is the sky's strength in place of the rule's."""
+    """The bake's light: ``{"rule", "lights", "sky", "sky_given", "emitters", "stand_ins"}``. *sky*,
+    when given, is the sky's radiance in W/(m² sr) in place of the rule's, and ``sky_given`` says
+    whether it was."""
     light = _by_rule(m, d, lights, sources, bounds)
     light["sky_given"] = sky is not None
     if sky is not None:

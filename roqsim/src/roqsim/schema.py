@@ -49,8 +49,9 @@ Declaring it::
     }
 
 What it checks: a required key is present, a value has the declared type (with ``int`` accepted for
-``float``, since YAML writes ``1`` for a one-metre offset), a number is within ``minimum``/
-``maximum``, a string is one of ``choices``, a sequence has ``length``, and -- with ``strict_keys``,
+``float``, since YAML writes ``1`` for a one-metre offset), a number given a ``minimum`` or a
+``maximum`` is a finite float (not infinity, NaN or an integer too large for a float) within them, a
+string is one of ``choices``, a sequence has ``length``, and -- with ``strict_keys``,
 which every plugin's schema is checked with unless it says why not -- that no key is unknown, which
 is the typo check nothing else can do.
 
@@ -370,7 +371,7 @@ def _check_value(name: str, spec: Field, value: Any) -> list[str]:
             + (f" -- {hint}" if hint else "")
         )
     bounded = spec.minimum is not None or spec.maximum is not None
-    if number and bounded and not math.isfinite(value):
+    if number and bounded and not finite(value):
         errors.append(f"'{name}' must be a finite number, got {value}")
     elif number and spec.minimum is not None and value < spec.minimum:
         errors.append(f"'{name}' must be >= {spec.minimum}{_unit(spec)}, got {value}")
@@ -394,6 +395,14 @@ def _type_name(wanted: type) -> str:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def finite(value) -> bool:
+    """Whether the number *value* is a finite float, or an integer one holds."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer larger than any float
+        return False
 
 
 def _unit(spec: Field) -> str:
