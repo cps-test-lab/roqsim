@@ -33,7 +33,8 @@ on is in `A long bake: progress, failures, going on`_.
 
 **A missing or stale bake does not stop the world.** It loads unbaked, drawn as without the component,
 with a warning that says which -- missing, or stale and what changed (a geom moved, the lights or the
-settings differ) -- and gives the exact ``roqsim bake`` command. The warning is a world condition
+settings differ, the light maps were laid out before faces were kept off shared texels) -- and gives
+the exact ``roqsim bake`` command; a layout from before that is laid out afresh, not reused. The warning is a world condition
 (``SimContext.conditions``, :doc:`architecture` §3): it is in a recording's provenance, in ``roqsim
 render``'s JSON record (``conditions``), in ``roqsim check``'s warnings and in
 ``roqsim_conditions.json`` in the run's output directory, so an image made unbaked can be told from a

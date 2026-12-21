@@ -670,6 +670,8 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     meta = read_meta(root) if root.is_dir() else None
     if not meta or meta.get("format") != FORMAT_VERSION:
         return []
+    if meta.get("settings", {}).get("layout") != analysis.settings.layout:
+        return []  # laid out by an older layout, whose faces may share texels
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
     # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
