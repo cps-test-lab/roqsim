@@ -360,6 +360,17 @@ def test_small_triangles_side_by_side_stay_where_they_are():
     assert np.array_equal(separate_sheets(tri), tri)
 
 
+def test_a_sheet_whose_sides_straddle_a_rounding_boundary_is_pushed_apart():
+    """Its two sides are 20 nm apart, well within the tolerance, but on either side of 0.05 mm."""
+    from roqsim.bake.export import separate_sheets
+
+    x = 5e-5
+    front = np.array([[x - 1e-8, 0, 0], [x - 1e-8, 0.05, 0], [x - 1e-8, 0, 0.05]], float)
+    back = (front + [2e-8, 0, 0])[::-1]
+    out = separate_sheets(np.stack([front, back]))
+    assert np.abs(out[:, :, 0] - np.stack([front, back])[:, :, 0]).max() == pytest.approx(5e-4)
+
+
 def test_a_sheet_drawn_twice_the_same_way_round_stays():
     from roqsim.bake.export import separate_sheets
 
