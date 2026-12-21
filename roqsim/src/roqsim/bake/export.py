@@ -75,7 +75,8 @@ class GeomRecord:
     #: The light maps its triangles lie in (a shell geom may be split between the floor and the rest).
     entities: list = field(default_factory=list)
     emitter: int | None = None
-    #: Drawn from both sides (:mod:`roqsim.double_sided`): baked from both, its back left out.
+    #: Drawn from both sides (:mod:`roqsim.double_sided`): its front baked from both, its twins left
+    #: out.
     double_sided: bool = False
 
 
@@ -185,10 +186,14 @@ def _box_uv(tri: np.ndarray, nrm: np.ndarray) -> np.ndarray:
     return uv
 
 
-def _mesh(m: mujoco.MjModel, g: int):
+def _mesh(m: mujoco.MjModel, g: int, twins: bool = False):
+    """A mesh geom's triangles; with *twins*, the first half only, its front, the rest being their
+    reverse-wound twins (:mod:`roqsim.double_sided`)."""
     k = int(m.geom_dataid[g])
     va, vn = int(m.mesh_vertadr[k]), int(m.mesh_vertnum[k])
     fa, fnum = int(m.mesh_faceadr[k]), int(m.mesh_facenum[k])
+    if twins:
+        fnum //= 2
     tri = m.mesh_vert[va : va + vn][m.mesh_face[fa : fa + fnum]].astype(float)
     na = int(m.mesh_normaladr[k])
     nrm = m.mesh_normal[na : na + int(m.mesh_normalnum[k])][
@@ -322,11 +327,12 @@ def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
     return out
 
 
-def geom_triangles(m: mujoco.MjModel, g: int, plane_half=None):
-    """``(tri, nrm, uv)`` of geom *g* in its own frame; *uv* in MuJoCo's convention or ``None``."""
+def geom_triangles(m: mujoco.MjModel, g: int, plane_half=None, twins: bool = False):
+    """``(tri, nrm, uv)`` of geom *g* in its own frame; *uv* in MuJoCo's convention or ``None``.
+    *twins*: a mesh holding its faces and then their twins, of which its front is taken."""
     gt = int(m.geom_type[g])
     if gt == mujoco.mjtGeom.mjGEOM_MESH:
-        return _mesh(m, g)
+        return _mesh(m, g, twins)
     if gt == mujoco.mjtGeom.mjGEOM_PLANE:
         sx, sy = (float(v) for v in m.geom_size[g][:2])
         if sx <= 0 or sy <= 0:
@@ -477,8 +483,7 @@ def export_world(
             )
         return matkey[key]
 
-    backs = two_sided_geoms.backs(m)
-    fronts = set(backs.values())
+    sided = two_sided_geoms.geoms(m)
     todo = []
     index_of: dict[int, int] = {}
     baked_keys: set[str] = set()
@@ -486,8 +491,7 @@ def export_world(
         b = int(m.geom_bodyid[g])
         k_in_body = per_body.get(b, 0)
         per_body[b] = k_in_body + 1
-        if not _drawn(m, g) or g in backs:
-            # A back is MuJoCo's way to draw its front's other side: the front is baked from both.
+        if not _drawn(m, g):
             continue
         name = m.geom(g).name
         body = m.body(b).name
@@ -528,7 +532,7 @@ def export_world(
             geom_group=int(m.geom_group[g]),
             material=material_index(g),
             emitter=emitter_geoms.get(g) if kind == "emitter" else None,
-            double_sided=g in fronts,
+            double_sided=g in sided,
         )
         index_of[g] = len(geoms)
         geoms.append(rec)
@@ -551,7 +555,7 @@ def export_world(
 
     turned = 0
     for rec, g in todo:
-        tri, nrm, uv = geom_triangles(m, g, plane_half=half)
+        tri, nrm, uv = geom_triangles(m, g, plane_half=half, twins=g in sided)
         tri, nrm, flipped = outward(tri, nrm)
         if flipped and uv is not None:
             uv = uv[:, ::-1]

@@ -241,9 +241,10 @@ def generated_uv(verts: np.ndarray, size, texrepeat, texuniform: bool) -> np.nda
 
 
 def mesh_triangles(
-    model: mujoco.MjModel, mesh: Mesh
+    model: mujoco.MjModel, mesh: Mesh, twins: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
-    """A MuJoCo mesh with MuJoCo's own normals: ``(verts, normals, faces, uv)``.
+    """A MuJoCo mesh with MuJoCo's own normals: ``(verts, normals, faces, uv)``; with *twins*, the
+    first half of its faces only, the rest being their reverse-wound twins (:mod:`.double_sided`).
 
     MuJoCo indexes positions, normals and texture coordinates separately (OBJ-style); one GPU index
     takes the unique (position, normal, texcoord) triples the faces use. The normals are MuJoCo's,
@@ -252,6 +253,8 @@ def mesh_triangles(
     mid = mesh.source
     va = int(model.mesh_vertadr[mid])
     fa, fn = int(model.mesh_faceadr[mid]), int(model.mesh_facenum[mid])
+    if twins:
+        fn //= 2
     na = int(model.mesh_normaladr[mid])
     faces = model.mesh_face[fa : fa + fn]
     fnorm = model.mesh_facenormal[fa : fa + fn]
@@ -858,14 +861,11 @@ def export_gltf(
 
     meshes: dict[tuple, int] = {}
     infinite = []
-    # A back is MuJoCo's way to draw its front's other side; glTF says it of the front's material.
-    backs = double_sided.backs(model)
-    fronts = set(backs.values())
+    # Twin faces are MuJoCo's way to draw a face's other side; glTF says it of the material.
+    sided = double_sided.geoms(model)
     for geom in content.geoms:
-        if geom.id in backs:
-            continue
         mesh_index = _geom_mesh(
-            doc, model, content, geom, materials, meshes, segments, extent, geom.id in fronts
+            doc, model, content, geom, materials, meshes, segments, extent, geom.id in sided
         )
         if mesh_index is None:
             continue
@@ -1114,13 +1114,19 @@ def _geom_mesh(
     size = tuple(round(float(v), 9) for v in geom.size)
     if geom.type == "mesh":
         # The geom's size enters the texture coordinates, so it is part of what the mesh looks like.
-        key = ("mesh", content.meshes[geom.mesh].source, *look, size if tex is not None else None)
+        key = (
+            "mesh",
+            content.meshes[geom.mesh].source,
+            *look,
+            size if tex is not None else None,
+            two_sided,
+        )
     else:
         key = (geom.type, size, *look)
     if key in cache:
         return cache[key]
     if geom.type == "mesh":
-        verts, normals, faces, uv = mesh_triangles(model, content.meshes[geom.mesh])
+        verts, normals, faces, uv = mesh_triangles(model, content.meshes[geom.mesh], two_sided)
         if tex is not None:
             if uv is None:
                 uv = generated_uv(verts, geom.size, mat.texrepeat, mat.texuniform)

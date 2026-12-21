@@ -853,8 +853,8 @@ carry ``geom`` (its name, where it has one), ``body`` and ``geom_id``. Primitive
 normals, and an infinite plane becomes a square of the model's extent. A surface MuJoCo shades with
 its faces' own normals -- a box, a triangulated STL or OBJ -- is written without normals, which glTF
 draws flat, and with one vertex per corner position. Collision-only geometry
-(group 3) is left out, and so is a geom's back (``roqsim.double_sided``): its front's material is
-``doubleSided`` instead. A MuJoCo skin, and a flex, are glTF skinned
+(group 3) is left out, and so are the reverse-wound twins of a geom drawn from both sides
+(``roqsim.double_sided``): its material is ``doubleSided`` instead. A MuJoCo skin, and a flex, are glTF skinned
 meshes whose joints are their bone bodies' nodes, so moving the bodies deforms them; a
 ``dof="quadratic"`` flex loses its negative weights (glTF allows none), exact at rest and approximate
 under deformation, and the export says so.
