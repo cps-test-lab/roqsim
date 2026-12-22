@@ -740,3 +740,32 @@ def test_every_entity_occluder_and_emitter_is_in_the_scene_where_it_is(tmp_path)
         assert len(welded) < len(distinct), f"{name}: no two corners the weld makes one"
         held = {tuple(v) for v in np.array(dumped[name], np.float32)}
         assert {tuple(c) for c in distinct} <= held, f"{name}: a corner moved"
+
+
+def test_a_two_sided_floor_is_pushed_apart_across_the_maps_its_sides_lie_in(tmp_path):
+    """A two-sided sheet on the floor: its top is the floor's light map, its underside the
+    shell's; Blender still gets the two sides apart."""
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _SHEET, 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="sheet" type="mesh" mesh="sheet" pos="0 -1 0" contype="0" '
+        'conaffinity="0"/>',
+        1,
+    )
+    world = write_world(tmp_path, xml=xml)
+    engine, plugin = _plugin(world)
+    try:
+        export = plugin.analysis.export
+        run.write_work(plugin.analysis, tmp_path / "work")
+    finally:
+        engine.shutdown()
+    index = [i for i, r in enumerate(export.geoms) if r.name == "sheet"][0]
+    heights = {}
+    for name in ("floor", "shell"):
+        mine = export.entities[name].geom == index
+        assert mine.any(), f"no side of the sheet in {name}"
+        baked = np.load(tmp_path / "work" / "entities" / f"{name}.npz")["pos"][mine]
+        heights[name] = sorted(np.unique(np.round(baked[..., 2], 6)))
+    assert heights == {"floor": [0.0005], "shell": [-0.0005]}
