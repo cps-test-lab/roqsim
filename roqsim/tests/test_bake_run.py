@@ -801,6 +801,20 @@ def test_a_light_map_stays_within_its_cap_and_says_the_density_it_reached(tmp_pa
         for s in said
     )
     assert summary["entities"] == 3
+    # Baked again, the layout is taken over with what it reached: said and recorded again.
+    engine, plugin = _plugin(world)
+    said = []
+    try:
+        plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
+        summary = run.bake(
+            plugin, device="cpu", jobs=1, work=tmp_path / "again", keep_work=True, log=said.append
+        )
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    again = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["shell"]
+    assert again["times"]["texels_per_m"] == reached and again["times"]["capped"] == asked
+    assert any(f"shell reaches {reached:g} texels/m" in s for s in said)
 
 
 def test_the_settings_record_shrink_unseen_only_when_it_is_off():
@@ -858,7 +872,7 @@ keep = np.array([[1, 2], [0, 2], [0, 1]])[n]  # project it onto the other two
 uv = np.take_along_axis(p, np.repeat(keep[:, None, :], 3, 1), 2)
 layer.data.foreach_set("uv", (uv * 0.1 + 0.5).astype(np.float32).ravel())
 before = int(ns["overlapping_faces"](ob).sum())
-separated = ns["separate_overlaps"]("shell", ob, 4096)
+separated = int(ns["separate_overlaps"]("shell", ob, 4096).sum())
 left = ns["overlapping_faces"](ob)
 after = int(left.sum())
 uv = ns["uv_array"](me.uv_layers["lightmap"])
@@ -1107,3 +1121,100 @@ def test_faces_laid_out_apart_are_grown_to_the_least_island_size(tmp_path, monke
     small = islands.small_islands(lab, uv, size, area < 1e-6, 6.0, 3.0)  # as the bake skips
     under = {i: f for i, f in small.items() if f >= 1.5}
     assert not under, f"{len(under)} of {lab.max() + 1} islands under the least size on {size} px"
+
+
+@pytest.mark.parametrize("term", ["cap", "texels_per_m_asked"])
+def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender, tmp_path, term):
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["P"][term] *= 2  # as made under another cap or density
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert sorted(summary["uv_reused"]) == ["floor", "shell"]
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_every_entity_occluder_and_emitter_is_in_the_scene_where_it_is(tmp_path):
+    """Baking the floor alone, the shell around it, an occluder and an emitter cast and bounce its
+    light: each holds its corners where they are, the two 5 um apart among them."""
+    import os
+    import subprocess
+
+    from test_bake_export import room
+
+    fine = _FINE.replace('name="fine"', 'name="{n}"')
+    xml = room().replace(
+        "<asset>",
+        "<asset>"
+        + fine.format(n="fine")
+        + fine.format(n="fine_occ")
+        + fine.format(n="fine_glow")
+        + '<material name="fine_lamp" emission="1" rgba="1 1 1 1"/>',
+        1,
+    )
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="fine" type="mesh" mesh="fine" pos="-0.000002 -1.0000015 0.5"/>'
+        '<body name="fine_arm" pos="0.5 0.5 0.5"><joint name="fine_hinge" type="hinge"/>'
+        '<geom name="fine_occ" type="mesh" mesh="fine_occ" pos="-0.000002 -0.0000015 0"/></body>'
+        '<geom name="fine_glow" type="mesh" mesh="fine_glow" material="fine_lamp" '
+        'pos="-0.500002 0.4999985 2.0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        work = tmp_path / "work"
+        run.write_work(plugin.analysis, work)
+    finally:
+        engine.shutdown()
+    (tmp_path / "driver.py").write_text(_DUMP_AT_EXIT)
+    exe, _version = find_blender()
+    env = dict(os.environ, BAKE_SCRIPT=run.blender_script(), BAKE_DUMP=str(tmp_path / "dump.json"))
+    cmd = [exe, "-b", "--factory-startup", "--python", str(tmp_path / "driver.py"), "--"]
+    cmd += ["--work", str(work), "--out", str(tmp_path / "out"), "--entities", "floor"]
+    proc = subprocess.run(cmd + ["--threads", "2"], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    dumped = json.loads((tmp_path / "dump.json").read_text())
+    sources = {
+        "shell": work / "entities" / "shell.npz",
+        "occluders": work / "occluders.npz",
+        "emitters": work / "emitters.npz",
+    }
+    for name, path in sources.items():
+        corners = np.load(path)["pos"].reshape(-1, 3).astype(np.float32)
+        distinct = np.unique(corners, axis=0)
+        welded = np.unique(np.round(distinct.astype(np.float64), 5), axis=0)
+        assert len(welded) < len(distinct), f"{name}: no two corners the weld makes one"
+        held = {tuple(v) for v in np.array(dumped[name], np.float32)}
+        assert {tuple(c) for c in distinct} <= held, f"{name}: a corner moved"
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_laid_out_apart_in_a_settling_round_are_counted(tmp_path, monkeypatch):
+    """bake.json counts the faces laid out apart, as its docs say: every face of the prop is, in
+    the round where all of them share."""
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 1:\n        out[:] = True\n    return out\n",
+    )
+    # Asked far more than its cap holds, the prop's map is at its cap from the first: the layout of
+    # that round is the one kept, not laid out again larger.
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 5000}, samples=1)
+    _bake(world, device="cpu", jobs=1)
+    entry = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["P"]
+    assert entry["times"]["capped"] == entry["size"]
+    assert entry["times"]["faces_overlapping"] == entry["triangles"]

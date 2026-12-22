@@ -11,10 +11,10 @@ source has them, then each again reverse-wound with its normals turned round, th
 same order (:func:`twinned`). It stays one geom, so a segmentation camera labels it as one object and
 a sensor's coverage counts it once; its convex hull, and so what it collides with, is unchanged.
 
-The model text element :data:`TEXT` names the geoms whose meshes hold twins (a JSON list). Two
-readers ask this module and take a named geom's first half only, its front, treating it as
-double-sided as their own renderer can: the bake bakes it from both sides, and the glTF export marks
-its material ``doubleSided``.
+The model text element :data:`TEXT` names the geoms whose meshes hold twins (a JSON list). Every
+reader of a mesh's geometry asks this module and takes such a mesh's first half only, its front
+(:func:`front_facenum`): the bake bakes it from both sides, the glTF export marks its material
+``doubleSided``, and the mesh and URDF exports and the occupancy map take each face once.
 """
 
 from __future__ import annotations
@@ -62,6 +62,13 @@ def geoms(model: mujoco.MjModel) -> set[int]:
             )
         out.add(g)
     return out
+
+
+def front_facenum(model: mujoco.MjModel, mesh: int, sided: set[int]) -> int:
+    """How many of mesh *mesh*'s faces are its front, the faces a geometry reader takes: half for
+    the mesh of a geom in *sided* (:func:`geoms`), the rest being their twins; else all of them."""
+    n = int(model.mesh_facenum[mesh])
+    return n // 2 if any(int(model.geom_dataid[g]) == mesh for g in sided) else n
 
 
 def record(spec: mujoco.MjSpec, names) -> None:

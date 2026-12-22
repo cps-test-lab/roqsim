@@ -628,6 +628,7 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
         )
         f, entry = encode_entity(name, maps)
         entry["size_asked"] = int(export.entities[name].size)  # before its layout grew it
+        entry.update(_layout_terms(analysis, m["class"]))
         entry["class"] = m["class"]
         entry["faces_turned"] = int(m["flip"].sum())
         entry["faces_borrowing"] = m["borrowing"]
@@ -685,6 +686,16 @@ def estimate_bytes(analysis: Analysis, root: Path) -> tuple[float, float, dict[s
     return low, high, per
 
 
+def _layout_terms(analysis: Analysis, cls: str) -> dict:
+    """What a light map's layout was made for besides its geometry: the size it may grow to and
+    the texels per metre asked."""
+    s = analysis.settings
+    return {
+        "cap": int(s.prop_cap if cls == "props" else s.map_cap),
+        "texels_per_m_asked": float(s.texels_per_m[cls]),
+    }
+
+
 def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     """Write the old bake's lightmap UVs of every entity whose geometry and size are unchanged, as
     Blender's ``--uv-from`` reads them; the entities they are for."""
@@ -707,6 +718,10 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
             continue
         if shrink_changed and ent.cls == "shell":
             continue
+        # Laid out for another cap or density, a layout may have grown otherwise: laid out afresh.
+        terms = _layout_terms(analysis, ent.cls)
+        if any(entry.get(k) != v for k, v in terms.items()):
+            continue
         keys = {analysis.export.geoms[int(g)].key for g in np.unique(ent.geom)}
         if keys != {k for k, v in old_geoms.items() if name in v.get("entities", {})}:
             continue
@@ -722,7 +737,11 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         if len(maps.uv) != len(ent.pos):
             continue
         np.save(into / f"{name}.uv2.npy", maps.uv.astype(np.float32))
-        (into / f"{name}.size").write_text(str(int(entry["size"])))
+        # What the layout reached, said again by the bake that takes it over.
+        times = entry.get("times", {})
+        carried = {"size": int(entry["size"])}
+        carried.update({k: times[k] for k in ("texels_per_m", "capped") if k in times})
+        (into / f"{name}.layout.json").write_text(json.dumps(carried))
         reused.append(name)
     return reused
 

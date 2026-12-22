@@ -80,6 +80,10 @@ import sys
 # Default gray for a prim whose material carries no usable diffuse colour.
 _DEFAULT_RGBA = [0.7, 0.7, 0.72, 1.0]
 
+#: The scene manifest version that added an object's ``double_sided``
+#: (:mod:`roqsim_scenes.scene_manifest`, which Blender's Python cannot import; a test keeps them equal).
+MANIFEST_VERSION_DOUBLE_SIDED = 3
+
 #: The gprims Blender's USD importer turns into meshes.
 _GPRIMS = ("Cube", "Sphere", "Cylinder", "Cone", "Capsule")
 
@@ -129,11 +133,14 @@ def material_table(stage) -> dict[str, dict]:
         if universal and universal.GetIdAttr().Get() == "UsdPreviewSurface":
             entry["rgba"] = _preview_rgba(universal)
         else:
-            shader = mat.ComputeSurfaceSource("mdl")[0]
-            if not shader and universal and _mdl_asset(universal):
-                shader = universal  # an MDL shader on the universal output, as Omniverse writes
+            # A shader is MDL by its MDL module, on the mdl output or the universal one, as
+            # Omniverse writes it; one naming none is not taken for MDL.
+            shader = next(
+                (x for x in (mat.ComputeSurfaceSource("mdl")[0], universal) if x and _mdl_asset(x)),
+                None,
+            )
             if shader:
-                entry["mdl"] = os.path.basename(_mdl_asset(shader)) or "unknown.mdl"
+                entry["mdl"] = os.path.basename(_mdl_asset(shader))
                 for key in _MDL_COLOUR_INPUTS:
                     value = _input_value(shader, key)
                     if value is not None and value is not _NO_VALUE:
@@ -244,20 +251,19 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list
     if stage.HasAuthoredTimeCodeRange():
         over.SetStartTimeCode(stage.GetStartTimeCode())
         over.SetEndTimeCode(stage.GetEndTimeCode())
-    instancers = []
-    for prim in over.Traverse():
-        if prim.IsA(UsdGeom.PointInstancer):
-            # Blender imports its prototypes alone, at their own place, and none of its instances:
-            # the layer leaves it out, and the manifest names it with its instances.
-            ids = UsdGeom.PointInstancer(prim).GetProtoIndicesAttr().Get() or []
-            instancers.append({"prim": str(prim.GetPath()), "instances": len(ids)})
-            over.OverridePrim(prim.GetPath()).SetActive(False)
     while True:  # an instance may hold instances
         instances = [p.GetPath() for p in over.Traverse() if p.IsInstance()]
         if not instances:
             break
         for path in instances:
             over.OverridePrim(path).SetInstanceable(False)
+    instancers = []  # after the instances are plain prims, so one inside an instance is found
+    for prim in [p for p in over.Traverse() if p.IsA(UsdGeom.PointInstancer)]:
+        # Blender imports its prototypes alone, at their own place, and none of its instances:
+        # the layer leaves it out, and the manifest names it with its instances.
+        ids = UsdGeom.PointInstancer(prim).GetProtoIndicesAttr().Get() or []
+        instancers.append({"prim": str(prim.GetPath()), "instances": len(ids)})
+        over.OverridePrim(prim.GetPath()).SetActive(False)
     paths: list[str] = []
     faces: dict[int, tuple] = {}
     gprims: list[tuple] = []
@@ -686,7 +692,10 @@ def main() -> None:
     # Python, which cannot import the package. A test keeps the two equal.
     manifest = {
         "format": "roqsim_scenes.scene_manifest",
-        "version": 1,
+        # the least version stating it: an object's double_sided came with version 3
+        "version": MANIFEST_VERSION_DOUBLE_SIDED
+        if any("double_sided" in e for e in entries)
+        else 1,
         "name": args.scene_name,
         "source": os.path.basename(args.input_usd),
         "unit_scale": unit_scale,

@@ -110,6 +110,7 @@ def test_the_stage_unit_scales_the_scene(tmp_path):
     metres = _import(tmp_path / "m", _stage(tmp_path / "m.usda", 1.0, body))
     assert metres["unit_scale"] == 1.0 and metres["unit_scale_from"] == "metersPerUnit"
     assert metres["bounds_max"][:2] == [100.0, 50.0]
+    assert metres["version"] == 1  # nothing double-sided: readable by any bake
     (tmp_path / "c").mkdir()
     cm = _import(tmp_path / "c", _stage(tmp_path / "c.usda", None, body))
     assert cm["unit_scale"] == 0.01 and cm["bounds_max"][:2] == [1.0, 0.5]
@@ -315,6 +316,7 @@ def test_double_sided_is_matched_by_prim_path(tmp_path):
     by_prim = {o["prim"]: o for o in scene["objects"]}
     assert by_prim["/W/A/Q"].get("double_sided") is True
     assert "double_sided" not in by_prim["/W/B/Q"]
+    assert scene["version"] == 3  # an object's double_sided came with manifest version 3
 
 
 def _red() -> str:
@@ -575,3 +577,55 @@ def test_a_subset_listing_a_face_twice_does_not_overlap_itself(tmp_path):
     )
     scene = _import(tmp_path, _stage(tmp_path / "d.usda", 1.0, body))
     assert scene["overlapping_subsets"] == []
+
+
+def test_a_point_instancer_inside_an_instance_is_named_and_not_drawn(tmp_path):
+    """The instance is made a plain prim first, so the instancer in it is found and left out."""
+    proto = _QUAD.format(name="Tree", api="", extra="").replace("\n    ", "\n                ")
+    body = (
+        """
+    class Xform "Asset"
+    {
+        def PointInstancer "Trees"
+        {
+            point3f[] positions = [(0, 0, 0), (10, 0, 0)]
+            int[] protoIndices = [0, 0]
+            rel prototypes = </W/Asset/Trees/Protos/Tree>
+            def Scope "Protos"
+            {"""
+        + proto
+        + """
+            }
+        }
+    }
+    def Xform "Inst" (instanceable = true
+        prepend references = </W/Asset>)
+    {
+    }"""
+        + _QUAD.format(name="Q", api="", extra="")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "ipi.usda", 1.0, body))
+    assert [o["prim"] for o in scene["objects"]] == ["/W/Q"]
+    assert scene["point_instancers"] == [{"prim": "/W/Inst/Trees", "instances": 2}]
+
+
+def test_a_shader_naming_no_mdl_module_is_not_taken_for_mdl(tmp_path):
+    body = """
+    def Scope "Looks"
+    {
+        def Material "Bare"
+        {
+            token outputs:mdl:surface.connect = </W/Looks/Bare/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                token outputs:out
+            }
+        }
+    }""" + _QUAD.format(
+        name="Q", api='prepend apiSchemas = ["MaterialBindingAPI"]', extra=_bind("Bare")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "bare.usda", 1.0, body))
+    (q,) = scene["objects"]
+    assert "mdl" not in q and q["rgba_from"] == "default" and q["material"] == "Bare"
+    assert "MDL material" not in scene["_log"]
