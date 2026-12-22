@@ -239,6 +239,29 @@ def test_a_layout_taken_over_keeps_the_earlier_bakes_faces_shrunk(fake_blender, 
     assert again["entities"]["shell"]["times"]["faces_shrunk"] == 7
 
 
+def test_a_layout_taken_over_carries_the_faces_it_laid_out_apart(fake_blender, tmp_path):
+    """The faces laid out apart are counted where the layout is made; the bake that takes the
+    layout over is handed that count with it, so its ``bake.json`` records it again."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["shell"]["times"]["faces_overlapping"] = 3  # as the earlier layout counted
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender(), work=tmp_path / "work", keep_work=True)
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    (carried,) = (tmp_path / "work").rglob("shell.layout.json")
+    assert json.loads(carried.read_text())["faces_overlapping"] == 3
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
