@@ -979,16 +979,21 @@ _SHEET = """
 """
 
 
-def _sheet_world(tmp_path):
+def _sheet_world(tmp_path, collides=False):
+    """The room with the sheet on the world body, or (*collides*) on a body of its own beside a box
+    that collides, so the sheet's thing collides and it is not drawn by a merged mesh."""
+    sheet = '<geom name="sheet" type="mesh" mesh="sheet" contype="0" conaffinity="0"'
+    if collides:
+        sheet = (
+            f'<body name="panel" pos="-1 0 0.5">{sheet}/>'
+            '<geom name="panel_hull" type="box" size="0.2 0.01 0.2" pos="0.2 -0.1 0.2"/></body>'
+        )
+    else:
+        sheet += ' pos="-1 0 0.5"/>'
     xml = (
         room()
         .replace("<mujoco>", "<mujoco>" + _SHEET, 1)
-        .replace(
-            "<worldbody>",
-            '<worldbody><geom name="sheet" type="mesh" mesh="sheet" pos="-1 0 0.5" contype="0" '
-            'conaffinity="0"/>',
-            1,
-        )
+        .replace("<worldbody>", "<worldbody>" + sheet, 1)
     )
     return write_world(tmp_path, xml=xml)
 
@@ -1008,15 +1013,28 @@ def test_a_double_sided_geom_is_baked_from_both_sides_each_face_once(tmp_path):
     assert "double_sided" not in analysis.fingerprint["geoms"]["wall_e"]
 
 
-def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path):
-    world = _sheet_world(tmp_path)
+@pytest.mark.parametrize("collides", [False, True], ids=["merged", "own visual"])
+def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path, collides):
+    """A sheet that does not collide is drawn by its body's merged mesh, one that does by a visual
+    of its own: either holds the sheet's faces both ways round."""
+    from roqsim.bake.compose import MERGED_FROM_TEXT, _text
+
+    world = _sheet_world(tmp_path, collides=collides)
     synthetic_bake(world)
     engine = loaded(world)
     try:
         assert codes(engine) == ["bake_used"]
         m = engine.ctx.model
         sheet = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet")
-        visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet__baked")
+        if collides:
+            visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet__baked")
+        else:
+            merged = _text(m, MERGED_FROM_TEXT)
+            at = ["world", sheet - int(m.body_geomadr[0])]
+            (name,) = [n for n, drawn in merged.items() if at in drawn]
+            assert merged[name] == [at]  # the sheet alone, so the face count is its own
+            visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, name)
+        assert visual >= 0
         # the baked mesh holds the sheet's faces both ways round, as the sheet's own mesh does
         assert m.geom_group[sheet] == 3
         faces = int(m.mesh_facenum[m.geom_dataid[visual]])
