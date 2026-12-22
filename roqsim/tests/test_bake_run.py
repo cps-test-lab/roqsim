@@ -534,6 +534,7 @@ def test_an_entity_whose_layout_fails_in_edit_mode_stays_in_the_scene(tmp_path, 
     )
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(script.replace(marker, fault + marker)[: -len(end)] + dump + end)
+    shutil.copy(_ISLANDS, faulty.parent)
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     work = tmp_path / "work"
