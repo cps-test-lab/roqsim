@@ -9,6 +9,7 @@ import json
 
 import mujoco
 import numpy as np
+import pytest
 
 from roqsim import double_sided
 from roqsim_scenes.cli import scene_to_mjcf
@@ -127,6 +128,15 @@ def test_the_twinned_obj_fans_polygons_and_reads_relative_indices(tmp_path):
         "f 4//2 3//2 1//2",
     ]
     assert "vn -0.0 -0.0 -1.0" in dst.read_text().splitlines()
+
+
+def test_a_twinned_obj_without_normals_is_refused_by_name(tmp_path):
+    """Without normals MuJoCo would smooth each vertex over a face and its twin together."""
+    src, dst = tmp_path / "a.obj", tmp_path / "b.obj"
+    src.write_text("v 0 0 0\nv 1 0 0\nv 1 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\nf 1 3 2\n")
+    with pytest.raises(SystemExit, match=r"needs a normal at every face corner.*a\.obj.*f 1 3 2"):
+        scene_to_mjcf.twin_obj(str(src), str(dst))
+    assert not dst.exists()
 
 
 def test_the_map_slices_each_face_once(tmp_path):
