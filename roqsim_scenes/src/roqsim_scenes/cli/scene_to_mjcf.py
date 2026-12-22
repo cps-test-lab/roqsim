@@ -459,16 +459,17 @@ def _add_prop(spec: mujoco.MjSpec, spec_str: str) -> str:
 
 
 def twin_obj(src: str, dst: str) -> int:
-    """Write *src*'s OBJ to *dst* as triangles (a polygon fanned from its first corner, as MuJoCo
-    fans it), each then a second time, wound the other way with its normal turned round, in the
+    """Write *src*'s OBJ to *dst* as triangles (a polygon fanned from its first corner), each then a second time, wound the other way with its normal turned round, in the
     same order (:func:`roqsim.double_sided.twinned`); returns the triangles written. Positions and
     texture coordinates are shared, so each twin lies on its face.
 
     Every face corner must carry a normal: without one MuJoCo smooths a vertex's normal over the
-    faces and their twins together, which shades both sides wrongly."""
+    faces and their twins together, which shades both sides wrongly. A polygon of more than three
+    corners must be flat and convex: only there is a fan from its first corner the surface MuJoCo
+    draws of it, which splits a concave one along another diagonal."""
     if Path(src).suffix.lower() != ".obj":
         raise SystemExit(f"scene-to-mjcf: a double-sided object needs an OBJ mesh, not {src}")
-    lines, tris, normals = [], [], []
+    lines, tris, normals, points = [], [], [], []
     counts = {"v": 0, "vt": 0, "vn": 0}
     with open(src) as fh:
         for line in fh:
@@ -481,10 +482,18 @@ def twin_obj(src: str, dst: str) -> int:
                         f"corner, and {src} has a face without: {line.strip()} "
                         "(write its normals, or pass --single-sided)"
                     )
+                if len(c) > 3 and not _flat_convex(np.array([points[v - 1] for v, _, _ in c])):
+                    raise SystemExit(
+                        f"scene-to-mjcf: a double-sided object's polygons must be flat and convex, "
+                        f"and {src} has one that is not: {line.strip()} "
+                        "(triangulate it, or pass --single-sided)"
+                    )
                 tris += [(c[0], c[i], c[i + 1]) for i in range(1, len(c) - 1)]
                 continue
             if key in counts:
                 counts[key] += 1
+                if key == "v":
+                    points.append([float(x) for x in line.split()[1:4]])
                 if key == "vn":
                     normals.append([-float(x) for x in line.split()[1:4]])
             lines.append(line if line.endswith("\n") else line + "\n")
@@ -497,6 +506,23 @@ def twin_obj(src: str, dst: str) -> int:
     with open(dst, "w") as fh:
         fh.writelines(lines)
     return 2 * len(tris)
+
+
+def _flat_convex(p: np.ndarray) -> bool:
+    """Whether the polygon of corners *p* (in order) lies in one plane and turns one way round."""
+    n = np.zeros(3)
+    for a, b in zip(p, np.roll(p, -1, axis=0), strict=True):  # Newell's normal
+        n += np.cross(a, b)
+    size = float(np.ptp(p, axis=0).max())
+    if np.linalg.norm(n) <= 1e-12 * max(size, 1e-12) ** 2:
+        return False
+    n /= np.linalg.norm(n)
+    if np.abs((p - p[0]) @ n).max() > 1e-6 * size:
+        return False
+    turns = (
+        np.cross(np.roll(p, -1, axis=0) - p, np.roll(p, -2, axis=0) - np.roll(p, -1, axis=0)) @ n
+    )
+    return bool((turns >= -1e-12 * size**2).all())
 
 
 def _corner(v: int, vt: int | None, vn: int | None) -> str:
