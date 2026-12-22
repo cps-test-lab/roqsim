@@ -739,7 +739,9 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         # What the layout reached, said again by the bake that takes it over.
         times = entry.get("times", {})
         carried = {"size": int(entry["size"])}
-        carried.update({k: times[k] for k in ("texels_per_m", "capped") if k in times})
+        carried.update(
+            {k: times[k] for k in ("texels_per_m", "capped", "faces_overlapping") if k in times}
+        )
         (into / f"{name}.layout.json").write_text(json.dumps(carried))
         reused.append(name)
     return reused
