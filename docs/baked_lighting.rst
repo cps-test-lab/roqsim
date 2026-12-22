@@ -105,8 +105,9 @@ What it costs, measured on a furnished room
 A room of about 45 m² with 30 props: 32 light maps.
 
 - **Bake**, ``default`` preset, on a 20-core desktop CPU (no GPU): about 4.5 minutes from scratch, less
-  when only the lights or the settings changed (the UV layout is reused). An 8-core CPU takes roughly
-  twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
+  when only the lights, the samples or the denoising changed (the UV layout is reused; a change of
+  ``texels_per_m`` or of the quality preset's caps lays the light maps out again). An 8-core CPU
+  takes roughly twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
 - **A large world**: a furnished building of about 420 light maps takes 30 to 60 minutes on the CPU
   (7 Blender processes, 64 samples). A bake that fails keeps what Blender finished, and running the
   same command again bakes only the rest: 51 missing light maps took 22 minutes, 10 took 2. See
@@ -275,5 +276,7 @@ Limits
   seen from outside (an object on an open floor) those faces are what the cameras see:
   ``shrink_unseen: false`` keeps them full size. Every bake says how many faces it shrank, in its
   output and in ``bake.json`` (``faces_shrunk`` per light map).
-- Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again (the
-  UV layout of everything else is reused).
+- Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again. A
+  rebake reuses the UV layout of every light map whose geometry is unchanged and that is asked the
+  same size, cap and texels per metre as before, and a shell's only when ``shrink_unseen`` is as
+  before; the others are laid out again.
