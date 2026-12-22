@@ -36,9 +36,6 @@ _HELD = 0.5
 class OrcaModel(AvoidanceModel):
     """ORCA over every agent of the world, solved agent by agent each step."""
 
-    #: A held agent keeps the velocity ORCA solves for it, however slow: it drifts.
-    drifts_held = True
-
     params_schema = (
         "neighbor_dist",
         "time_horizon",
