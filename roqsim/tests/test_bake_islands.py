@@ -408,3 +408,17 @@ def test_two_large_faces_in_one_box_are_checked_in_bounded_memory():
     finally:
         tracemalloc.stop()
     assert shared.tolist() == [False, False] and peak < 100e6
+
+
+def test_a_lender_facing_another_way_does_not_lend():
+    """The nearest standing face faces down, across a fold; the next faces up, as the borrower."""
+    uv, pos, _ = _three([(0.85, 0.85, 0), (0.05, 0.05, 0), (0.9, 0.9, 0)])
+    down, up = np.array([0.0, 0.0, -1.0]), np.array([0.0, 0.0, 1.0])
+    normal = np.stack([down, up, up])
+    nm = np.zeros((10, 10, 3))
+    nm[0:2, 0:2] = 0.5 + 0.5 * down  # the first face's texels, written with its normal
+    nm[8:10, 8:10] = 0.5 + 0.5 * up
+    _, lent_by = islands.borrow_texels(uv, pos, np.zeros(3, int), nm, normal)
+    assert lent_by.tolist() == [-1, -1, 1]
+    alone = islands.borrow_texels(uv[[0, 2]], pos[[0, 2]], np.zeros(2, int), nm, normal[[0, 2]])
+    assert alone[1].tolist() == [-1, -1]  # with only the face across the fold, it keeps its own
