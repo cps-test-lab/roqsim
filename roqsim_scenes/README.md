@@ -226,7 +226,7 @@ source has it, then wound the other way with its normal turned round. It stays o
 reader (a segmentation camera gives it one label, a coverage estimate counts it once) and collides
 by its hull as before. The model text element `roqsim:double_sided` names such geoms
 (`roqsim.double_sided`), so the bake and the glTF export take each face once. The object's mesh
-must be an OBJ. `--single-sided` draws such objects from their front only.
+must be an OBJ with a normal at every face corner. `--single-sided` draws such objects from their front only.
 
 **Collision** is convex per object by default (`collision: convex`); walls/columns/doors are near-convex
 so their hulls are exact, a concave prop collides as its filled hull. `collision: none` makes the scene

@@ -462,7 +462,10 @@ def twin_obj(src: str, dst: str) -> int:
     """Write *src*'s OBJ to *dst* as triangles (a polygon fanned from its first corner, as MuJoCo
     fans it), each then a second time, wound the other way with its normal turned round, in the
     same order (:func:`roqsim.double_sided.twinned`); returns the triangles written. Positions and
-    texture coordinates are shared, so each twin lies on its face."""
+    texture coordinates are shared, so each twin lies on its face.
+
+    Every face corner must carry a normal: without one MuJoCo smooths a vertex's normal over the
+    faces and their twins together, which shades both sides wrongly."""
     if Path(src).suffix.lower() != ".obj":
         raise SystemExit(f"scene-to-mjcf: a double-sided object needs an OBJ mesh, not {src}")
     lines, tris, normals = [], [], []
@@ -472,6 +475,12 @@ def twin_obj(src: str, dst: str) -> int:
             key = line.split(maxsplit=1)[0] if line.strip() else ""
             if key == "f":
                 c = [_absolute(x, counts) for x in line.split()[1:]]
+                if any(vn is None for _, _, vn in c):
+                    raise SystemExit(
+                        f"scene-to-mjcf: a double-sided object's mesh needs a normal at every face "
+                        f"corner, and {src} has a face without: {line.strip()} "
+                        "(write its normals, or pass --single-sided)"
+                    )
                 tris += [(c[0], c[i], c[i + 1]) for i in range(1, len(c) - 1)]
                 continue
             if key in counts:
