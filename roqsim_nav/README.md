@@ -188,9 +188,15 @@ a world's own key wins.
 A mover whose embodiment declares what it perceives (`NavOutput.perception`; the walker does) meets,
 with its probe and its model alike, only what it can see from its eye, within its field of view and
 after its reaction time, and keeps what went out of sight for its memory (`roqsim_nav.perception`).
-What already reaches into its body is in its way all the same. A model that cannot limit an agent to
-what its mover perceives (`AvoidanceModel.perceive`) is refused at load for a mover that perceives and
-steers by it; `perception: false` keeps a mover seeing everything, as one that declares none does.
+What already reaches into its body is in its way all the same. Steered by a model that drifts an
+agent it holds (`orca`), and with an output that turns it on the spot while it holds (the walker),
+it looks before it sets off after the model held it or pushed it aside: it goes only along a way
+that has been in its view for its reaction time, the path it sweeps included, turning on the spot to
+look along one it has not seen along. While what it perceives comes at it, its model answers at
+once; a look as long as its memory becomes a hold, reported, that the waiting rule bounds. A model
+that cannot limit an agent to what its mover perceives (`AvoidanceModel.perceive`) is refused at
+load for a mover that perceives and steers by it; `perception: false` keeps a mover seeing
+everything, as one that declares none does.
 
 `reroute` remembers where it was stopped, as a disc that expires after `forget_after`, and plans
 around it. The memory is what makes it work at all: the grid is static, so a mover that only
