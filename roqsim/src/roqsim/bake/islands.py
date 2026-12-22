@@ -205,12 +205,24 @@ def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
     return out
 
 
-def fill_buried(maps: list[np.ndarray], buried: np.ndarray, rounds: int) -> int:
+def _unit(encoded: np.ndarray) -> np.ndarray:
+    """Normals as the bake's normal pass encodes them (``0.5 + 0.5 n``), as unit vectors."""
+    n = 2.0 * np.asarray(encoded, np.float64) - 1.0
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+
+def fill_buried(
+    maps: list[np.ndarray], buried: np.ndarray, rounds: int, normal_map: np.ndarray | None = None
+) -> int:
     """Give each buried texel of *maps* (``(h, w, c)`` arrays, changed in place) the mean of its valid
     neighbours, ring by ring from the valid texels inward, *rounds* rings at most; returns how many
     were filled. A texel is buried where its sample point lies under a surface: its value is the
     darkness there, which none of the surface it stands for shows. One out of reach of every valid
     texel keeps its value: it lies under a covering too large to be seen past.
+
+    With the bake's normal pass (*normal_map*, encoded as ``0.5 + 0.5 n``), a neighbour counts only
+    where it faces the texel's way (:data:`SAME_SIDE`): one of another surface, a wall's edge
+    beside a floor or another island across the margin, lends no light it does not see.
 
     Only the buried texels and their eight neighbours are visited: the memory and the time grow with
     the buried texels, not with the map."""
@@ -237,6 +249,10 @@ def fill_buried(maps: list[np.ndarray], buried: np.ndarray, rounds: int) -> int:
             under = buried[ny, nx]
             at = np.clip(np.searchsorted(flat, ny * w + nx), 0, len(flat) - 1)
             valid = inside & (~under | done[at])
+            if normal_map is not None:
+                mine = _unit(normal_map[ys[todo], xs[todo]])
+                theirs = _unit(normal_map[ny, nx])
+                valid &= np.einsum("ij,ij->i", mine, theirs) > SAME_SIDE
             count += valid
             for acc, m in zip(sums, maps, strict=True):
                 acc += m[ny, nx].astype(np.float64) * valid[:, None]
