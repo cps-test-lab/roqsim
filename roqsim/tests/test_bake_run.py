@@ -175,6 +175,26 @@ def test_a_rebake_reuses_the_layout_of_what_did_not_change(fake_blender, tmp_pat
     assert sorted(summary["uv_reused"]) == ["P", "floor", "shell"]
 
 
+@pytest.mark.parametrize("term", ["cap", "texels_per_m_asked"])
+def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender, tmp_path, term):
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["P"][term] *= 2  # as made under another cap or density
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert sorted(summary["uv_reused"]) == ["floor", "shell"]
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
@@ -761,6 +781,20 @@ def test_a_light_map_stays_within_its_cap_and_says_the_density_it_reached(tmp_pa
         for s in said
     )
     assert summary["entities"] == 3
+    # Baked again, the layout is taken over with what it reached: said and recorded again.
+    engine, plugin = _plugin(world)
+    said = []
+    try:
+        plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
+        summary = run.bake(
+            plugin, device="cpu", jobs=1, work=tmp_path / "again", keep_work=True, log=said.append
+        )
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    again = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["shell"]
+    assert again["times"]["texels_per_m"] == reached and again["times"]["capped"] == asked
+    assert any(f"shell reaches {reached:g} texels/m" in s for s in said)
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")

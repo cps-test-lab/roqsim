@@ -527,8 +527,10 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.object.mode_set(mode="OBJECT")
         info["uv_reused"] = True
-        grown = UV_FROM / f"{name}.size"  # the size the layout was made for, when it grew
-        info["size"] = int(grown.read_text()) if grown.exists() else size
+        made = UV_FROM / f"{name}.layout.json"  # its size, and the density and cap it reached
+        carried = json.loads(made.read_text()) if made.exists() else {}
+        info.update(carried)
+        info["size"] = int(carried.get("size", size))
         return info
     unseen = set(unseen_faces(ob)) if shrink_unseen else set()
     bpy.ops.object.mode_set(mode="EDIT")
