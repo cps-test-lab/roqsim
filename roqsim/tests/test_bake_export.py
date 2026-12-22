@@ -489,7 +489,6 @@ def test_a_record_of_another_sky_is_stale_whatever_its_value():
     """No record is read as another: one of sky 0.05 with the default light is stale against the
     default's 0.0025, as any other sky is."""
     now = analysed(room(panel=False, lamp=False))
-    lights = {k: v for k, v in now.fingerprint["lights"].items() if k != "sky_unit"}
     for sky in (0.05, 0.2):
-        before = {**now.fingerprint, "lights": {**lights, "sky": sky}}
+        before = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": sky}}
         assert fp.compare(before, now.fingerprint)["status"] == "stale"

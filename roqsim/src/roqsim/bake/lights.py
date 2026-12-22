@@ -153,7 +153,7 @@ def model_lights(m: mujoco.MjModel, d: mujoco.MjData) -> list[dict]:
 
 
 def default_lights(bounds) -> tuple[list[dict], float]:
-    """Rule 3: the area light over the static footprint, and the sky's strength."""
+    """Rule 3: the area light over the static footprint, and the sky's radiance."""
     lo, hi = np.asarray(bounds[0], float), np.asarray(bounds[1], float)
     size = np.maximum(hi[:2] - lo[:2], 0.5)
     centre = (lo[:2] + hi[:2]) / 2
