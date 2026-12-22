@@ -19,11 +19,12 @@ disables mesh collision); keeping the USD's separate prims means each wall/desk 
 solid on its own, so the scene is collidable for free.
 
 **Units.** The stage's ``metersPerUnit`` scales it to metres; a stage that does not author it is in
-centimetres, USD's fallback. Blender's importer does not apply it, so this
-tool does. ``--unit-scale`` overrides the stage, and the manifest records which one was used
-(``unit_scale_from``). Blender's USD importer already resolves the stage up-axis to Blender's Z-up,
-MuJoCo's too, so the OBJ holds Blender's world coordinates unchanged, written by :func:`write_obj`
-to single-precision round-trip (Blender's own exporter rounds to the micrometre).
+centimetres, USD's fallback. The tool applies it, and tells Blender's importer not to (from
+Blender 4.4 on, the importer scales by it unless told otherwise). ``--unit-scale`` overrides the
+stage, and the manifest records which one was used (``unit_scale_from``). Blender's USD importer
+already resolves the stage up-axis to Blender's Z-up, MuJoCo's too, so the OBJ holds Blender's world
+coordinates unchanged, written by :func:`write_obj` to single-precision round-trip (Blender's own
+exporter rounds to the micrometre).
 
 **Materials.** A MuJoCo geom has one material, so a mesh whose faces are bound to several materials
 becomes one object per material, ``<prim>__<material>``, holding exactly that material's faces. Which
@@ -425,6 +426,17 @@ def collapsed(obj) -> bool:
     return bool(sv[0] == 0.0 or sv[-1] <= 1e-12 * sv[0])
 
 
+def usd_import(path: str, **options) -> None:
+    """Blender's USD import of the stage at *path*, scaled by nothing of its own: from Blender 4.4
+    on, the importer scales by the stage's ``metersPerUnit`` unless told not to, and the tool applies
+    the unit itself (``--unit-scale`` or the stage's)."""
+    import bpy
+
+    if "apply_unit_conversion_scale" in bpy.ops.wm.usd_import.get_rna_type().properties:
+        options["apply_unit_conversion_scale"] = False
+    bpy.ops.wm.usd_import(filepath=path, **options)
+
+
 def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
     """``(prim path, material path, object)`` per gprim of *gprims*, each imported on its own from
     the stage at *path*: Blender's import carries no tag through a gprim, so the mesh an import of
@@ -448,9 +460,7 @@ def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
     out = []
     for prim, material, depth in gprims:
         before = set(bpy.data.objects)
-        bpy.ops.wm.usd_import(
-            filepath=path, import_materials=False, import_meshes=False, prim_path_mask=prim
-        )
+        usd_import(path, import_materials=False, import_meshes=False, prim_path_mask=prim)
         new = [o for o in bpy.data.objects if o not in before]
         made = [o for o in new if o.type == "MESH" and o.data.polygons]
         # The mask brings the prim's gprim ancestors and descendants too, each imported on its
@@ -596,7 +606,7 @@ def main() -> None:
         whole = math.floor(start)
         bpy.context.scene.frame_set(int(whole), subframe=float(start - whole))
     try:
-        bpy.ops.wm.usd_import(filepath=tagged, import_materials=False)
+        usd_import(tagged, import_materials=False)
         shapes = import_gprims(tagged, gprims)
     finally:
         os.remove(tagged)
