@@ -78,7 +78,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from . import exit_status, logging_setup
+from . import double_sided, exit_status, logging_setup
 from .actuators import joint_force_range
 from .export_mesh import _quat_to_mat
 from .override_options import (
@@ -944,7 +944,8 @@ def _write_stl(model: mujoco.MjModel, mesh_id: int, out: Path) -> None:
     would reintroduce the scale/frame question this exporter exists to remove.
     """
     vadr, vnum = int(model.mesh_vertadr[mesh_id]), int(model.mesh_vertnum[mesh_id])
-    fadr, fnum = int(model.mesh_faceadr[mesh_id]), int(model.mesh_facenum[mesh_id])
+    fadr = int(model.mesh_faceadr[mesh_id])
+    fnum = double_sided.front_facenum(model, mesh_id, double_sided.geoms(model))  # each face once
     verts = model.mesh_vert[vadr : vadr + vnum].reshape(-1, 3)
     faces = model.mesh_face[fadr : fadr + fnum].reshape(-1, 3)
     # Whole-mesh at a time, not triangle at a time. A per-face Python loop calling np.cross was

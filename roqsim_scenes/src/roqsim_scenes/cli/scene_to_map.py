@@ -127,6 +127,7 @@ def _load_world(
     """
     import mujoco  # local: roqsim_scenes' other tools do not need MuJoCo
 
+    from roqsim import double_sided
     from roqsim.engine import Engine
     from roqsim.runner import config_for_input
 
@@ -155,6 +156,7 @@ def _load_world(
 
     out: list[tuple[np.ndarray, np.ndarray]] = []
     hulls: list[list[tuple[np.ndarray, np.ndarray]]] = []
+    sided = double_sided.geoms(model)
     for g in range(model.ngeom):
         if g in skip:
             continue
@@ -167,7 +169,8 @@ def _load_world(
         if gtype == mujoco.mjtGeom.mjGEOM_MESH:
             mid = int(model.geom_dataid[g])
             adr, num = int(model.mesh_vertadr[mid]), int(model.mesh_vertnum[mid])
-            fadr, fnum = int(model.mesh_faceadr[mid]), int(model.mesh_facenum[mid])
+            fadr = int(model.mesh_faceadr[mid])
+            fnum = double_sided.front_facenum(model, mid, sided)  # each face once
             local = model.mesh_vert[adr : adr + num].reshape(-1, 3)
             faces = model.mesh_face[fadr : fadr + fnum].reshape(-1, 3)
         elif gtype == mujoco.mjtGeom.mjGEOM_BOX:
