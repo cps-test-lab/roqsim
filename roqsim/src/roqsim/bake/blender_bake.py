@@ -259,6 +259,10 @@ def laid_out_welded(ename, ob, lay):
         info = lay()
         uv = uv_array(ob.data.uv_layers["lightmap"]).astype(np.float32)
     finally:
+        if ob.mode != "OBJECT":
+            # A layout that failed in edit mode: Blender keeps an object's mesh there, so the swap
+            # back would be ignored and the remove below would take the entity out of the scene.
+            bpy.ops.object.mode_set(mode="OBJECT")
         welded, ob.data = ob.data, exact
         bpy.data.meshes.remove(welded)
     lightmap = exact.uv_layers.new(name="lightmap")
