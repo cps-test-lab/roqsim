@@ -294,6 +294,33 @@ def test_a_layout_taken_over_still_counts_the_faces_that_borrow(fake_blender, tm
     assert again["P"]["faces_borrowing"] == now["P"]["faces_borrowing"] + 5
 
 
+def test_a_light_map_too_large_to_search_for_lenders_is_refused_before_blender(
+    fake_blender, tmp_path
+):
+    """Its faces' middles span more cells of 1 mm than one search key holds: refused naming it,
+    with nothing baked."""
+    from test_bake_export import room
+
+    xml = room().replace(
+        "<worldbody>",
+        '<worldbody><geom name="far" type="box" size="0.2 0.2 0.2" pos="1800 1800 1800"/>',
+        1,
+    )
+    world = write_world(tmp_path, xml=xml)
+    engine, plugin = _plugin(world)
+    try:
+        held = [
+            n
+            for n, e in plugin.analysis.export.entities.items()
+            if any(plugin.analysis.export.geoms[int(g)].name == "far" for g in set(e.geom.tolist()))
+        ]
+        with pytest.raises(BakeRunError, match=rf"light map\(s\) {held[0]}\b.*1\.6 km"):
+            run.bake(plugin, blender=fake_blender(), work=tmp_path / "work")
+    finally:
+        engine.shutdown()
+    assert not list((tmp_path / "work").glob("passes/*.npy"))  # Blender baked nothing
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""

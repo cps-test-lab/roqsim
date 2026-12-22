@@ -789,6 +789,19 @@ def bake(
     times = {"analyse_s": round(getattr(plugin, "analysis_seconds", 0.0), 2)}
     if not analysis.export.entities:
         raise BakeRunError("the world has no static, drawn geometry to bake")
+    # Refused before anything is path-traced: a light map Blender bakes, and the search for its
+    # faces' lenders (islands.py) could not then take.
+    vast = [
+        n
+        for n, e in analysis.export.entities.items()
+        if not islands.lenders_searchable(e.pos.mean(1))
+    ]
+    if vast:
+        raise BakeRunError(
+            f"light map(s) {', '.join(sorted(vast))} span more than the search for a narrow face's "
+            f"lender keys at {islands.BORROW_REACH[0] * 1000:g} mm cells (about 1.6 km across): "
+            "bake the world in parts, leaving the far geoms out (exclude:)"
+        )
     # Cycles spreads a pass over a process's threads, and the passes are most of a bake: a few
     # processes of several threads each keep every core busy without one large light map waiting on
     # a single thread.
