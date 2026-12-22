@@ -6,8 +6,9 @@ It runs inside Blender (4.1 or later, which ships a USD importer and the corner 
     roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name> \
         [--unit-scale S] [--material-rgba NAME=R,G,B[,A]]
 
-For each USD mesh prim, and each ``Cube``, ``Sphere``, ``Cylinder``, ``Cone`` or ``Capsule`` that
-Blender turns into a mesh, it writes ``<name>/meshes/<obj>.obj`` (world-space, in **metres**, MuJoCo
+For each USD mesh prim, and each gprim defined by its parameters (a ``Cube``, ``Sphere``,
+``Cylinder``, ``Cone``, ``Capsule``, ``Plane``, ...) that the running Blender turns into a mesh, it
+writes ``<name>/meshes/<obj>.obj`` (world-space, in **metres**, MuJoCo
 Z-up) and records the prim in ``<name>/scene.json`` with its diffuse ``rgba``, its material, where
 that colour came from (``rgba_from``), its triangle count and a ``collide`` flag. Stage 2,
 ``scene_to_mjcf.py``, reads that manifest and bakes one MuJoCo geom per object into a plain MJCF
@@ -52,7 +53,9 @@ removed after) that tags every face of every mesh with its prim and its index (`
 ``primvars:roqsim_face``), with instancing turned off so every mesh can be tagged. The layer carries
 the stage's time codes per second, frames per second and start and end time codes, so an animated
 transform is read at the stage's start time code, the scene's frame when Blender imports it. A gprim carries no tag through Blender's
-import, so each is imported on its own (``prim_path_mask``), and the mesh that import makes is it.
+import, so each is imported on its own (``prim_path_mask``), and the mesh that import makes is it;
+one the running Blender makes no mesh of (a ``Plane`` on Blender 4.2) is named in the manifest
+(``not_imported``) and the summary.
 An object whose world transform collapses a dimension (a zero scale) draws nothing; it is listed in
 the manifest (``collapsed``) and not written.
 
@@ -85,8 +88,6 @@ _DEFAULT_RGBA = [0.7, 0.7, 0.72, 1.0]
 #: (:mod:`roqsim_scenes.scene_manifest`, which Blender's Python cannot import; a test keeps them equal).
 MANIFEST_VERSION_DOUBLE_SIDED = 3
 
-#: The gprims Blender's USD importer turns into meshes.
-_GPRIMS = ("Cube", "Sphere", "Cylinder", "Cone", "Capsule")
 
 #: The diffuse colour inputs of the MDL shaders that have one, in the order they are tried.
 _MDL_COLOUR_INPUTS = ("diffuse_reflection_color", "diffuse_color_constant")
@@ -269,11 +270,18 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list
     faces: dict[int, tuple] = {}
     gprims: list[tuple] = []
     for prim in over.Traverse():
-        if prim.GetTypeName() in _GPRIMS and _drawn(prim):
+        if _is_shape(prim) and _drawn(prim):
             bound = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
             above = prim.GetPath().GetParentPath().GetAncestorsRange()  # its own path left out
             depth = sum(1 for a in above if _is_gprim(over, a))
-            gprims.append((str(prim.GetPath()), str(bound.GetPath()) if bound else None, depth))
+            gprims.append(
+                (
+                    str(prim.GetPath()),
+                    str(bound.GetPath()) if bound else None,
+                    depth,
+                    str(prim.GetTypeName()),
+                )
+            )
         if not prim.IsA(UsdGeom.Mesh):
             continue
         mesh = UsdGeom.Mesh(prim)
@@ -293,10 +301,18 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list
     return paths, faces, gprims, instancers
 
 
+def _is_shape(prim) -> bool:
+    """Whether *prim* is a gprim defined by its parameters, not its points (a ``Cube``, a ``Plane``,
+    a ``Cylinder_1``, ...): one the running Blender may make a mesh of, or drop."""
+    from pxr import UsdGeom
+
+    return prim.IsA(UsdGeom.Gprim) and not prim.IsA(UsdGeom.PointBased)
+
+
 def _is_gprim(stage, path) -> bool:
     """Whether the prim at *path* is a gprim Blender makes a mesh of."""
     prim = stage.GetPrimAtPath(path)
-    return bool(prim) and prim.GetTypeName() in _GPRIMS
+    return bool(prim) and _is_shape(prim)
 
 
 def _drawn(prim) -> bool:
@@ -326,7 +342,7 @@ def hidden_meshes(stage) -> list[dict]:
 
     out = []
     for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
-        if prim.GetTypeName() in _GPRIMS and not _drawn(prim):
+        if _is_shape(prim) and not _drawn(prim):
             out.append({"prim": str(prim.GetPath()), "triangles": None})
             continue
         if not prim.IsA(UsdGeom.Mesh):
@@ -458,11 +474,13 @@ def usd_import(path: str, **options) -> None:
     bpy.ops.wm.usd_import(filepath=path, **options)
 
 
-def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
-    """``(prim path, material path, object)`` per gprim of *gprims*, each imported on its own from
-    the stage at *path*: Blender's import carries no tag through a gprim, so the mesh an import of
-    that prim alone makes is it. The gprims the full import made are removed first (it tags every
-    mesh prim, so they are its untagged meshes)."""
+def import_gprims(path: str, gprims: list[tuple]) -> tuple[list[tuple], list[dict]]:
+    """``(prim path, material path, object)`` per gprim of *gprims* the running Blender makes a mesh
+    of, each imported on its own from the stage at *path*, and ``{"prim", "type"}`` of those it makes none of
+    (which gprims it turns into meshes changes from one Blender to the next). Blender's import
+    carries no tag through a gprim, so the mesh an import of that prim alone makes is it. The
+    gprims the full import made are removed first (it tags every mesh prim, so they are its
+    untagged meshes), and they must be as many as those imported on their own."""
     import bpy
 
     untagged = [
@@ -470,16 +488,10 @@ def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
         for o in bpy.data.objects
         if o.type == "MESH" and o.data.polygons and "roqsim_prim" not in o.data.attributes
     ]
-    if len(untagged) != len(gprims):
-        raise SystemExit(
-            f"usd-to-scene: Blender made {len(untagged)} untagged mesh(es) "
-            f"({', '.join(sorted(o.name for o in untagged)) or 'none'}) for the stage's "
-            f"{len(gprims)} drawn gprim(s); the tool cannot tell which prim each is"
-        )
     for o in untagged:
         _remove(o)
-    out = []
-    for prim, material, depth in gprims:
+    out, dropped = [], []
+    for prim, material, depth, kind in gprims:
         before = set(bpy.data.objects)
         usd_import(path, import_materials=False, import_meshes=False, prim_path_mask=prim)
         new = [o for o in bpy.data.objects if o not in before]
@@ -487,6 +499,11 @@ def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
         # The mask brings the prim's gprim ancestors and descendants too, each imported on its
         # own: the prim's mesh is the one under as many of them as the prim has gprim ancestors.
         made = [o for o in made if _depth(o, made) == depth]
+        if not made:  # this Blender makes no mesh of it
+            for o in new:
+                _remove(o)
+            dropped.append({"prim": prim, "type": kind})
+            continue
         if len(made) != 1:
             raise SystemExit(
                 f"usd-to-scene: Blender made {len(made)} meshes of the gprim {prim}, not one"
@@ -499,7 +516,13 @@ def import_gprims(path: str, gprims: list[tuple]) -> list[tuple]:
             if o is not obj:
                 _remove(o)
         out.append((prim, material, obj))
-    return out
+    if len(untagged) != len(out):
+        raise SystemExit(
+            f"usd-to-scene: Blender made {len(untagged)} untagged mesh(es) in the full import and "
+            f"{len(out)} of the stage's gprims imported on their own; the tool cannot tell which "
+            "prim each is"
+        )
+    return out, dropped
 
 
 def _depth(obj, among) -> int:
@@ -629,7 +652,7 @@ def main() -> None:
         bpy.context.scene.frame_set(int(whole), subframe=float(start - whole))
     try:
         usd_import(tagged, import_materials=False)
-        shapes = import_gprims(tagged, gprims)
+        shapes, dropped = import_gprims(tagged, gprims)
     finally:
         os.remove(tagged)
     shape_objs = {id(obj) for _p, _m, obj in shapes}
@@ -696,6 +719,7 @@ def main() -> None:
             f"usd-to-scene: {args.input_usd} holds nothing the tool draws"
             + (f" ({len(hidden)} prim(s) the stage hides)" if hidden else "")
             + (f" ({len(instancers)} point instancer(s), not imported)" if instancers else "")
+            + (f" ({len(dropped)} gprim(s) Blender makes no mesh of)" if dropped else "")
         )
 
     # The stamp of roqsim_scenes.scene_manifest, written literally: this runs under Blender's own
@@ -716,6 +740,7 @@ def main() -> None:
         "hidden": hidden,
         "overlapping_subsets": overlapping,
         "point_instancers": instancers,
+        "not_imported": dropped,
         "collapsed": collapsed_prims,
     }
     with open(os.path.join(args.out_dir, "scene.json"), "w") as fh:
@@ -735,6 +760,13 @@ def main() -> None:
         print(
             f"  {o['prim']}: material subsets {', '.join(o['subsets'])} claim faces an earlier "
             "subset claims; those faces take the first (scene.json: 'overlapping_subsets')"
+        )
+    if dropped:
+        print(
+            f"  Blender {bpy.app.version_string} makes no mesh of {len(dropped)} gprim(s), not "
+            "imported: "
+            + ", ".join(f"{d['prim']} ({d['type']})" for d in dropped)
+            + " (scene.json: 'not_imported')"
         )
     for pi in instancers:
         print(

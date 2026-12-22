@@ -633,3 +633,26 @@ def test_a_shader_naming_no_mdl_module_is_not_taken_for_mdl(tmp_path):
     (q,) = scene["objects"]
     assert "mdl" not in q and q["rgba_from"] == "default" and q["material"] == "Bare"
     assert "MDL material" not in scene["_log"]
+
+
+def test_a_plane_is_an_object_or_named_as_not_imported(tmp_path):
+    """Which gprims Blender makes a mesh of changes between versions (a Plane is an empty on 4.2,
+    a mesh on 4.5): either way the import goes through, and the plane is drawn or named."""
+    body = """
+    def Plane "P"
+    {
+        double width = 2
+        double length = 1
+    }
+    def Cube "B"
+    {
+        double3 xformOp:translate = (3, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }"""
+    scene = _import(tmp_path, _stage(tmp_path / "plane.usda", 1.0, body))
+    drawn = {o["prim"] for o in scene["objects"]}
+    named = {d["prim"]: d["type"] for d in scene["not_imported"]}
+    assert "/W/B" in drawn and "/W/B" not in named
+    assert ("/W/P" in drawn) != ("/W/P" in named)
+    if "/W/P" in named:
+        assert named["/W/P"] == "Plane" and "makes no mesh of 1 gprim(s)" in scene["_log"]
