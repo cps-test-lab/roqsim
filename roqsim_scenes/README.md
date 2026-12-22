@@ -238,8 +238,8 @@ The stage's `metersPerUnit` scales it to metres; a stage that does not author on
 USD's fallback. `--unit-scale` overrides the stage. A mesh whose faces are
 bound to several materials becomes one object per material, split by the stage's `materialBind`
 subsets (a face in none takes the mesh's own binding; subsets claiming one face are listed under
-`overlapping_subsets`). A `Cube`, `Sphere`, `Cylinder`, `Cone` or `Capsule` becomes an object as
-a mesh does. Materials are told apart by prim path, and a colour is read where its input's
+`overlapping_subsets`). A gprim such as a `Cube` or a `Plane` becomes an object as a mesh does
+when the running Blender makes a mesh of it; one it does not is listed under `not_imported`. Materials are told apart by prim path, and a colour is read where its input's
 connections lead; one a texture computes takes grey. A material whose surface is an MDL shader cannot
 be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given (a name or path the stage
 does not hold is an error), else the shader's own diffuse colour input, else grey, and the import
