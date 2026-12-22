@@ -622,7 +622,11 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
         lends = lent_by >= 0
         m["flip"] = np.asarray(m["flip"]).copy()
         m["flip"][lends] = m["flip"][lent_by[lends]]
-        m["borrowing"] = int(lends.sum())
+        # A layout taken over already lays its borrowers on their lenders' texels, where they now
+        # stand: the earlier bake's count is theirs, and any newly borrowing face adds to it.
+        done = json.loads((passes / f"{name}.done.json").read_text())
+        earlier = int(done.get("faces_borrowing", 0)) if done.get("uv_reused") else 0
+        m["borrowing"] = int(lends.sum()) + earlier
         raw[name] = m
     exposure = exposure_of(raw)
     files, entries = {}, {}
@@ -717,7 +721,7 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
     # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
-    old_shrink = meta.get("settings", {}).get("shrink_unseen", True)
+    old_shrink = meta.get("settings", {}).get("shrink_unseen")
     shrink_changed = old_shrink != analysis.settings.shrink_unseen
     reused = []
     into.mkdir(parents=True, exist_ok=True)
@@ -753,6 +757,8 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         carried.update(
             {k: times[k] for k in ("texels_per_m", "capped", "faces_overlapping") if k in times}
         )
+        if "faces_borrowing" in entry:  # their texels are their lenders' in the layout taken over
+            carried["faces_borrowing"] = int(entry["faces_borrowing"])
         (into / f"{name}.layout.json").write_text(json.dumps(carried))
         reused.append(name)
     return reused
@@ -783,6 +789,19 @@ def bake(
     times = {"analyse_s": round(getattr(plugin, "analysis_seconds", 0.0), 2)}
     if not analysis.export.entities:
         raise BakeRunError("the world has no static, drawn geometry to bake")
+    # Refused before anything is path-traced: a light map Blender bakes, and the search for its
+    # faces' lenders (islands.py) could not then take.
+    vast = [
+        n
+        for n, e in analysis.export.entities.items()
+        if not islands.lenders_searchable(e.pos.mean(1))
+    ]
+    if vast:
+        raise BakeRunError(
+            f"light map(s) {', '.join(sorted(vast))} span more than the search for a narrow face's "
+            f"lender keys at {islands.BORROW_REACH[0] * 1000:g} mm cells (about 1.6 km across): "
+            "bake the world in parts, leaving the far geoms out (exclude:)"
+        )
     # Cycles spreads a pass over a process's threads, and the passes are most of a bake: a few
     # processes of several threads each keep every core busy without one large light map waiting on
     # a single thread.

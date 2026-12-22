@@ -262,6 +262,65 @@ def test_a_layout_taken_over_carries_the_faces_it_laid_out_apart(fake_blender, t
     assert json.loads(carried.read_text())["faces_overlapping"] == 3
 
 
+def test_a_layout_taken_over_still_counts_the_faces_that_borrow(fake_blender, tmp_path):
+    """The layout a rebake takes over lays the borrowing faces on their lenders' texels, where they
+    stand: the earlier count goes with the layout, and the rebake counts them again."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["P"]["faces_borrowing"] = 5  # as the earlier bake counted
+    path.write_text(json.dumps(meta))
+    work = tmp_path / "work"
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender(), work=work, keep_work=True)
+        carried = json.loads((work / "uv_from" / "P.layout.json").read_text())
+        assert carried["faces_borrowing"] == 5
+        # Blender writes what the layout carried into the light map's record, as it does the
+        # density it reached; the bake then counts the earlier borrowers with the new ones.
+        passes = work / "passes"
+        _, now, _ = run.finish(plugin.analysis, passes)
+        done = json.loads((passes / "P.done.json").read_text())
+        done.update(uv_reused=True, faces_borrowing=5)
+        (passes / "P.done.json").write_text(json.dumps(done))
+        _, again, _ = run.finish(plugin.analysis, passes)
+    finally:
+        engine.shutdown()
+    assert again["P"]["faces_borrowing"] == now["P"]["faces_borrowing"] + 5
+
+
+def test_a_light_map_too_large_to_search_for_lenders_is_refused_before_blender(
+    fake_blender, tmp_path
+):
+    """Its faces' middles span more cells of 1 mm than one search key holds: refused naming it,
+    with nothing baked."""
+    from test_bake_export import room
+
+    xml = room().replace(
+        "<worldbody>",
+        '<worldbody><geom name="far" type="box" size="0.2 0.2 0.2" pos="1800 1800 1800"/>',
+        1,
+    )
+    world = write_world(tmp_path, xml=xml)
+    engine, plugin = _plugin(world)
+    try:
+        held = [
+            n
+            for n, e in plugin.analysis.export.entities.items()
+            if any(plugin.analysis.export.geoms[int(g)].name == "far" for g in set(e.geom.tolist()))
+        ]
+        with pytest.raises(BakeRunError, match=rf"light map\(s\) {held[0]}\b.*1\.6 km"):
+            run.bake(plugin, blender=fake_blender(), work=tmp_path / "work")
+    finally:
+        engine.shutdown()
+    assert not list((tmp_path / "work").glob("passes/*.npy"))  # Blender baked nothing
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
@@ -896,11 +955,11 @@ def test_a_light_map_stays_within_its_cap_and_says_the_density_it_reached(tmp_pa
     assert any(f"shell reaches {reached:g} texels/m" in s for s in said)
 
 
-def test_the_settings_record_shrink_unseen_only_when_it_is_off():
-    """A bake made before the key stays fresh: its settings record is the same."""
+def test_the_settings_record_shrink_unseen_either_way():
+    """What the default chose is recorded as any other setting is."""
     from roqsim.bake.settings import settings_for
 
-    assert "shrink_unseen" not in settings_for("default").as_record()
+    assert settings_for("default").as_record()["shrink_unseen"] is True
     assert settings_for("default", shrink_unseen=False).as_record()["shrink_unseen"] is False
 
 

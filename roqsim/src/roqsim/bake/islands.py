@@ -277,6 +277,23 @@ BORROW_REACH = (1e-3, 2e-3, 4e-3, 8e-3, 16e-3, 32e-3)
 _BORROW_CHUNK = 1 << 21
 
 
+#: How many cells, times parts, one int64 cell key holds.
+_KEY_ROOM = 1 << 62
+
+
+def lenders_searchable(points: np.ndarray) -> bool:
+    """Whether the faces of a light map, by their middles *points*, can be searched for lenders:
+    the cells of the finest :data:`BORROW_REACH` round them fit one int64 key. A map more than
+    about 1.6 km across does not; the bake refuses it before Blender runs, naming it."""
+    points = np.asarray(points, np.float64).reshape(-1, 3)
+    if not len(points):
+        return True
+    h = BORROW_REACH[0]
+    cells = np.floor(points / h).astype(np.int64)
+    span = [int(v) + 3 for v in cells.max(0) - cells.min(0)]
+    return span[0] * span[1] * span[2] <= _KEY_ROOM
+
+
 def _nearest_within(
     src: np.ndarray,
     src_part: np.ndarray,
@@ -305,7 +322,7 @@ def _nearest_within(
     cell_dst = np.floor(dst / h).astype(np.int64)
     lo = np.minimum(cell_src.min(0), cell_dst.min(0)) - 1
     span = [int(v) for v in np.maximum(cell_src.max(0), cell_dst.max(0)) - lo + 2]
-    room = (1 << 62) // (span[0] * span[1] * span[2])
+    room = _KEY_ROOM // (span[0] * span[1] * span[2])
     if room < 1:
         raise ValueError(
             f"the faces span {span} cells of {h} m, too many to key in one int64: a light map this "
