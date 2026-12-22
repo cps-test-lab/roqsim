@@ -622,7 +622,11 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
         lends = lent_by >= 0
         m["flip"] = np.asarray(m["flip"]).copy()
         m["flip"][lends] = m["flip"][lent_by[lends]]
-        m["borrowing"] = int(lends.sum())
+        # A layout taken over already lays its borrowers on their lenders' texels, where they now
+        # stand: the earlier bake's count is theirs, and any newly borrowing face adds to it.
+        done = json.loads((passes / f"{name}.done.json").read_text())
+        earlier = int(done.get("faces_borrowing", 0)) if done.get("uv_reused") else 0
+        m["borrowing"] = int(lends.sum()) + earlier
         raw[name] = m
     exposure = exposure_of(raw)
     files, entries = {}, {}
@@ -753,6 +757,8 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         carried.update(
             {k: times[k] for k in ("texels_per_m", "capped", "faces_overlapping") if k in times}
         )
+        if "faces_borrowing" in entry:  # their texels are their lenders' in the layout taken over
+            carried["faces_borrowing"] = int(entry["faces_borrowing"])
         (into / f"{name}.layout.json").write_text(json.dumps(carried))
         reused.append(name)
     return reused

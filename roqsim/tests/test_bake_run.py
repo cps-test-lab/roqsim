@@ -262,6 +262,38 @@ def test_a_layout_taken_over_carries_the_faces_it_laid_out_apart(fake_blender, t
     assert json.loads(carried.read_text())["faces_overlapping"] == 3
 
 
+def test_a_layout_taken_over_still_counts_the_faces_that_borrow(fake_blender, tmp_path):
+    """The layout a rebake takes over lays the borrowing faces on their lenders' texels, where they
+    stand: the earlier count goes with the layout, and the rebake counts them again."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["P"]["faces_borrowing"] = 5  # as the earlier bake counted
+    path.write_text(json.dumps(meta))
+    work = tmp_path / "work"
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender(), work=work, keep_work=True)
+        carried = json.loads((work / "uv_from" / "P.layout.json").read_text())
+        assert carried["faces_borrowing"] == 5
+        # Blender writes what the layout carried into the light map's record, as it does the
+        # density it reached; the bake then counts the earlier borrowers with the new ones.
+        passes = work / "passes"
+        _, now, _ = run.finish(plugin.analysis, passes)
+        done = json.loads((passes / "P.done.json").read_text())
+        done.update(uv_reused=True, faces_borrowing=5)
+        (passes / "P.done.json").write_text(json.dumps(done))
+        _, again, _ = run.finish(plugin.analysis, passes)
+    finally:
+        engine.shutdown()
+    assert again["P"]["faces_borrowing"] == now["P"]["faces_borrowing"] + 5
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
