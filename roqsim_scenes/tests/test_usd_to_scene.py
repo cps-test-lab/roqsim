@@ -110,6 +110,7 @@ def test_the_stage_unit_scales_the_scene(tmp_path):
     metres = _import(tmp_path / "m", _stage(tmp_path / "m.usda", 1.0, body))
     assert metres["unit_scale"] == 1.0 and metres["unit_scale_from"] == "metersPerUnit"
     assert metres["bounds_max"][:2] == [100.0, 50.0]
+    assert metres["version"] == 1  # nothing double-sided: readable by any bake
     (tmp_path / "c").mkdir()
     cm = _import(tmp_path / "c", _stage(tmp_path / "c.usda", None, body))
     assert cm["unit_scale"] == 0.01 and cm["bounds_max"][:2] == [1.0, 0.5]
@@ -315,6 +316,7 @@ def test_double_sided_is_matched_by_prim_path(tmp_path):
     by_prim = {o["prim"]: o for o in scene["objects"]}
     assert by_prim["/W/A/Q"].get("double_sided") is True
     assert "double_sided" not in by_prim["/W/B/Q"]
+    assert scene["version"] == 3  # an object's double_sided came with manifest version 3
 
 
 def _red() -> str:

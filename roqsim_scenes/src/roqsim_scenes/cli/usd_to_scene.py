@@ -80,6 +80,10 @@ import sys
 # Default gray for a prim whose material carries no usable diffuse colour.
 _DEFAULT_RGBA = [0.7, 0.7, 0.72, 1.0]
 
+#: The scene manifest version that added an object's ``double_sided``
+#: (:mod:`roqsim_scenes.scene_manifest`, which Blender's Python cannot import; a test keeps them equal).
+MANIFEST_VERSION_DOUBLE_SIDED = 3
+
 #: The gprims Blender's USD importer turns into meshes.
 _GPRIMS = ("Cube", "Sphere", "Cylinder", "Cone", "Capsule")
 
@@ -688,7 +692,10 @@ def main() -> None:
     # Python, which cannot import the package. A test keeps the two equal.
     manifest = {
         "format": "roqsim_scenes.scene_manifest",
-        "version": 1,
+        # the least version stating it: an object's double_sided came with version 3
+        "version": MANIFEST_VERSION_DOUBLE_SIDED
+        if any("double_sided" in e for e in entries)
+        else 1,
         "name": args.scene_name,
         "source": os.path.basename(args.input_usd),
         "unit_scale": unit_scale,
