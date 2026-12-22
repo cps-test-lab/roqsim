@@ -872,7 +872,7 @@ keep = np.array([[1, 2], [0, 2], [0, 1]])[n]  # project it onto the other two
 uv = np.take_along_axis(p, np.repeat(keep[:, None, :], 3, 1), 2)
 layer.data.foreach_set("uv", (uv * 0.1 + 0.5).astype(np.float32).ravel())
 before = int(ns["overlapping_faces"](ob).sum())
-separated = ns["separate_overlaps"]("shell", ob, 4096)
+separated = int(ns["separate_overlaps"]("shell", ob, 4096).sum())
 left = ns["overlapping_faces"](ob)
 after = int(left.sum())
 uv = ns["uv_array"](me.uv_layers["lightmap"])
@@ -1066,3 +1066,21 @@ def test_every_entity_occluder_and_emitter_is_in_the_scene_where_it_is(tmp_path)
         assert len(welded) < len(distinct), f"{name}: no two corners the weld makes one"
         held = {tuple(v) for v in np.array(dumped[name], np.float32)}
         assert {tuple(c) for c in distinct} <= held, f"{name}: a corner moved"
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_laid_out_apart_in_a_settling_round_are_counted(tmp_path, monkeypatch):
+    """bake.json counts the faces laid out apart, as its docs say: every face of the prop is, in
+    the round where all of them share."""
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 1:\n        out[:] = True\n    return out\n",
+    )
+    # Asked far more than its cap holds, the prop's map is at its cap from the first: the layout of
+    # that round is the one kept, not laid out again larger.
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 5000}, samples=1)
+    _bake(world, device="cpu", jobs=1)
+    entry = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["P"]
+    assert entry["times"]["capped"] == entry["size"]
+    assert entry["times"]["faces_overlapping"] == entry["triangles"]

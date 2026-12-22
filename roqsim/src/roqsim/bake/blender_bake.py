@@ -511,16 +511,16 @@ def _sharing(ob, size) -> np.ndarray:
     return out
 
 
-def separate_overlaps(name, ob, cap) -> int:
+def separate_overlaps(name, ob, cap) -> np.ndarray:
     """Give every face texels of its own: no two faces may share a light-map texel, or one is baked
     with the other's light. Smart UV Project puts faces one behind another that face the same way
     into one island on top of each other (the front of a hollow part and its inside). The faces
     that overlap are detached from their islands and packed again; those that still overlap, each
-    on its own. Returns how many faces overlapped."""
+    on its own. Returns, per face, whether it was laid out apart."""
     me = ob.data
     first = overlapping_faces(ob)
     if not first.any():
-        return 0
+        return first
     for each in (False, True):
         sel = first if not each else overlapping_faces(ob)
         if not sel.any():
@@ -533,7 +533,7 @@ def separate_overlaps(name, ob, cap) -> int:
         # prop's starts small) taken by every island at once would shrink them below what
         # single-precision UVs hold.
         pack(4.0 / cap)
-    return int(first.sum())
+    return first
 
 
 def _pack_and_grow(me, vid, size, skip, area, unseen_mask):
@@ -623,7 +623,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     vid = np.empty(len(me.loops), np.int64)
     me.loops.foreach_get("vertex_index", vid)
     vid = vid.reshape(-1, 3)
-    info["faces_overlapping"] = separate_overlaps(name, ob, max(int(cap), size))
+    separated = separate_overlaps(name, ob, max(int(cap), size))
     area = np.empty(len(me.polygons), np.float64)
     me.polygons.foreach_get("area", area)
     unseen_mask = np.zeros(len(me.polygons), bool)
@@ -644,6 +644,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     while True:
         me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
         enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+        apart = separated.copy()  # the faces laid out apart in the layout this size keeps
         # Packing islands into one another's hollows leaves a few overlapping: each of those faces
         # is laid out on its own and the islands packed again as the first time, the small ones
         # grown and the whole kept in the square.
@@ -651,6 +652,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             sharing = _sharing(ob, size)
             if not sharing.any():
                 break
+            apart |= sharing
             layer = me.uv_layers["lightmap"]
             uv = islands.detach(uv_array(layer), np.flatnonzero(sharing), True)
             layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
@@ -688,6 +690,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
         {
             "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
             "islands_enlarged": enlarged,
+            "faces_overlapping": int(apart.sum()),
             "unseen_faces": len(unseen),
             "faces_shrunk": shrunk,
         }

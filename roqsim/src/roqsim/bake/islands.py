@@ -168,8 +168,9 @@ def uv_areas(uv: np.ndarray) -> np.ndarray:
     )
 
 
-#: The most texel centres times triangles :func:`shares_texels` compares at once.
-SHARE_BLOCK = 1 << 22
+#: The most texel centres :func:`shares_texels` tries at once, each against its own triangle and the
+#: face: a block's memory, tens of MB, whatever the faces' sizes.
+SHARE_BLOCK = 1 << 18
 
 
 def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
@@ -218,7 +219,7 @@ def _holds_twice(uv, size, f, near, g0, span) -> bool:
         ix = g0[t, 0] + local % np.maximum(span[t, 0], 1)
         iy = g0[t, 1] + local // np.maximum(span[t, 0], 1)
         p = (np.stack([ix, iy], 1) + 0.5) / size
-        mine = _inside(p, own[None].repeat(len(p), 0), strict=False)
+        mine = _inside(p, own[None], strict=False)  # the face, broadcast over the centres
         tri = uv[near[t]]
         if (mine & _inside(p, tri, strict=True)).any():
             return True
