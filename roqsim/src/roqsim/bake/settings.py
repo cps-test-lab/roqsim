@@ -63,11 +63,7 @@ class BakeSettings:
     shrink_unseen: bool = True
 
     def as_record(self) -> dict:
-        record = asdict(self)
-        if self.shrink_unseen:
-            # Recorded only when it is not the default, so a bake made before the key stays fresh.
-            del record["shrink_unseen"]
-        return record
+        return asdict(self)
 
 
 PRESETS = {

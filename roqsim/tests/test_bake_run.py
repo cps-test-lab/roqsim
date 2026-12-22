@@ -865,11 +865,11 @@ def test_a_light_map_stays_within_its_cap_and_says_the_density_it_reached(tmp_pa
     assert any(f"shell reaches {reached:g} texels/m" in s for s in said)
 
 
-def test_the_settings_record_shrink_unseen_only_when_it_is_off():
-    """A bake made before the key stays fresh: its settings record is the same."""
+def test_the_settings_record_shrink_unseen_either_way():
+    """What the default chose is recorded as any other setting is."""
     from roqsim.bake.settings import settings_for
 
-    assert "shrink_unseen" not in settings_for("default").as_record()
+    assert settings_for("default").as_record()["shrink_unseen"] is True
     assert settings_for("default", shrink_unseen=False).as_record()["shrink_unseen"] is False
 
 
