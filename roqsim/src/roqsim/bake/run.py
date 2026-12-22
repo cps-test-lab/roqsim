@@ -129,14 +129,23 @@ def blender_script() -> str:
 # -- the work directory -----------------------------------------------------------------------------
 
 
-def sheets_apart(ent) -> np.ndarray:
-    """The triangles Blender bakes of entity *ent*: its own, with each geom's coincident, opposite
-    triangles pushed apart (:func:`roqsim.bake.export.separate_sheets`), so each side of a sheet is
-    lit as itself. The world's visual meshes keep the triangles where they are."""
-    pos = np.array(ent.pos, float)
-    for g in np.unique(ent.geom):
-        sel = ent.geom == g
-        pos[sel] = separate_sheets(pos[sel])
+def sheets_apart(entities: dict) -> dict[str, np.ndarray]:
+    """The triangles Blender bakes of each of *entities*: its own, with each geom's coincident,
+    opposite triangles pushed apart (:func:`roqsim.bake.export.separate_sheets`), so each side of a
+    sheet is lit as itself. A geom is taken whole, across the entities its triangles lie in: a
+    two-sided floor's top goes to the floor's light map and its underside to the shell's. The
+    world's visual meshes keep the triangles where they are."""
+    pos = {name: np.array(ent.pos, float) for name, ent in entities.items()}
+    parts: dict[int, list] = {}
+    for name, ent in entities.items():
+        for g in np.unique(ent.geom):
+            parts.setdefault(int(g), []).append((name, np.flatnonzero(ent.geom == g)))
+    for pieces in parts.values():
+        moved = separate_sheets(np.concatenate([pos[n][rows] for n, rows in pieces]))
+        at = 0
+        for n, rows in pieces:
+            pos[n][rows] = moved[at : at + len(rows)]
+            at += len(rows)
     return pos
 
 
@@ -157,12 +166,13 @@ def write_work(analysis: Analysis, work: Path) -> None:
             entry["texture_file"] = name
         materials.append(entry)
     entities = {}
+    apart = sheets_apart(export.entities)
     for name, ent in export.entities.items():
         uv1 = ent.uv1.copy()
         uv1[..., 1] = 1.0 - uv1[..., 1]
         np.savez_compressed(
             work / "entities" / f"{name}.npz",
-            pos=sheets_apart(ent).astype(np.float32),
+            pos=apart[name].astype(np.float32),
             nrm=ent.nrm.astype(np.float32),
             uv1=uv1.astype(np.float32),
             mat=ent.mat,
