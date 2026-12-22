@@ -52,10 +52,12 @@ tool does not match by name: it imports the stage through a layer over it (writt
 removed after) that tags every face of every mesh with its prim and its index (``primvars:roqsim_prim``,
 ``primvars:roqsim_face``), with instancing turned off so every mesh can be tagged. The layer carries
 the stage's time codes per second, frames per second and start and end time codes, so an animated
-transform is read at the stage's start time code, the scene's frame when Blender imports it. A gprim carries no tag through Blender's
+transform is read at the stage's start time code, or at time 0 where it authors none, as USD
+reads it: the scene's frame when Blender imports it. A gprim carries no tag through Blender's
 import, so each is imported on its own (``prim_path_mask``), and the mesh that import makes is it;
-one the running Blender makes no mesh of (a ``Plane`` on Blender 4.2) is named in the manifest
-(``not_imported``) and the summary.
+which types the running Blender makes meshes of is tried once per type, and a gprim of a type it
+makes no mesh of (a ``Plane`` on Blender 4.2) is named in the manifest (``not_imported``) and the
+summary.
 An object whose world transform collapses a dimension (a zero scale) draws nothing; it is listed in
 the manifest (``collapsed``) and not written.
 
@@ -273,12 +275,12 @@ def tag_stage(stage, layer_path: str) -> tuple[list[str], dict[int, tuple], list
         if _is_shape(prim) and _drawn(prim):
             bound = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
             above = prim.GetPath().GetParentPath().GetAncestorsRange()  # its own path left out
-            depth = sum(1 for a in above if _is_gprim(over, a))
+            kinds = [str(over.GetPrimAtPath(a).GetTypeName()) for a in above if _is_gprim(over, a)]
             gprims.append(
                 (
                     str(prim.GetPath()),
                     str(bound.GetPath()) if bound else None,
-                    depth,
+                    kinds,  # its gprim ancestors' types
                     str(prim.GetTypeName()),
                 )
             )
@@ -474,6 +476,32 @@ def usd_import(path: str, **options) -> None:
     bpy.ops.wm.usd_import(filepath=path, **options)
 
 
+def meshed_types(kinds) -> set[str]:
+    """The gprim types of *kinds* the running Blender makes a mesh of, each tried once on a stage
+    of that one prim (which ones changes from one Blender to the next: a ``Plane`` is an empty on
+    4.2). The scene is left as it was."""
+    import tempfile
+
+    import bpy
+    from pxr import Usd
+
+    out = set()
+    with tempfile.TemporaryDirectory(prefix="usd_to_scene_kind_") as tmp:
+        for kind in sorted(set(kinds)):
+            path = os.path.join(tmp, f"{kind}.usda")
+            stage = Usd.Stage.CreateNew(path)
+            stage.DefinePrim("/T", kind)
+            stage.Save()
+            before = set(bpy.data.objects)
+            usd_import(path, import_materials=False)
+            new = [o for o in bpy.data.objects if o not in before]
+            if any(o.type == "MESH" and o.data.polygons for o in new):
+                out.add(kind)
+            for o in new:
+                _remove(o)
+    return out
+
+
 def import_gprims(path: str, gprims: list[tuple]) -> tuple[list[tuple], list[dict]]:
     """``(prim path, material path, object)`` per gprim of *gprims* the running Blender makes a mesh
     of, each imported on its own from the stage at *path*, and ``{"prim", "type"}`` of those it makes none of
@@ -490,8 +518,14 @@ def import_gprims(path: str, gprims: list[tuple]) -> tuple[list[tuple], list[dic
     ]
     for o in untagged:
         _remove(o)
+    meshed = meshed_types([g[3] for g in gprims])
     out, dropped = [], []
-    for prim, material, depth, kind in gprims:
+    for prim, material, above, kind in gprims:
+        if kind not in meshed:  # this Blender makes no mesh of its type
+            dropped.append({"prim": prim, "type": kind})
+            continue
+        # Its mesh is under as many meshes as it has ancestors of a type this Blender meshes.
+        depth = sum(1 for k in above if k in meshed)
         before = set(bpy.data.objects)
         usd_import(path, import_materials=False, import_meshes=False, prim_path_mask=prim)
         new = [o for o in bpy.data.objects if o not in before]
@@ -499,11 +533,6 @@ def import_gprims(path: str, gprims: list[tuple]) -> tuple[list[tuple], list[dic
         # The mask brings the prim's gprim ancestors and descendants too, each imported on its
         # own: the prim's mesh is the one under as many of them as the prim has gprim ancestors.
         made = [o for o in made if _depth(o, made) == depth]
-        if not made:  # this Blender makes no mesh of it
-            for o in new:
-                _remove(o)
-            dropped.append({"prim": prim, "type": kind})
-            continue
         if len(made) != 1:
             raise SystemExit(
                 f"usd-to-scene: Blender made {len(made)} meshes of the gprim {prim}, not one"
@@ -535,8 +564,13 @@ def _depth(obj, among) -> int:
 
 
 def _remove(obj) -> None:
+    """Remove *obj*; its children keep their place in the world (a mesh under a moved gprim)."""
     import bpy
 
+    for child in list(obj.children):
+        world = child.matrix_world.copy()
+        child.parent = None
+        child.matrix_world = world
     data = obj.data
     bpy.data.objects.remove(obj)
     if data is not None and data.users == 0:
@@ -641,15 +675,15 @@ def main() -> None:
     if os.path.exists(tagged):
         os.remove(tagged)
     paths, faces, gprims, instancers = tag_stage(stage, tagged)
-    start = stage.GetStartTimeCode() if stage.HasAuthoredTimeCodeRange() else None
+    # USD reads a stage that authors no start time code at time 0; Blender would read frame 1.
+    start = stage.GetStartTimeCode() if stage.HasAuthoredTimeCodeRange() else 0.0
     del stage
     overlapping = [{"prim": paths[i], "subsets": f[2]} for i, f in sorted(faces.items()) if f[2]]
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    if start is not None:
-        # Blender's import reads the stage at the scene's current frame, a time code: the stage's.
-        whole = math.floor(start)
-        bpy.context.scene.frame_set(int(whole), subframe=float(start - whole))
+    # Blender's import reads the stage at the scene's current frame, a time code: the stage's.
+    whole = math.floor(start)
+    bpy.context.scene.frame_set(int(whole), subframe=float(start - whole))
     try:
         usd_import(tagged, import_materials=False)
         shapes, dropped = import_gprims(tagged, gprims)
