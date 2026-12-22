@@ -422,3 +422,21 @@ def test_a_lender_facing_another_way_does_not_lend():
     assert lent_by.tolist() == [-1, -1, 1]
     alone = islands.borrow_texels(uv[[0, 2]], pos[[0, 2]], np.zeros(2, int), nm, normal[[0, 2]])
     assert alone[1].tolist() == [-1, -1]  # with only the face across the fold, it keeps its own
+
+
+def test_a_few_buried_texels_in_a_large_map_are_filled_in_bounded_memory():
+    """Their memory grows with the buried texels, not with the map: a print's few dozen texels in
+    a 4096 map cost no copy of it."""
+    import tracemalloc
+
+    light = np.ones((4096, 4096, 1), np.float16)
+    buried = np.zeros((4096, 4096), bool)
+    buried[2000:2006, 3000:3006] = True
+    light[buried] = 0.0
+    tracemalloc.start()
+    try:
+        filled = islands.fill_buried([light], buried, rounds=8)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert filled == 36 and (light[buried] == 1.0).all() and peak < 5e6

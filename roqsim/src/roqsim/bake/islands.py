@@ -210,33 +210,44 @@ def fill_buried(maps: list[np.ndarray], buried: np.ndarray, rounds: int) -> int:
     neighbours, ring by ring from the valid texels inward, *rounds* rings at most; returns how many
     were filled. A texel is buried where its sample point lies under a surface: its value is the
     darkness there, which none of the surface it stands for shows. One out of reach of every valid
-    texel keeps its value: it lies under a covering too large to be seen past."""
-    valid = ~np.asarray(buried, bool)
-    h, w = valid.shape
+    texel keeps its value: it lies under a covering too large to be seen past.
+
+    Only the buried texels and their eight neighbours are visited: the memory and the time grow with
+    the buried texels, not with the map."""
+    buried = np.asarray(buried, bool)
+    h, w = buried.shape
+    flat = np.flatnonzero(buried)  # sorted: a buried texel's place in it by searchsorted
+    if not len(flat):
+        return 0
+    done = np.zeros(len(flat), bool)  # filled in an earlier ring
+    ys, xs = np.divmod(flat, w)
+    offsets = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
     filled = 0
     for _ in range(rounds):
-        todo = ~valid
-        if not todo.any():
+        todo = np.flatnonzero(~done)
+        if not len(todo):
             break
-        count = np.zeros((h, w))
-        sums = [np.zeros(m.shape, np.float64) for m in maps]
-        pad = np.pad(valid, 1)
-        padded = [np.pad(m, ((1, 1), (1, 1), (0, 0))) for m in maps]
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == dx == 0:
-                    continue
-                n = pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
-                count += n
-                for s, p in zip(sums, padded, strict=True):
-                    s += p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] * n[..., None]
-        ring = todo & (count > 0)
+        count = np.zeros(len(todo))
+        sums = [np.zeros((len(todo), m.shape[2]), np.float64) for m in maps]
+        for dy, dx in offsets:
+            ny, nx = ys[todo] + dy, xs[todo] + dx
+            inside = (ny >= 0) & (ny < h) & (nx >= 0) & (nx < w)
+            ny, nx = np.where(inside, ny, 0), np.where(inside, nx, 0)
+            # valid: not buried, or buried and filled in an earlier ring
+            under = buried[ny, nx]
+            at = np.clip(np.searchsorted(flat, ny * w + nx), 0, len(flat) - 1)
+            valid = inside & (~under | done[at])
+            count += valid
+            for acc, m in zip(sums, maps, strict=True):
+                acc += m[ny, nx].astype(np.float64) * valid[:, None]
+        ring = count > 0
         if not ring.any():
             break
-        for m, s in zip(maps, sums, strict=True):
-            m[ring] = (s[ring] / count[ring][:, None]).astype(m.dtype)
-        valid |= ring
-        filled += int(ring.sum())
+        rows = todo[ring]
+        for acc, m in zip(sums, maps, strict=True):
+            m[ys[rows], xs[rows]] = (acc[ring] / count[ring][:, None]).astype(m.dtype)
+        done[rows] = True
+        filled += len(rows)
     return filled
 
 
