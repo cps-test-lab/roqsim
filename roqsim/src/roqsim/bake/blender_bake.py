@@ -15,8 +15,9 @@ the emitters emissive (a face that looks at a surface within 2 cm emits nothing:
 panel), the lights -- and, per entity of ``--entities``:
 
 1. lays out the lightmap UVs (unless ``--uv-from`` has them): Smart UV Project without a margin, a
-   shell face nothing in the world sees (a wall's outside) shrunk to a twentieth, Pack Islands by the
-   islands' outline with four texels between them, then every island under six texels across or
+   shell face nothing in the world sees (a wall's outside) shrunk to a twentieth unless
+   ``shrink_unseen`` is off, Pack Islands by the islands' outline with four texels between them,
+   then every island under six texels across or
    three wide scaled up (at most 8 x) and packed again, five rounds at most. Where the faces then
    reach less than three quarters of the asked texels per metre (many small islands, whose least
    sizes and margins take more than their area), it is laid out again on a larger map, up to its
