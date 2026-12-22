@@ -982,13 +982,14 @@ def test_a_double_sided_geom_is_baked_from_both_sides_each_face_once(tmp_path):
     assert holder.two_sided
     assert int((holder.geom == sheet).sum()) == 2  # its two faces, not their twins
     assert analysis.fingerprint["geoms"]["sheet"]["double_sided"] is True
-    assert "double_sided" not in analysis.fingerprint["geoms"]["wall_e"]
+    assert analysis.fingerprint["geoms"]["wall_e"]["double_sided"] is False
 
 
-@pytest.mark.parametrize("collides", [False, True], ids=["merged", "own visual"])
+@pytest.mark.parametrize("collides", [False, True], ids=["mergeable", "colliding"])
 def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path, collides):
-    """A sheet that does not collide is drawn by its body's merged mesh, one that does by a visual
-    of its own: either holds the sheet's faces both ways round."""
+    """A sheet is drawn by a visual of its own whether or not it would be merged: the visual holds
+    its faces both ways round, and is named double-sided, as the sheet is."""
+    from roqsim import double_sided
     from roqsim.bake.compose import MERGED_FROM_TEXT, _text
 
     world = _sheet_world(tmp_path, collides=collides)
@@ -998,19 +999,39 @@ def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path, collides):
         assert codes(engine) == ["bake_used"]
         m = engine.ctx.model
         sheet = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet")
-        if collides:
-            visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet__baked")
-        else:
-            merged = _text(m, MERGED_FROM_TEXT)
-            at = ["world", sheet - int(m.body_geomadr[0])]
-            (name,) = [n for n, drawn in merged.items() if at in drawn]
-            assert merged[name] == [at]  # the sheet alone, so the face count is its own
-            visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, name)
-        assert visual >= 0
-        # the baked mesh holds the sheet's faces both ways round, as the sheet's own mesh does
-        assert m.geom_group[sheet] == 3
+        visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet__baked")
+        assert visual >= 0 and m.geom_group[sheet] == 3
+        at = ["world", sheet - int(m.body_geomadr[0])]
+        assert not any(at in drawn for drawn in (_text(m, MERGED_FROM_TEXT) or {}).values())
         faces = int(m.mesh_facenum[m.geom_dataid[visual]])
         assert faces == int(m.mesh_facenum[m.geom_dataid[sheet]]) == 4
+        assert visual in double_sided.geoms(m)  # its faces, then their twins
+    finally:
+        engine.shutdown()
+
+
+def test_a_baked_double_sided_sheet_exports_each_face_once(tmp_path):
+    """The glTF and mesh exports of a baked world read the sheet's visual, not the sheet (group 3):
+    its two faces once each, the glTF material double-sided."""
+    from test_export_gltf import _export
+
+    from roqsim.export_mesh import MeshExporter
+
+    world = _sheet_world(tmp_path)
+    synthetic_bake(world)
+    engine = loaded(world)
+    try:
+        m, d = engine.ctx.model, engine.ctx.data
+        mujoco.mj_forward(m, d)
+        glb = _export(m, d, tmp_path)
+        nodes = {glb.nodes[n]["extras"]["geom"]: n for n in glb.geom_nodes()}
+        prim = glb.primitive(nodes["sheet__baked"])
+        assert len(glb.accessor(prim["indices"])) // 3 == 2
+        assert glb.json["materials"][prim["material"]].get("doubleSided") is True
+        exporter = MeshExporter(m)
+        exporter.collect()
+        visual = next(g for g in exporter.geoms if g["name"] == "sheet__baked")
+        assert len(visual["faces"]) == 2
     finally:
         engine.shutdown()
 

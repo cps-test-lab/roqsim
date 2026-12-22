@@ -717,7 +717,7 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
     # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
-    old_shrink = meta.get("settings", {}).get("shrink_unseen", True)
+    old_shrink = meta.get("settings", {}).get("shrink_unseen")
     shrink_changed = old_shrink != analysis.settings.shrink_unseen
     reused = []
     into.mkdir(parents=True, exist_ok=True)
