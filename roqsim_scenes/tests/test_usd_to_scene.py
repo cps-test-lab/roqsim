@@ -5,15 +5,11 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.skipif(shutil.which("blender") is None, reason="needs Blender on PATH")
-
-#: The roqsim command of the Python running the tests, whether or not its venv is on PATH.
-_ROQSIM = [sys.executable, "-m", "roqsim.commands"]
 
 _QUAD = """
     def Mesh "{name}" ({api})
@@ -87,7 +83,7 @@ def _bind(material: str) -> str:
 def _import(tmp_path: Path, usd: Path, *extra: str) -> dict:
     out = tmp_path / "scene"
     cmd = [
-        *_ROQSIM,
+        shutil.which("roqsim") or "roqsim",
         "scenes",
         "usd-to-scene",
         str(usd),
@@ -271,7 +267,7 @@ def test_two_materials_of_one_name_stay_two(tmp_path):
 
 def test_a_material_rgba_naming_no_material_is_an_error(tmp_path):
     usd = _stage(tmp_path / "m.usda", 1.0, _MATERIALS + _QUAD.format(name="Q", api="", extra=""))
-    cmd = [*_ROQSIM, "scenes", "usd-to-scene", str(usd)]
+    cmd = [shutil.which("roqsim") or "roqsim", "scenes", "usd-to-scene", str(usd)]
     cmd += [str(tmp_path / "scene"), "t", "--material-rgba", "Chrom=0.5,0.5,0.5"]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     assert proc.returncode != 0
@@ -473,7 +469,7 @@ def test_the_tool_compiles_without_warnings():
 
 def _run(tmp_path: Path, usd: Path) -> subprocess.CompletedProcess:
     cmd = [
-        *_ROQSIM,
+        shutil.which("roqsim") or "roqsim",
         "scenes",
         "usd-to-scene",
         str(usd),
