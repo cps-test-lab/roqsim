@@ -534,6 +534,37 @@ def test_an_entity_failing_in_its_direct_pass_leaves_the_others_their_bounced_li
         assert not np.array_equal(light, direct), name
 
 
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_an_entity_whose_layout_fails_in_edit_mode_stays_in_the_scene(tmp_path, monkeypatch):
+    """A layout raising in edit mode fails its light map alone: the entity keeps its exact mesh in
+    the scene, so the light maps the process bakes after it are lit with it there."""
+    script = Path(run.blender_script()).read_text()
+    marker = "    # No margin here: Smart UV Project spends it per island; Pack Islands keeps it.\n"
+    # ^ in layout, in edit mode
+    end = "os._exit(0)\n"
+    assert script.count(marker) == 1 and script.endswith(end)
+    fault = (
+        "    if not globals().get('faulted'):  # the first entity laid out\n"
+        "        globals()['faulted'] = name\n"
+        '        raise RuntimeError("injected fault")\n'
+    )
+    dump = (
+        "(OUT / 'scene.json').write_text(json.dumps({o.name: len(o.data.polygons) for o in "
+        "bpy.data.objects if o.type == 'MESH'}))\n"
+    )
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(script.replace(marker, fault + marker)[: -len(end)] + dump + end)
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    work = tmp_path / "work"
+    with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\): \w+: RuntimeError"):
+        _bake(world, device="cpu", jobs=1, work=work)
+    failed = [f.name[: -len(".failed.json")] for f in (work / "passes").glob("*.failed.json")]
+    assert len(failed) == 1 and len(list((work / "passes").glob("*.done.json"))) == 2
+    scene = json.loads((work / "passes" / "scene.json").read_text())
+    assert scene.get(failed[0]), f"{failed[0]} left the scene: {sorted(scene)}"
+
+
 def test_bake_json_times_every_run_that_made_it(fake_blender, tmp_path, monkeypatch):
     world = write_world(tmp_path)
     work = tmp_path / "work"
