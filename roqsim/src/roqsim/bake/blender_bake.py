@@ -22,13 +22,14 @@ panel), the lights -- and, per entity of ``--entities``:
    sizes and margins take more than their area), it is laid out again on a larger map, up to its
    class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
    reached, and the bake says so, naming the map; it does not fail. Corners of one geom at
-   one place are welded to 10 µm for the layout, so a prop's parts are islands, not its triangles;
-   the light is then baked on the entity's corners at their exact positions, welded only where they
-   coincide, the layout carried over corner by corner. Faces Smart UV Project laid on top of one
-   another (the front of a hollow part and its inside, facing the same way) are detached from their
-   islands and packed apart, as groups and then each on its own; faces a later packing leaves
-   holding one texel centre (where Cycles bakes a texel) are laid out on their own again, and the
-   bake fails if any texel centre still lies in two faces;
+   one place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
+   triangles, the layout carried back corner by corner; the scene itself, every entity, the
+   occluders and the emitters, holds every corner at its exact position, welded only where corners
+   coincide, so the light is baked, cast and bounced on the triangles where they are. Faces Smart UV
+   Project laid on top of one another (the front of a hollow part and its inside, facing the same
+   way) are detached from their islands and packed apart, as groups and then each on its own; faces
+   a later packing leaves holding one texel centre (where Cycles bakes a texel) are laid out on their
+   own again, and the bake fails if any texel centre still lies in two faces;
 2. bakes, at the entity's size: Cycles' DIFFUSE pass with DIRECT and INDIRECT and without COLOR (the
    light alone); the DIRECT pass alone (no bounces: cheap), from which the indirect light is the
    difference; AO (1 m); NORMAL (world space). A two-sided entity (a prop) is baked again from the
@@ -253,25 +254,38 @@ def entity_arrays(ename):
     return z["pos"], z["nrm"], z["uv1"], z["mat"], z["geom"]
 
 
-def exact_geometry(ename, ob, uv):
-    """Give *ob* its entity's corners at their exact positions, with the lightmap layout *uv*.
-
-    The layout is made on the 10 µm weld; the light is baked on the triangles where they are."""
-    me = build_mesh(ename, *entity_arrays(ename), exact=True)
-    lightmap = me.uv_layers.new(name="lightmap")
+def laid_out_welded(ename, ob, lay):
+    """Run *lay* (the layout of *ob*) on its entity's corners welded to 10 µm, which a layout needs,
+    then give *ob* back its exact corners, carrying the lightmap layout over corner by corner; returns
+    what *lay* returned and the layout. The scene keeps every corner where it is otherwise: the light
+    is baked, cast and bounced on the triangles where they are."""
+    exact = ob.data
+    ob.data = build_mesh(f"{ename}.weld", *entity_arrays(ename))
+    try:
+        info = lay()
+        uv = uv_array(ob.data.uv_layers["lightmap"]).astype(np.float32)
+    finally:
+        welded, ob.data = ob.data, exact
+        bpy.data.meshes.remove(welded)
+    lightmap = exact.uv_layers.new(name="lightmap")
     lightmap.data.foreach_set("uv", uv.ravel())
-    me.uv_layers.active = lightmap  # the bake writes through the active map, as layout() left it
-    welded, ob.data = ob.data, me
-    bpy.data.meshes.remove(welded)
+    exact.uv_layers.active = lightmap  # the bake writes through the active map, as layout() left it
+    return info, uv
 
 
 objects = {}
 for ename in man["entities"]:
-    objects[ename] = mesh_object(ename, *entity_arrays(ename))
+    objects[ename] = mesh_object(ename, *entity_arrays(ename), exact=True)
 occ = np.load(WORK / "occluders.npz")["pos"]
 if len(occ):
     grey = make_material(len(materials), {"rgba": [0.6, 0.6, 0.6, 1]})
-    mesh_object("occluders", occ.reshape(-1, 3, 3), mat=np.zeros(len(occ) // 3, int), mats=[grey])
+    mesh_object(
+        "occluders",
+        occ.reshape(-1, 3, 3),
+        mat=np.zeros(len(occ) // 3, int),
+        mats=[grey],
+        exact=True,
+    )
 
 for i, L in enumerate(man["light"]["lights"]):
     t = L["type"]
@@ -337,7 +351,9 @@ if man["emitters"]:
             backed[i] = hit[0] is not None
     mat_index = np.array([keys.index(int(s)) for s in src])
     mat_index[backed] = len(keys)
-    mesh_object("emitters", z["pos"], z["nrm"], mat=mat_index, part=src, mats=emats + [dark])
+    mesh_object(
+        "emitters", z["pos"], z["nrm"], mat=mat_index, part=src, mats=emats + [dark], exact=True
+    )
 timing["scene_s"] = round(time.time() - t_start, 2)
 
 BVH = bvh_of([o for o in scene.objects if o.type == "MESH"])
@@ -576,8 +592,10 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.object.mode_set(mode="OBJECT")
         info["uv_reused"] = True
-        grown = UV_FROM / f"{name}.size"  # the size the layout was made for, when it grew
-        info["size"] = int(grown.read_text()) if grown.exists() else size
+        made = UV_FROM / f"{name}.layout.json"  # its size, and the density and cap it reached
+        carried = json.loads(made.read_text()) if made.exists() else {}
+        info.update(carried)
+        info["size"] = int(carried.get("size", size))
         return info
     unseen = set(unseen_faces(ob)) if shrink_unseen else set()
     bpy.ops.object.mode_set(mode="EDIT")
@@ -764,19 +782,21 @@ def bake_entity(ename):
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
     cap = SET["prop_cap"] if spec["class"] == "props" else SET["map_cap"]
-    info = layout(
+    info, uv = laid_out_welded(
         ename,
         ob,
-        size,
-        spec["class"] == "shell" and SET.get("shrink_unseen", True),
-        float(SET["texels_per_m"][spec["class"]]),
-        cap,
+        lambda: layout(
+            ename,
+            ob,
+            size,
+            spec["class"] == "shell" and SET.get("shrink_unseen", True),
+            float(SET["texels_per_m"][spec["class"]]),
+            cap,
+        ),
     )
     size = info["size"]
     t_uv = round(time.time() - t0, 2)
-    uv = uv_array(ob.data.uv_layers["lightmap"]).astype(np.float32)
     np.save(OUT / f"{ename}.uv2.npy", uv)
-    exact_geometry(ename, ob, uv)
     t = passes(ename, ob, size)
     if spec["two_sided"]:
         flip_normals(ob)
