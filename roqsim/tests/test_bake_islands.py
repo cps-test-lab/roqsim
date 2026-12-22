@@ -440,3 +440,17 @@ def test_a_few_buried_texels_in_a_large_map_are_filled_in_bounded_memory():
     finally:
         tracemalloc.stop()
     assert filled == 36 and (light[buried] == 1.0).all() and peak < 5e6
+
+
+def test_a_buried_texel_takes_no_light_from_a_neighbour_facing_another_way():
+    """Its right-hand column is another surface, facing down: its darkness is not this one's."""
+    up, down = 0.5 + 0.5 * np.array([0.0, 0.0, 1.0]), 0.5 + 0.5 * np.array([0.0, 0.0, -1.0])
+    normal = np.tile(up, (3, 3, 1))
+    normal[:, 2] = down
+    light = np.ones((3, 3, 1))
+    light[:, 2] = 0.0
+    light[1, 1] = 0.0  # the buried texel's own, its darkness under a covering
+    buried = np.zeros((3, 3), bool)
+    buried[1, 1] = True
+    assert islands.fill_buried([light], buried, rounds=1, normal_map=normal) == 1
+    assert light[1, 1, 0] == pytest.approx(1.0)

@@ -656,3 +656,71 @@ def test_a_plane_is_an_object_or_named_as_not_imported(tmp_path):
     assert ("/W/P" in drawn) != ("/W/P" in named)
     if "/W/P" in named:
         assert named["/W/P"] == "Plane" and "makes no mesh of 1 gprim(s)" in scene["_log"]
+
+
+def test_a_mesh_under_a_moved_gprim_keeps_its_place(tmp_path):
+    """The gprim's object of the full import is removed (it is imported again on its own); the
+    mesh under it stays where the stage puts it."""
+    quad = _QUAD.format(name="Q", api="", extra="").replace("\n    ", "\n        ")
+    body = (
+        """
+    def Cube "C"
+    {
+        double size = 0.1
+        double3 xformOp:translate = (5, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]"""
+        + quad
+        + """
+    }"""
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "moved.usda", 0.01, body))
+    q = next(o for o in scene["objects"] if o["prim"] == "/W/C/Q")
+    xs = [v[0] for v in _verts(scene["_dir"], q)]
+    assert min(xs) == pytest.approx(0.05) and max(xs) == pytest.approx(1.05)
+
+
+def test_a_gprim_under_a_gprim_blender_does_not_mesh_is_matched_to_its_own_prim(tmp_path):
+    """On Blender 4.2 a Plane is no mesh: the cube under it is the cube, the plane the one named."""
+    body = """
+    def Plane "P"
+    {
+        def Cube "C"
+        {
+            double3 xformOp:translate = (3, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }"""
+    scene = _import(tmp_path, _stage(tmp_path / "pc.usda", 1.0, body))
+    drawn = {o["prim"]: o for o in scene["objects"]}
+    named = {d["prim"] for d in scene["not_imported"]}
+    assert "/W/P/C" in drawn
+    xs = [v[0] for v in _verts(scene["_dir"], drawn["/W/P/C"])]
+    assert min(xs) == pytest.approx(2.0) and max(xs) == pytest.approx(4.0)
+    assert ("/W/P" in drawn) != ("/W/P" in named)  # 4.2 names it, a Blender meshing planes draws it
+
+
+def test_a_stage_without_a_start_time_code_is_read_at_time_0(tmp_path):
+    """As USD reads it; Blender's first frame is 1, where the mesh would be at x = 1."""
+    usd = tmp_path / "t0.usda"
+    usd.write_text(
+        """#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "W"
+{
+    def Mesh "M"
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        double3 xformOp:translate.timeSamples = {0: (0, 0, 0), 10: (10, 0, 0)}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+"""
+    )
+    scene = _import(tmp_path, usd)
+    (entry,) = scene["objects"]
+    assert min(v[0] for v in _verts(scene["_dir"], entry)) == pytest.approx(0.0, abs=1e-6)

@@ -788,7 +788,7 @@ def passes(name, ob, size, suffix="", texels_per_m=0.0):
     # buried, only unused.
     buried = (near.mean(2) < BURIED_OPEN) & (out["normal"].sum(2) > 0)
     t["buried_filled" + suffix] = islands.fill_buried(
-        [out["light"], out["direct"], out["ao"]], buried, BURIED_ROUNDS
+        [out["light"], out["direct"], out["ao"]], buried, BURIED_ROUNDS, out["normal"]
     )
     t["buried" + suffix] = round(time.time() - t0, 2)
     if SET["denoise"]:
