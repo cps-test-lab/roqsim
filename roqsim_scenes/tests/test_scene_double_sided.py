@@ -139,6 +139,21 @@ def test_a_twinned_obj_without_normals_is_refused_by_name(tmp_path):
     assert not dst.exists()
 
 
+@pytest.mark.parametrize(
+    "corners",
+    [
+        "v 0 0 0\nv 2 0 0\nv 0.5 0.5 0\nv 0 2 0\n",  # concave at its third corner
+        "v 0 0 0\nv 1 0 0\nv 1 1 0.2\nv 0 1 0\n",  # not flat
+    ],
+)
+def test_a_twinned_polygon_that_is_not_flat_and_convex_is_refused(tmp_path, corners):
+    """MuJoCo splits such a polygon along another diagonal than a fan from its first corner."""
+    src, dst = tmp_path / "a.obj", tmp_path / "b.obj"
+    src.write_text(corners + "vn 0 0 1\nf 1//1 2//1 3//1 4//1\n")
+    with pytest.raises(SystemExit, match=r"flat and convex.*a\.obj.*f 1//1 2//1 3//1 4//1"):
+        scene_to_mjcf.twin_obj(str(src), str(dst))
+
+
 def test_the_map_slices_each_face_once(tmp_path):
     from roqsim_scenes.cli import scene_to_map
 
