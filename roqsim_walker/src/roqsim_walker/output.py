@@ -78,8 +78,6 @@ class WalkerOutput(NavOutput):
     #: A person's half width, 0.23 m: the disc a walker is to an avoidance model. Its model's hips
     #: are 0.66 m across, wider than a person's.
     agent_radius = 0.23
-    #: A held walker turns on the spot towards where it will go (:meth:`hold`).
-    turns_in_hold = True
 
     def __init__(self, config: dict):
         super().__init__(config)
