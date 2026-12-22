@@ -542,3 +542,55 @@ def test_a_subset_listing_a_face_twice_does_not_overlap_itself(tmp_path):
     )
     scene = _import(tmp_path, _stage(tmp_path / "d.usda", 1.0, body))
     assert scene["overlapping_subsets"] == []
+
+
+def test_a_point_instancer_inside_an_instance_is_named_and_not_drawn(tmp_path):
+    """The instance is made a plain prim first, so the instancer in it is found and left out."""
+    proto = _QUAD.format(name="Tree", api="", extra="").replace("\n    ", "\n                ")
+    body = (
+        """
+    class Xform "Asset"
+    {
+        def PointInstancer "Trees"
+        {
+            point3f[] positions = [(0, 0, 0), (10, 0, 0)]
+            int[] protoIndices = [0, 0]
+            rel prototypes = </W/Asset/Trees/Protos/Tree>
+            def Scope "Protos"
+            {"""
+        + proto
+        + """
+            }
+        }
+    }
+    def Xform "Inst" (instanceable = true
+        prepend references = </W/Asset>)
+    {
+    }"""
+        + _QUAD.format(name="Q", api="", extra="")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "ipi.usda", 1.0, body))
+    assert [o["prim"] for o in scene["objects"]] == ["/W/Q"]
+    assert scene["point_instancers"] == [{"prim": "/W/Inst/Trees", "instances": 2}]
+
+
+def test_a_shader_naming_no_mdl_module_is_not_taken_for_mdl(tmp_path):
+    body = """
+    def Scope "Looks"
+    {
+        def Material "Bare"
+        {
+            token outputs:mdl:surface.connect = </W/Looks/Bare/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                token outputs:out
+            }
+        }
+    }""" + _QUAD.format(
+        name="Q", api='prepend apiSchemas = ["MaterialBindingAPI"]', extra=_bind("Bare")
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "bare.usda", 1.0, body))
+    (q,) = scene["objects"]
+    assert "mdl" not in q and q["rgba_from"] == "default" and q["material"] == "Bare"
+    assert "MDL material" not in scene["_log"]
