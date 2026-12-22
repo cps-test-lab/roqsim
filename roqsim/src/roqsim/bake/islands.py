@@ -210,36 +210,50 @@ def fill_buried(maps: list[np.ndarray], buried: np.ndarray, rounds: int) -> int:
     neighbours, ring by ring from the valid texels inward, *rounds* rings at most; returns how many
     were filled. A texel is buried where its sample point lies under a surface: its value is the
     darkness there, which none of the surface it stands for shows. One out of reach of every valid
-    texel keeps its value: it lies under a covering too large to be seen past."""
-    valid = ~np.asarray(buried, bool)
-    h, w = valid.shape
+    texel keeps its value: it lies under a covering too large to be seen past.
+
+    Only the buried texels and their eight neighbours are visited: the memory and the time grow with
+    the buried texels, not with the map."""
+    buried = np.asarray(buried, bool)
+    h, w = buried.shape
+    flat = np.flatnonzero(buried)  # sorted: a buried texel's place in it by searchsorted
+    if not len(flat):
+        return 0
+    done = np.zeros(len(flat), bool)  # filled in an earlier ring
+    ys, xs = np.divmod(flat, w)
+    offsets = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
     filled = 0
     for _ in range(rounds):
-        todo = ~valid
-        if not todo.any():
+        todo = np.flatnonzero(~done)
+        if not len(todo):
             break
-        count = np.zeros((h, w))
-        sums = [np.zeros(m.shape, np.float64) for m in maps]
-        pad = np.pad(valid, 1)
-        padded = [np.pad(m, ((1, 1), (1, 1), (0, 0))) for m in maps]
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == dx == 0:
-                    continue
-                n = pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
-                count += n
-                for s, p in zip(sums, padded, strict=True):
-                    s += p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] * n[..., None]
-        ring = todo & (count > 0)
+        count = np.zeros(len(todo))
+        sums = [np.zeros((len(todo), m.shape[2]), np.float64) for m in maps]
+        for dy, dx in offsets:
+            ny, nx = ys[todo] + dy, xs[todo] + dx
+            inside = (ny >= 0) & (ny < h) & (nx >= 0) & (nx < w)
+            ny, nx = np.where(inside, ny, 0), np.where(inside, nx, 0)
+            # valid: not buried, or buried and filled in an earlier ring
+            under = buried[ny, nx]
+            at = np.clip(np.searchsorted(flat, ny * w + nx), 0, len(flat) - 1)
+            valid = inside & (~under | done[at])
+            count += valid
+            for acc, m in zip(sums, maps, strict=True):
+                acc += m[ny, nx].astype(np.float64) * valid[:, None]
+        ring = count > 0
         if not ring.any():
             break
-        for m, s in zip(maps, sums, strict=True):
-            m[ring] = (s[ring] / count[ring][:, None]).astype(m.dtype)
-        valid |= ring
-        filled += int(ring.sum())
+        rows = todo[ring]
+        for acc, m in zip(sums, maps, strict=True):
+            m[ys[rows], xs[rows]] = (acc[ring] / count[ring][:, None]).astype(m.dtype)
+        done[rows] = True
+        filled += len(rows)
     return filled
 
 
+#: The least cosine between two normals that face the same way: a texel's and its face's, a
+#: borrowing face's and its lender's.
+SAME_SIDE = 0.8
 #: The cell sides, in metres, a face holding no texel of its own looks for a lender in, finest first;
 #: the last is the farthest a lender may be.
 BORROW_REACH = (1e-3, 2e-3, 4e-3, 8e-3, 16e-3, 32e-3)
@@ -248,11 +262,18 @@ _BORROW_CHUNK = 1 << 21
 
 
 def _nearest_within(
-    src: np.ndarray, src_part: np.ndarray, dst: np.ndarray, dst_part: np.ndarray, h: float
+    src: np.ndarray,
+    src_part: np.ndarray,
+    dst: np.ndarray,
+    dst_part: np.ndarray,
+    h: float,
+    src_n: np.ndarray | None = None,
+    dst_n: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per point of *dst*, the nearest point of *src* of its part among the 27 cells of side *h*
     round it, and its distance (-1 and inf where there is none). A nearest found within *h* is the
-    nearest of all: a nearer one would lie in those cells.
+    nearest of all: a nearer one would lie in those cells. With unit normals *src_n* and *dst_n*,
+    only a point of *src* whose normal agrees with the *dst* point's (:data:`SAME_SIDE`) counts.
 
     Candidate pairs are compared at most :data:`_BORROW_CHUNK` at a time, however many share a cell.
     A cell is keyed by its part and its place in one int64; parts are taken in groups small enough
@@ -293,13 +314,16 @@ def _nearest_within(
                     k = key(cell_dst[d_sel] + [dx, dy, dz], dp[d_sel])
                     first = np.searchsorted(ordered, k, "left")
                     count = np.searchsorted(ordered, k, "right") - first
-                    _nearest_pairs(src, dst, order, d_sel, first, count, best, dist)
+                    _nearest_pairs(src, dst, order, d_sel, first, count, best, dist, src_n, dst_n)
     return best, dist
 
 
-def _nearest_pairs(src, dst, order, d_sel, first, count, best, dist) -> None:
+def _nearest_pairs(
+    src, dst, order, d_sel, first, count, best, dist, src_n=None, dst_n=None
+) -> None:
     """Lower *best*/*dist* of each point ``d_sel[i]`` over its ``count[i]`` candidates
-    ``order[first[i]:first[i] + count[i]]``, the pairs taken :data:`_BORROW_CHUNK` at a time."""
+    ``order[first[i]:first[i] + count[i]]``, the pairs taken :data:`_BORROW_CHUNK` at a time; with
+    normals, only the candidates whose normal agrees with the point's."""
     cum = np.cumsum(count)
     total = int(cum[-1]) if len(cum) else 0
     for a in range(0, total, _BORROW_CHUNK):
@@ -308,12 +332,14 @@ def _nearest_pairs(src, dst, order, d_sel, first, count, best, dist) -> None:
         cand = order[first[i] + pair - (cum[i] - count[i])]
         who = d_sel[i]
         d = np.linalg.norm(src[cand] - dst[who], axis=1)
+        if src_n is not None:
+            d[np.einsum("ij,ij->i", src_n[cand], dst_n[who]) <= SAME_SIDE] = np.inf
         o = np.lexsort((d, who))  # by point, then distance: the first of each point is its nearest
         who, cand, d = who[o], cand[o], d[o]
         head = np.ones(len(who), bool)
         head[1:] = who[1:] != who[:-1]
         who, cand, d = who[head], cand[head], d[head]
-        better = d < dist[who]
+        better = d < dist[who]  # an infinite distance, a lender facing elsewhere, is never better
         best[who[better]], dist[who[better]] = cand[better], d[better]
 
 
@@ -332,9 +358,10 @@ def borrow_texels(
     island the bake's margin extends. A face stands on its own where the texel at its middle is
     written with its own normal (*normal*, per face). One narrower than a texel (a sliver round a
     hole, a thread's flank) may stand on another surface's texel, or on none baked. It takes the
-    light of the nearest face of its part that stands, by their middles, within the last of
-    :data:`BORROW_REACH` (32 mm), all its corners on the centre of the texel at that face's middle; one
-    with none that near keeps its own. A lender
+    light of the nearest face of its part that stands and faces its way (:data:`SAME_SIDE`), by
+    their middles, within the last of :data:`BORROW_REACH` (32 mm), all its corners on the centre of
+    the texel at that face's middle; one with none that near keeps its own: a face across a fold
+    sees other light. A lender
     found by shared corners alone would miss the many CAD meshes whose patches share none. *part*
     is per face; a face of another part does not lend, as its material is not this one's."""
     uv = np.array(uv, dtype=np.float64, copy=True)
@@ -350,7 +377,7 @@ def borrow_texels(
     face_n = face_n / np.maximum(np.linalg.norm(face_n, axis=1, keepdims=True), 1e-12)
     texel_n = 2.0 * texel - 1.0
     texel_n /= np.maximum(np.linalg.norm(texel_n, axis=1, keepdims=True), 1e-12)
-    stands = (texel.sum(1) > 0) & ((texel_n * face_n).sum(1) > 0.8)
+    stands = (texel.sum(1) > 0) & ((texel_n * face_n).sum(1) > SAME_SIDE)
     point = (cell + 0.5) / size  # the centre of the texel at each face's middle
     lender = np.flatnonzero(stands)
     todo = np.flatnonzero(~stands)
@@ -360,7 +387,9 @@ def borrow_texels(
     for h in BORROW_REACH:
         if not len(todo):
             break
-        near, d = _nearest_within(mid[lender], part[lender], mid[todo], part[todo], h)
+        near, d = _nearest_within(
+            mid[lender], part[lender], mid[todo], part[todo], h, face_n[lender], face_n[todo]
+        )
         found = d <= h  # the nearest of all, within h
         faces, chosen = todo[found], lender[near[found]]
         uv[faces] = point[chosen][:, None, :]

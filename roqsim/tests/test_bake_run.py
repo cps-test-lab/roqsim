@@ -215,6 +215,30 @@ def test_a_layout_made_before_texels_were_kept_apart_is_not_reused(fake_blender,
     ]
 
 
+def test_a_layout_taken_over_keeps_the_earlier_bakes_faces_shrunk(fake_blender, tmp_path):
+    """The faces shrunk are counted where the layout is made; one taken over keeps that count."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["shell"]["times"]["faces_shrunk"] = 7  # as the earlier layout counted
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    assert summary["faces_shrunk"]["shell"] == 7
+    again = json.loads(path.read_text())
+    assert again["faces_shrunk"]["shell"] == 7
+    assert again["entities"]["shell"]["times"]["faces_shrunk"] == 7
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
@@ -1250,3 +1274,32 @@ def test_faces_laid_out_apart_in_a_settling_round_are_counted(tmp_path, monkeypa
     entry = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["P"]
     assert entry["times"]["capped"] == entry["size"]
     assert entry["times"]["faces_overlapping"] == entry["triangles"]
+
+
+def test_a_two_sided_floor_is_pushed_apart_across_the_maps_its_sides_lie_in(tmp_path):
+    """A two-sided sheet on the floor: its top is the floor's light map, its underside the
+    shell's; Blender still gets the two sides apart."""
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _SHEET, 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="sheet" type="mesh" mesh="sheet" pos="0 -1 0" contype="0" '
+        'conaffinity="0"/>',
+        1,
+    )
+    world = write_world(tmp_path, xml=xml)
+    engine, plugin = _plugin(world)
+    try:
+        export = plugin.analysis.export
+        run.write_work(plugin.analysis, tmp_path / "work")
+    finally:
+        engine.shutdown()
+    index = [i for i, r in enumerate(export.geoms) if r.name == "sheet"][0]
+    heights = {}
+    for name in ("floor", "shell"):
+        mine = export.entities[name].geom == index
+        assert mine.any(), f"no side of the sheet in {name}"
+        baked = np.load(tmp_path / "work" / "entities" / f"{name}.npz")["pos"][mine]
+        heights[name] = sorted(np.unique(np.round(baked[..., 2], 6)))
+    assert heights == {"floor": [0.0005], "shell": [-0.0005]}
