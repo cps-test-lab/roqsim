@@ -895,36 +895,12 @@ rather than going round where it happened to be. ``recovery`` is separate again,
 is wedged rather than merely blocked.
 Waiting for traffic is not being wedged: the probe holding a mover, its model holding it back for
 another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it wants,
-not only a wall), the probe slowing or holding it to let a crosser go first (``margin``), and a
-mover standing to look along its way before it sets off (below) are all waiting. One rule for
-all of them. Without ``reroute`` a mover that waits never recovers, however long it waits: its
-progress clock is rebased for as long as it waits, as a mover that promised its path is never
-talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
+not only a wall), and the probe slowing or holding it to let a crosser go first (``margin``) are all
+waiting. One rule for all of them. Without ``reroute`` a mover that waits never recovers, however
+long it waits: its progress clock is rebased for as long as it waits, as a mover that promised its
+path is never talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
 not count toward ``stuck_time`` for that long, after which what it waits for may stand there for
 good and recovery is how it gets round.
-
-A mover that perceives and is steered by a model **looks before it sets off** after its model held
-it or pushed it aside. A model that keeps moving an agent it holds (``AvoidanceModel.drifts_held``:
-``orca``) drifts it, and it faces where it drifts, which can turn its back on what it gave way to
-for longer than ``memory``; neither its model nor its probe gives way to what it does not perceive.
-So once the model lets it go, it goes only along a way that has been in its view for ``reaction``,
-the time a thing there needs to be perceived: a way it has not seen along it turns to on the spot,
-and the time restarts whenever the way leaves the view, as a person turns and looks before stepping
-off. The way is in view when the path its body sweeps is: within ``fov`` of its heading less that
-path's angular half width where it would stand short of a thing (``atan(width / 2 / stop_gap)``, 37
-degrees for a walker). A push aside is the model turning its way more than ``fov`` less that half
-width (38 degrees for a walker) from its route's while something it perceives is within the
-probe's ``lookahead`` plus its width; a wall alone pushes nothing. A way it already sees as it is
-let go, it takes at once, and having gone along it, it goes as before until it is held or pushed
-again: at its corners, with nobody near, it never looks. While a thing it
-perceives comes at it, it does not stand to look: its model answers for it. A look that has gone on
-as long as ``memory`` becomes a hold, said once as a warning and the event ``look_held``; it is a
-wait like the others (above), which ``reroute`` bounds at ``yield_time``, and the mover never walks
-off along a way it has not seen. Only a mover whose output turns it on the spot while it holds does
-so (``NavOutput.turns_in_hold``: the ``walker``); a ``mocap`` or ``drive`` mover, which holds still,
-goes as before, as do a mover on its route, one steered by ``give_way``, which holds a held agent
-still, and one backing off in a recovery. A ``fov`` no wider than that half width would never show
-it a way, and is refused when the world loads.
 
 ``steer`` names the local model, resolved from the ``roqsim_nav.avoidance`` registry -- ORCA is one
 implementation, RVO2's solve ported to Python, walls included. Every mover joins the model whether or not it
