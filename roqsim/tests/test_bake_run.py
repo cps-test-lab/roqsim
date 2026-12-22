@@ -618,3 +618,62 @@ def test_the_light_is_baked_on_every_corner_where_it_is(tmp_path):
     assert len(np.unique(np.round(distinct.astype(np.float64), 5), axis=0)) < len(distinct)
     # ... and the baked mesh has every corner where it is.
     assert {tuple(c) for c in distinct} <= {tuple(v) for v in baked}
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_every_entity_occluder_and_emitter_is_in_the_scene_where_it_is(tmp_path):
+    """Baking the floor alone, the shell around it, an occluder and an emitter cast and bounce its
+    light: each holds its corners where they are, the two 5 um apart among them."""
+    import os
+    import subprocess
+
+    from test_bake_export import room
+
+    fine = _FINE.replace('name="fine"', 'name="{n}"')
+    xml = room().replace(
+        "<asset>",
+        "<asset>"
+        + fine.format(n="fine")
+        + fine.format(n="fine_occ")
+        + fine.format(n="fine_glow")
+        + '<material name="fine_lamp" emission="1" rgba="1 1 1 1"/>',
+        1,
+    )
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="fine" type="mesh" mesh="fine" pos="-0.000002 -1.0000015 0.5"/>'
+        '<body name="fine_arm" pos="0.5 0.5 0.5"><joint name="fine_hinge" type="hinge"/>'
+        '<geom name="fine_occ" type="mesh" mesh="fine_occ" pos="-0.000002 -0.0000015 0"/></body>'
+        '<geom name="fine_glow" type="mesh" mesh="fine_glow" material="fine_lamp" '
+        'pos="-0.500002 0.4999985 2.0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        work = tmp_path / "work"
+        run.write_work(plugin.analysis, work)
+    finally:
+        engine.shutdown()
+    (tmp_path / "driver.py").write_text(_DUMP_AT_EXIT)
+    exe, _version = find_blender()
+    env = dict(os.environ, BAKE_SCRIPT=run.blender_script(), BAKE_DUMP=str(tmp_path / "dump.json"))
+    cmd = [exe, "-b", "--factory-startup", "--python", str(tmp_path / "driver.py"), "--"]
+    cmd += ["--work", str(work), "--out", str(tmp_path / "out"), "--entities", "floor"]
+    proc = subprocess.run(cmd + ["--threads", "2"], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    dumped = json.loads((tmp_path / "dump.json").read_text())
+    sources = {
+        "shell": work / "entities" / "shell.npz",
+        "occluders": work / "occluders.npz",
+        "emitters": work / "emitters.npz",
+    }
+    for name, path in sources.items():
+        corners = np.load(path)["pos"].reshape(-1, 3).astype(np.float32)
+        distinct = np.unique(corners, axis=0)
+        welded = np.unique(np.round(distinct.astype(np.float64), 5), axis=0)
+        assert len(welded) < len(distinct), f"{name}: no two corners the weld makes one"
+        held = {tuple(v) for v in np.array(dumped[name], np.float32)}
+        assert {tuple(c) for c in distinct} <= held, f"{name}: a corner moved"
