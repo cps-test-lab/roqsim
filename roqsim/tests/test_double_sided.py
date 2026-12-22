@@ -87,3 +87,35 @@ def test_a_double_sided_ceiling_taken_off_is_left_out():
     CeilingPlugin({"above_z": 2.5, "keep": False}).build(spec, SimContext(config={}))
     m = spec.compile()
     assert ds.geoms(m) == {mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "wall")}
+
+
+#: A static tetrahedron drawn from both sides: its four faces, then their twins, named so.
+_TWINNED = """
+<mujoco>
+  <asset>
+    <mesh name="t" inertia="shell" vertex="0 0 0  1 0 0  0 1 0  0 0 1"
+          face="0 2 1  0 1 3  0 3 2  1 2 3  1 2 0  3 1 0  2 3 0  3 2 1"/>
+  </asset>
+  <custom><text name="roqsim:double_sided" data='["t"]'/></custom>
+  <worldbody><geom name="t" type="mesh" mesh="t"/></worldbody>
+</mujoco>
+"""
+
+
+def test_the_mesh_export_takes_each_face_once():
+    from roqsim.export_mesh import MeshExporter
+
+    exporter = MeshExporter(mujoco.MjModel.from_xml_string(_TWINNED))
+    exporter.collect()
+    assert len(exporter.merge(1.0)["faces"]) == 4
+
+
+def test_the_urdf_export_writes_each_face_once(tmp_path):
+    import struct
+
+    from roqsim.export_urdf import _write_stl
+
+    m = mujoco.MjModel.from_xml_string(_TWINNED)
+    _write_stl(m, 0, tmp_path / "t.stl")
+    (count,) = struct.unpack("<I", (tmp_path / "t.stl").read_bytes()[80:84])
+    assert count == 4

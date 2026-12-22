@@ -393,3 +393,18 @@ def test_a_small_island_scaled_up_does_not_lift_the_large_faces_density():
     area = np.array([0.5, 0.5e-4])
     d = islands.reached_density(uv, area, size, np.ones(2, bool))
     assert d == pytest.approx((0.5 * 5 + 0.5e-4 * 1000) / 0.50005, rel=1e-6)
+
+
+def test_two_large_faces_in_one_box_are_checked_in_bounded_memory():
+    """Two halves of a 2048 map sharing their diagonal: 4 M centres in their common box, taken a
+    block at a time; along the edge they share, no centre lies in both."""
+    import tracemalloc
+
+    uv = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], [[1.0, 1.0], [0.0, 1.0], [1.0, 0.0]]])
+    tracemalloc.start()
+    try:
+        shared = islands.shares_texels(uv, 2048, np.array([0, 1]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert shared.tolist() == [False, False] and peak < 100e6

@@ -127,3 +127,23 @@ def test_the_twinned_obj_fans_polygons_and_reads_relative_indices(tmp_path):
         "f 4//2 3//2 1//2",
     ]
     assert "vn -0.0 -0.0 -1.0" in dst.read_text().splitlines()
+
+
+def test_the_map_slices_each_face_once(tmp_path):
+    from roqsim_scenes.cli import scene_to_map
+
+    (tmp_path / "t.xml").write_text(
+        """<mujoco>
+  <asset>
+    <mesh name="t" inertia="shell" vertex="0 0 0  1 0 0  0 1 0  0 0 1"
+          face="0 2 1  0 1 3  0 3 2  1 2 3  1 2 0  3 1 0  2 3 0  3 2 1"/>
+  </asset>
+  <custom><text name="roqsim:double_sided" data='["t"]'/></custom>
+  <worldbody><geom name="t" type="mesh" mesh="t"/></worldbody>
+</mujoco>
+"""
+    )
+    world = tmp_path / "world.yaml"
+    world.write_text(f"sim:\n  world: {tmp_path / 't.xml'}\n")
+    tris, _, _, _ = scene_to_map._load_world(str(world))
+    assert sum(len(faces) for _, faces in tris) == 4
