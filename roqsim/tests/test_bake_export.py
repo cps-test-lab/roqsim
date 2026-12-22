@@ -441,3 +441,13 @@ def test_a_finely_tessellated_rod_is_searched_in_bounded_memory():
     finally:
         tracemalloc.stop()
     assert np.array_equal(out, tri) and peak < 300e6
+
+
+def test_two_faces_facing_away_a_gap_apart_are_not_one_sheet():
+    """A slab's top and bottom 0.4 mm apart: two surfaces, each lit as it is, not pushed."""
+    from roqsim.bake.export import separate_sheets
+
+    up = np.array([[0.0, 0.0, 0.4e-3], [1.0, 0.0, 0.4e-3], [0.0, 1.0, 0.4e-3]])
+    down = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])[::-1]
+    tri = np.stack([up, down])
+    assert np.array_equal(separate_sheets(tri), tri)
