@@ -175,7 +175,8 @@ What is baked, what moves
   sides, like a prop, each face once: a twin baked as well would share its face's texels. Each face
   keeps the brighter side, and the baked mesh draws both windings on that one texel, so its two sides
   show the same light. On a shell or floor map only such a geom's faces may take their back; the
-  rest of the map keeps its front.
+  rest of the map keeps its front. In the baked world it is drawn by a visual of its own, never a
+  merged mesh, named double-sided as the geom is, so an export takes each face once.
 - **Glass** (a static geom with alpha below 1) is neither: light passes it, and it is drawn as it is.
 - A geom the world no longer has (a ceiling opened by ``ceiling``, ``roqsim render --no-ceiling``) does
   not make the bake stale: the rest is drawn baked, recorded as ``bake_partial``.
