@@ -194,18 +194,8 @@ def test_sky_given_replaces_the_rules_and_makes_the_bake_stale():
     assert fp.compare(default.fingerprint, same.fingerprint)["status"] == "fresh"
 
 
-def test_a_default_lit_bake_recorded_before_the_sky_was_a_radiance_stays_fresh():
-    """Its record says 0.05, which Blender's grey world baked as 0.0025, the default's sky now."""
-    now = analysed(room(panel=False, lamp=False))
-    old = {k: v for k, v in now.fingerprint["lights"].items() if k != "sky_unit"}
-    before = {**now.fingerprint, "lights": {**old, "sky": 0.05}}
-    assert fp.compare(before, now.fingerprint)["status"] == "fresh"
-    other = {**now.fingerprint, "lights": {**old, "sky": 0.2}}
-    assert fp.compare(other, now.fingerprint)["status"] == "stale"
-
-
 def test_a_bake_given_the_sky_of_0_05_stays_fresh():
-    """A record that says its unit is read as it is: 0.05 given is 0.05, not an old default's."""
+    """A sky given is recorded as it is, and compared as it is."""
     given = analysed(room(panel=False, lamp=False), sky=0.05)
     assert given.fingerprint["lights"]["sky"] == 0.05
     assert fp.compare(given.fingerprint, given.fingerprint)["status"] == "fresh"
@@ -493,3 +483,13 @@ def test_two_faces_facing_away_a_gap_apart_are_not_one_sheet():
     down = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])[::-1]
     tri = np.stack([up, down])
     assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_record_of_another_sky_is_stale_whatever_its_value():
+    """No record is read as another: one of sky 0.05 with the default light is stale against the
+    default's 0.0025, as any other sky is."""
+    now = analysed(room(panel=False, lamp=False))
+    lights = {k: v for k, v in now.fingerprint["lights"].items() if k != "sky_unit"}
+    for sky in (0.05, 0.2):
+        before = {**now.fingerprint, "lights": {**lights, "sky": sky}}
+        assert fp.compare(before, now.fingerprint)["status"] == "stale"

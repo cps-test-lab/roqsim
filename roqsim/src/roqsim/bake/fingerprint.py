@@ -111,7 +111,6 @@ def _light_record(light: dict) -> dict:
         "rule": light["rule"],
         "lights": light["lights"],
         "sky": light["sky"],
-        "sky_unit": SKY_UNIT,
         "emitters": [
             {k: e[k] for k in ("geom", "strength_w_m2", "colour")} for e in light["emitters"]
         ],
@@ -126,24 +125,6 @@ def _close(a, b) -> bool:
     if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
         return abs(float(a) - float(b)) <= ABS_TOL + REL_TOL * abs(float(b))
     return a == b
-
-
-#: What a light record's sky is in. A record without it was made before the sky was a radiance.
-SKY_UNIT = "W/(m2 sr)"
-#: The default light's sky as such a record holds it, and the radiance it was baked with: Blender's
-#: world was a 0.05 grey, so a strength of 0.05 gave 0.0025.
-_OLD_DEFAULT_SKY, _BAKED_DEFAULT_SKY = 0.05, 0.0025
-
-
-def _as_baked(lights):
-    """*lights* as recorded, a record made before the sky was a radiance read as one: its default
-    light's sky as the radiance it was baked with. A record that says its unit is as it says."""
-    if not isinstance(lights, dict) or "sky_unit" in lights:
-        return lights
-    out = {**lights, "sky_unit": SKY_UNIT}
-    if lights.get("rule") == "default" and _close(lights.get("sky"), _OLD_DEFAULT_SKY):
-        out["sky"] = _BAKED_DEFAULT_SKY
-    return out
 
 
 def compare(stored: dict, current: dict) -> dict:
@@ -168,7 +149,7 @@ def compare(stored: dict, current: dict) -> dict:
         reasons.append(f"{len(added)} static geom(s) the bake does not have: {_few(added)}")
     if not _close(current.get("occluders"), stored.get("occluders")):
         reasons.append("what moves stands elsewhere at reset (its shadow is in the bake)")
-    if not _close(current.get("lights"), _as_baked(stored.get("lights"))):
+    if not _close(current.get("lights"), stored.get("lights")):
         reasons.append("the lights differ")
     if current.get("settings") != stored.get("settings"):
         diff = sorted(
