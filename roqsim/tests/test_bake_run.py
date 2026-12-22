@@ -207,6 +207,30 @@ def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender
     assert sorted(summary["uv_reused"]) == ["floor", "shell"]
 
 
+def test_a_layout_taken_over_keeps_the_earlier_bakes_faces_shrunk(fake_blender, tmp_path):
+    """The faces shrunk are counted where the layout is made; one taken over keeps that count."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["shell"]["times"]["faces_shrunk"] = 7  # as the earlier layout counted
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    assert summary["faces_shrunk"]["shell"] == 7
+    again = json.loads(path.read_text())
+    assert again["faces_shrunk"]["shell"] == 7
+    assert again["entities"]["shell"]["times"]["faces_shrunk"] == 7
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
