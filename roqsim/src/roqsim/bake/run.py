@@ -744,6 +744,11 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
             for k in keys
         ):
             continue
+        times = entry.get("times", {})
+        # A map at its cap is judged against what the cap holds of its area: laid out afresh where
+        # its bake did not record it.
+        if times.get("capped") and "texels_per_m_at_cap" not in times:
+            continue
         try:
             maps = read_entity(root, name, entry)
         except Exception:  # noqa: BLE001 - an unreadable old bake is laid out afresh
@@ -752,12 +757,17 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
             continue
         np.save(into / f"{name}.uv2.npy", maps.uv.astype(np.float32))
         # What the layout reached, said again by the bake that takes it over.
-        times = entry.get("times", {})
         carried = {"size": int(entry["size"])}
         carried.update(
             {
                 k: times[k]
-                for k in ("texels_per_m", "capped", "texels_per_m_at_cap", "faces_overlapping")
+                for k in (
+                    "texels_per_m",
+                    "capped",
+                    "texels_per_m_at_cap",
+                    "islands_before_packing",
+                    "faces_overlapping",
+                )
                 if k in times
             }
         )

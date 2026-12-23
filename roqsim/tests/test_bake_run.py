@@ -995,7 +995,8 @@ def test_a_light_map_at_a_worlds_cap_keeps_what_it_reached_and_says_so(tmp_path)
 def test_a_large_plain_prop_at_its_cap_by_area_alone_is_baked(tmp_path):
     """A prop of some 17 m² in a few large faces, at the preset's prop_cap: the cap holds far less of
     its area than the density asked, and its faces reach most of what it holds, so the bake keeps
-    the map rather than failing it, and records both."""
+    the map rather than failing it, and records both. Baked again, the layout is taken over; from a
+    bake that did not record what the cap holds, it is laid out afresh and baked."""
     from test_bake_export import room
 
     xml = room().replace('size="0.4 0.3 0.02" pos="0 0 0.7"', 'size="1.4 1.0 0.3" pos="0 0 0.7"', 1)
@@ -1013,6 +1014,20 @@ def test_a_large_plain_prop_at_its_cap_by_area_alone_is_baked(tmp_path):
     assert entry["size"] == times["capped"] == cap
     assert times["texels_per_m"] < tpm / 2 < tpm
     assert times["texels_per_m"] >= times["texels_per_m_at_cap"] / 2
+    record = tmp_path / "room.bake" / "bake.json"
+    for samples, recorded in ((2, True), (1, False)):
+        meta = json.loads(record.read_text())
+        if not recorded:
+            del meta["entities"]["P"]["times"]["texels_per_m_at_cap"]
+            record.write_text(json.dumps(meta))
+        engine, plugin = _plugin(write_world(tmp_path, xml=xml, samples=samples))
+        try:
+            summary = run.bake(plugin, device="cpu", jobs=1, work=tmp_path / f"again{samples}")
+        finally:
+            engine.shutdown()
+        assert ("P" in summary["uv_reused"]) is recorded
+        again = json.loads(record.read_text())["entities"]["P"]["times"]
+        assert again["texels_per_m_at_cap"] == times["texels_per_m_at_cap"]
 
 
 def test_the_density_a_failed_map_is_told_to_ask_for_holds():
