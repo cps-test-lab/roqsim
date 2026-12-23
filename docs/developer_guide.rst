@@ -62,6 +62,8 @@ serial path if a parallel run ever looks flaky:
    make test JOBS=6           # more workers, if there is memory for them
    make test JOBS=1           # serial; the fallback when a parallel run looks wrong
    make test-roqsim_sensors   # just one package, for the edit/run loop
+   make test SHARD=2/4        # the second of four parts, split by file, as CI runs them
+   make test-ros              # with ROS sourced: build ros2_ws and run only its tests
 
 ``make test`` tests the packages installed in ``.venv`` with everything they declare. A package that
 is not installed, or is installed without a requirement it declares (an image built without network,
