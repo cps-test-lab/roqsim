@@ -863,7 +863,9 @@ under deformation, and the export says so.
 states them in, and textures its compiled pixels, embedded in the file. A texture lands where MuJoCo draws it: a primitive carries MuJoCo's own
 texture coordinates for it, and a mesh without coordinates gets the ones MuJoCo generates, so a
 UV-less wall is tiled as in the simulator; ``texrepeat`` and ``texuniform`` scale them as MuJoCo
-does. A tint above 1 is multiplied into the image, since glTF's colour stops at 1. A cube or skybox
+does. A tint above 1 is multiplied into the image, since glTF's colour stops at 1. A material's
+``metallic`` and ``roughness`` are its glTF metalness and roughness; one that leaves them unset is not
+metallic and as rough as its ``shininess`` leaves it. A cube or skybox
 texture on a drawn geom is refused, naming the material. Every light fixed to its body is a
 ``KHR_lights_punctual`` light on its body's node (used, not required: a viewer without the extension
 brings its own); a light that tracks a body, the headlight and the skybox are not exported. A world's
