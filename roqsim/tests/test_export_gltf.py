@@ -807,6 +807,23 @@ def test_a_geoms_own_colour_wins_over_its_materials_as_mujoco_draws_it(tmp_path)
     assert tinted["pbrMetallicRoughness"]["baseColorFactor"] == [1.0, 0.0, 0.0, 1.0]
 
 
+def test_a_materials_metallic_and_roughness_are_its_gltf_ones(tmp_path):
+    """A material that sets them is exported with them; one that leaves them unset (MuJoCo's -1) is
+    not metallic and as rough as its shininess leaves it."""
+    xml = """<mujoco><asset>
+    <material name="chrome" metallic="1" roughness="0.2"/>
+    <material name="paint" shininess="0.3"/></asset><worldbody>
+    <geom name="c" type="sphere" size=".1" material="chrome"/>
+    <geom name="p" type="sphere" size=".1" material="paint" pos="1 0 0"/>
+    </worldbody></mujoco>"""
+    model, data = _compile(xml)
+    glb = _export(model, data, tmp_path)
+    chrome = _material_of(glb, "c")[0]["pbrMetallicRoughness"]
+    paint = _material_of(glb, "p")[0]["pbrMetallicRoughness"]
+    assert chrome["metallicFactor"] == 1.0 and chrome["roughnessFactor"] == pytest.approx(0.2)
+    assert paint["metallicFactor"] == 0.0 and paint["roughnessFactor"] == pytest.approx(0.7)
+
+
 def test_a_cube_texture_is_refused_by_name(tmp_path, capsys):
     xml = """<mujoco><asset>
     <texture name="cube" type="cube" builtin="checker" width="8" height="8" rgb1="1 0 0" rgb2="0 0 1"/>

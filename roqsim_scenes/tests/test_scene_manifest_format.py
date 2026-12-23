@@ -80,13 +80,14 @@ def test_the_blender_writer_stamps_the_same_pair():
     pair literally; this keeps its literals equal to the shared constants."""
     src = (Path(scene_to_mjcf.__file__).with_name("usd_to_scene.py")).read_text()
     assert re.search(rf'"format": "{re.escape(sm.FORMAT)}"', src)
-    # it writes no floor, and version 3 where an object is double-sided: the least version stating it
-    assert re.search(r'"version": MANIFEST_VERSION_DOUBLE_SIDED\s+if .*?\s+else 1', src, re.S)
+    # it writes no floor, and the least version stating its objects' keys
     assert '"floor"' not in src
-    m = re.search(r"^MANIFEST_VERSION_DOUBLE_SIDED = (\d+)$", src, re.M)
-    assert m and int(m.group(1)) == min(
-        v for v, k in sm._OBJECT_KEYS_ADDED_IN.items() if "double_sided" in k
-    )
+    for const, key in (("DOUBLE_SIDED", "double_sided"), ("PBR", "pbr_from")):
+        assert re.search(rf"\[MANIFEST_VERSION_{const} for e in entries if \"{key}\" in e\]", src)
+        m = re.search(rf"^MANIFEST_VERSION_{const} = (\d+)$", src, re.M)
+        assert m and int(m.group(1)) == min(
+            v for v, k in sm._OBJECT_KEYS_ADDED_IN.items() if key in k
+        )
 
 
 def test_a_double_sided_object_stamps_version_3_and_an_older_bake_refuses_it(tmp_path, monkeypatch):

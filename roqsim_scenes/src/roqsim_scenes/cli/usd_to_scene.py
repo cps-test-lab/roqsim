@@ -4,7 +4,7 @@ It runs inside Blender (4.1 or later, which ships a USD importer and the corner 
 ``roqsim`` starts Blender for it::
 
     roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name> \
-        [--unit-scale S] [--material-rgba NAME=R,G,B[,A]]
+        [--unit-scale S] [--material-rgba NAME=R,G,B[,A]] [--material-pbr NAME=METALLIC,ROUGHNESS]
 
 For each USD mesh prim, and each gprim defined by its parameters (a ``Cube``, ``Sphere``,
 ``Cylinder``, ``Cone``, ``Capsule``, ``Plane``, ...) that the running Blender turns into a mesh, it
@@ -47,6 +47,16 @@ gives a value (``OmniSurface``'s ``diffuse_reflection_color``, ``OmniPBR``'s
 ``--material-rgba`` names a material by prim name (every material of that name) or path; a name the
 stage does not hold is an error.
 
+How metallic and how rough a surface is goes with its colour: a ``UsdPreviewSurface``'s ``metallic``
+and ``roughness``, an MDL shader's own inputs for them (``OmniSurface``'s ``metalness`` and
+``specular_reflection_roughness``, ``OmniPBR``'s ``metallic_constant`` and
+``reflection_roughness_constant``), or ``--material-pbr`` for a material, which wins and names
+materials as ``--material-rgba`` does. The object carries each value the source authors
+(``metallic``, ``roughness``, where from in ``pbr_from``), held to 0..1 as a renderer reads it and
+named in the summary where it was not, and none it leaves to a fallback, to a texture or to a map
+``OmniPBR`` weighs in beside its constant; MuJoCo's classic renderer draws neither, its Filament
+renderer and a glTF export do.
+
 **Which prim a face is.** Blender's importer renames prims and merges a mesh into its parent, so the
 tool does not match by name: it imports the stage through a layer over it (written beside the output,
 removed after) that tags every face of every mesh with its prim and its index (``primvars:roqsim_prim``,
@@ -86,13 +96,31 @@ import sys
 # Default gray for a prim whose material carries no usable diffuse colour.
 _DEFAULT_RGBA = [0.7, 0.7, 0.72, 1.0]
 
-#: The scene manifest version that added an object's ``double_sided``
-#: (:mod:`roqsim_scenes.scene_manifest`, which Blender's Python cannot import; a test keeps them equal).
+#: The scene manifest versions that added an object's ``double_sided``, and its ``metallic``,
+#: ``roughness`` and ``pbr_from`` (:mod:`roqsim_scenes.scene_manifest`, which Blender's Python
+#: cannot import; a test keeps them equal).
 MANIFEST_VERSION_DOUBLE_SIDED = 3
+MANIFEST_VERSION_PBR = 4
 
 
 #: The diffuse colour inputs of the MDL shaders that have one, in the order they are tried.
 _MDL_COLOUR_INPUTS = ("diffuse_reflection_color", "diffuse_color_constant")
+#: Per surface term, its input on a ``UsdPreviewSurface`` and on the MDL shaders that have one
+#: (``OmniSurface``, ``OmniPBR``), in the order they are tried.
+_PREVIEW_PBR_INPUTS = {"metallic": ("metallic",), "roughness": ("roughness",)}
+_MDL_PBR_INPUTS = {
+    "metallic": ("metalness", "metallic_constant"),
+    "roughness": ("specular_reflection_roughness", "reflection_roughness_constant"),
+}
+#: An MDL constant a texture map stands beside, as ``OmniPBR`` has them: the map's input and the
+#: input weighing it. The constant is what is drawn only where no map is given or its weight is 0.
+_MDL_PBR_MAPS = {
+    "metallic_constant": ("metallic_texture", "metallic_texture_influence"),
+    "reflection_roughness_constant": (
+        "reflectionroughness_texture",
+        "reflection_roughness_texture_influence",
+    ),
+}
 
 
 def _argv() -> list[str]:
@@ -119,11 +147,12 @@ def stage_unit_scale(stage) -> float:
 
 
 def material_table(stage) -> dict[str, dict]:
-    """Each USD material by prim path: ``{"name", "mdl", "rgba"}``.
+    """Each USD material by prim path: ``{"name", "mdl", "rgba", "pbr"}``.
 
     ``mdl`` is the module of a material whose surface is an MDL shader, and ``rgba`` then that
     shader's own diffuse colour input, when it gives a value; for a ``UsdPreviewSurface``, ``rgba``
-    is its diffuse colour and opacity, ``None`` where an input gives no value to read.
+    is its diffuse colour and opacity, ``None`` where an input gives no value to read. ``pbr`` holds
+    the ``metallic`` and ``roughness`` the shader authors as values (:func:`_pbr`).
     """
     from pxr import Usd, UsdShade
 
@@ -132,10 +161,16 @@ def material_table(stage) -> dict[str, dict]:
         if not prim.IsA(UsdShade.Material):
             continue
         mat = UsdShade.Material(prim)
-        entry: dict = {"name": prim.GetName(), "mdl": None, "rgba": None}
+        entry: dict = {"name": prim.GetName(), "mdl": None, "rgba": None, "pbr": {}, "held": []}
         universal = mat.ComputeSurfaceSource()[0]
         if universal and universal.GetIdAttr().Get() == "UsdPreviewSurface":
             entry["rgba"] = _preview_rgba(universal)
+            # In the specular workflow a preview surface's metallic is not read: its specularColor is.
+            specular = _input_value(universal, "useSpecularWorkflow")
+            inputs = dict(_PREVIEW_PBR_INPUTS)
+            if specular not in (None, _NO_VALUE) and int(specular):
+                inputs.pop("metallic")
+            entry["pbr"], entry["held"] = _pbr(universal, inputs)
         else:
             # A shader is MDL by its MDL module, on the mdl output or the universal one, as
             # Omniverse writes it; one naming none is not taken for MDL.
@@ -150,6 +185,7 @@ def material_table(stage) -> dict[str, dict]:
                     if value is not None and value is not _NO_VALUE:
                         entry["rgba"] = [round(float(c), 4) for c in value] + [1.0]
                         break
+                entry["pbr"], entry["held"] = _pbr(shader, _MDL_PBR_INPUTS)
         table[str(prim.GetPath())] = entry
     return table
 
@@ -194,6 +230,41 @@ def _preview_rgba(shader) -> list[float] | None:
     c = (0.18, 0.18, 0.18) if c is None else c
     a = 1.0 if a is None else a
     return [round(float(v), 4) for v in c] + [round(float(a), 4)]
+
+
+def _pbr(shader, inputs: dict[str, tuple[str, ...]]) -> tuple[dict[str, float], list[str]]:
+    """The ``metallic`` and ``roughness`` *shader* authors as values, each from the first of its
+    *inputs* that gives one, and the terms held to 0..1 from outside it. A term left to the
+    shader's fallback, to a texture, or to a map that weighs in beside its constant is not there."""
+    out, held = {}, []
+    for term, names in inputs.items():
+        for name in names:
+            value = _input_value(shader, name)
+            if value is None or value is _NO_VALUE:
+                continue
+            if _mapped(shader, name):
+                break
+            value = float(value)
+            out[term] = round(min(max(value, 0.0), 1.0), 4)
+            if not 0.0 <= value <= 1.0:
+                held.append(f"{term} {value:g}")
+            break
+    return out, held
+
+
+def _mapped(shader, constant: str) -> bool:
+    """Whether a texture map weighs in beside *shader*'s *constant* (:data:`_MDL_PBR_MAPS`): a map
+    given, and a weight that is not authored 0."""
+    if constant not in _MDL_PBR_MAPS:
+        return False
+    texture, weight = _MDL_PBR_MAPS[constant]
+    given = _input_value(shader, texture)
+    if given is _NO_VALUE:
+        return True
+    if given is None or not getattr(given, "path", given):
+        return False
+    w = _input_value(shader, weight)
+    return w is None or w is _NO_VALUE or float(w) != 0.0
 
 
 def face_materials(mesh) -> tuple[list[str | None], list[int], list[str]]:
@@ -357,6 +428,14 @@ def hidden_meshes(stage) -> list[dict]:
     return out
 
 
+def _numbers(parts: list[str], option: str, form: str, item: str) -> list[float]:
+    """*parts* as numbers, or the option's own message naming *item*."""
+    try:
+        return [float(v) for v in parts]
+    except ValueError:
+        raise SystemExit(f"{option} wants {form}, not {item!r}") from None
+
+
 def parse_material_rgba(items: list[str]) -> dict[str, list[float]]:
     """``NAME=R,G,B[,A]`` (linear, 0..1) -> {NAME: [R, G, B, A]}."""
     out = {}
@@ -365,27 +444,43 @@ def parse_material_rgba(items: list[str]) -> dict[str, list[float]]:
         parts = value.split(",") if sep else []
         if not name or len(parts) not in (3, 4):
             raise SystemExit(f"--material-rgba wants NAME=R,G,B[,A], not {item!r}")
-        rgba = [float(v) for v in parts] + ([1.0] if len(parts) == 3 else [])
+        rgba = _numbers(parts, "--material-rgba", "NAME=R,G,B[,A]", item)
+        rgba += [1.0] if len(parts) == 3 else []
         if not all(0.0 <= v <= 1.0 for v in rgba):
             raise SystemExit(f"--material-rgba: each component is from 0 to 1, not {item!r}")
         out[name] = rgba
     return out
 
 
-def check_material_rgba(override: dict, table: dict) -> None:
-    """Every ``--material-rgba`` name is a material of the stage, by prim name or path."""
+def parse_material_pbr(items: list[str]) -> dict[str, dict[str, float]]:
+    """``NAME=METALLIC,ROUGHNESS`` (0..1) -> {NAME: {"metallic": M, "roughness": R}}."""
+    out = {}
+    for item in items:
+        name, sep, value = item.partition("=")
+        parts = value.split(",") if sep else []
+        if not name or len(parts) != 2:
+            raise SystemExit(f"--material-pbr wants NAME=METALLIC,ROUGHNESS, not {item!r}")
+        metallic, roughness = _numbers(parts, "--material-pbr", "NAME=METALLIC,ROUGHNESS", item)
+        if not (0.0 <= metallic <= 1.0 and 0.0 <= roughness <= 1.0):
+            raise SystemExit(f"--material-pbr: each value is from 0 to 1, not {item!r}")
+        out[name] = {"metallic": metallic, "roughness": roughness}
+    return out
+
+
+def check_material_names(override: dict, table: dict, option: str) -> None:
+    """Every name *option* gives is a material of the stage, by prim name or path."""
     known = {e["name"] for e in table.values()} | set(table)
     unknown = sorted(set(override) - known)
     if unknown:
         raise SystemExit(
-            f"--material-rgba names no material of the stage: {', '.join(unknown)} "
+            f"{option} names no material of the stage: {', '.join(unknown)} "
             f"(its materials: {', '.join(sorted({e['name'] for e in table.values()})) or 'none'})"
         )
 
 
-def _look(path: str | None, table: dict, override: dict) -> dict:
+def _look(path: str | None, table: dict, override: dict, pbr_override: dict | None = None) -> dict:
     """What a part bound to the material at *path* is drawn with: its ``rgba``, where that came
-    from, and its material."""
+    from, and its material; its ``metallic`` and ``roughness`` where stated or authored."""
     if path is None or path not in table:
         return {"rgba": list(_DEFAULT_RGBA), "rgba_from": "default"}
     info = table[path]
@@ -402,6 +497,11 @@ def _look(path: str | None, table: dict, override: dict) -> dict:
         look.update(rgba=info["rgba"], rgba_from="preview")
     else:
         look.update(rgba=list(_DEFAULT_RGBA), rgba_from="default")
+    stated_pbr = (pbr_override or {}).get(path, (pbr_override or {}).get(name))
+    if stated_pbr is not None:
+        look.update(stated_pbr, pbr_from="--material-pbr")
+    elif info.get("pbr"):
+        look.update(info["pbr"], pbr_from="mdl-input" if info["mdl"] else "preview")
     return look
 
 
@@ -656,8 +756,16 @@ def main() -> None:
         metavar="NAME=R,G,B[,A]",
         help="the colour a USD material is drawn with (linear 0..1); for an MDL material, its stand-in",
     )
+    ap.add_argument(
+        "--material-pbr",
+        action="append",
+        default=[],
+        metavar="NAME=METALLIC,ROUGHNESS",
+        help="how metallic and how rough a USD material is (0..1); for MDL, its stand-in",
+    )
     args = ap.parse_args(_argv())
     override = parse_material_rgba(args.material_rgba)
+    pbr_override = parse_material_pbr(args.material_pbr)
 
     stage = Usd.Stage.Open(os.path.abspath(args.input_usd))
     if args.unit_scale is None:
@@ -665,7 +773,8 @@ def main() -> None:
     else:
         unit_scale, unit_from = args.unit_scale, "--unit-scale"
     table = material_table(stage)
-    check_material_rgba(override, table)
+    check_material_names(override, table, "--material-rgba")
+    check_material_names(pbr_override, table, "--material-pbr")
     sides = double_sided_table(stage)
     hidden = hidden_meshes(stage)
 
@@ -728,7 +837,12 @@ def main() -> None:
             slug = _safe(part.name, used)
             rel = os.path.join("meshes", f"{slug}.obj")
             triangles = write_obj(os.path.join(args.out_dir, rel), part)
-            entry = {"name": slug, "mesh": rel, "prim": prim, **_look(mat, table, override)}
+            entry = {
+                "name": slug,
+                "mesh": rel,
+                "prim": prim,
+                **_look(mat, table, override, pbr_override),
+            }
             entry.update(triangles=triangles, collide=True)
             if sides.get(prim):
                 entry["double_sided"] = True
@@ -745,6 +859,9 @@ def main() -> None:
                 e["material_path"],
                 {"name": e["material"], "mdl": e["mdl"], "rgba": e["rgba"], "from": e["rgba_from"]},
             )
+            if "pbr_from" in e:
+                s["pbr"] = {k: e[k] for k in ("metallic", "roughness") if k in e}
+                s["pbr_from"] = e["pbr_from"]
             s["n"] = s.get("n", 0)
             s["n"] += 1
 
@@ -760,10 +877,13 @@ def main() -> None:
     # Python, which cannot import the package. A test keeps the two equal.
     manifest = {
         "format": "roqsim_scenes.scene_manifest",
-        # the least version stating it: an object's double_sided came with version 3
-        "version": MANIFEST_VERSION_DOUBLE_SIDED
-        if any("double_sided" in e for e in entries)
-        else 1,
+        # the least version stating it: an object's double_sided came with version 3, its metallic,
+        # roughness and pbr_from with version 4
+        "version": max(
+            [1]
+            + [MANIFEST_VERSION_DOUBLE_SIDED for e in entries if "double_sided" in e]
+            + [MANIFEST_VERSION_PBR for e in entries if "pbr_from" in e]
+        ),
         "name": args.scene_name,
         "source": os.path.basename(args.input_usd),
         "unit_scale": unit_scale,
@@ -784,7 +904,19 @@ def main() -> None:
         print(
             f"  MDL material {s['name']!r} ({s['mdl']}) cannot be carried: {s['n']} object(s) drawn "
             f"rgba {s['rgba']} ({s['from']})"
+            + (
+                "".join(f", {k} {v}" for k, v in s["pbr"].items()) + f" ({s['pbr_from']})"
+                if "pbr" in s
+                else ""
+            )
         )
+    for path, info in sorted(table.items()):
+        used = [e for e in entries if e.get("material_path") == path]
+        if info["held"] and any(e.get("pbr_from") != "--material-pbr" for e in used):
+            print(
+                f"  material {info['name']!r} authors {', '.join(info['held'])}, outside 0..1: "
+                "held to 0..1 as a renderer reads it"
+            )
     sided = sum(1 for e in entries if e.get("double_sided"))
     print(
         f"  {sided} of {len(entries)} object(s) are double-sided (doubleSided): scene-to-mjcf draws "

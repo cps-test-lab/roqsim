@@ -251,7 +251,11 @@ when the running Blender makes a mesh of it; one it does not is listed under `no
 connections lead; one a texture computes takes grey. A material whose surface is an MDL shader cannot
 be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given (a name or path the stage
 does not hold is an error), else the shader's own diffuse colour input, else grey, and the import
-names each such material and its stand-in. A mirrored mesh keeps its faces wound with their normals.
+names each such material and its stand-in. An object carries the `metallic` and `roughness` its
+material authors (a `UsdPreviewSurface`'s, or an `OmniSurface` or `OmniPBR` shader's own inputs),
+or those `--material-pbr NAME=METALLIC,ROUGHNESS` states; `scene-to-mjcf` puts them on its MuJoCo
+material, which the Filament renderer and a glTF export draw and the classic renderer does not.
+A mirrored mesh keeps its faces wound with their normals.
 Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under `hidden` in
 `scene.json`, and so are prims scaled to nothing, under `collapsed`. A `PointInstancer` is not
 imported; `scene.json` names it with its instance count, under `point_instancers`. An animated stage
@@ -408,7 +412,8 @@ other generated room inherits. It is authored, so a rebake reads it and never ov
 `materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (what
 keeps a soffit, which faces away from every lamp below it, from rendering near-black) / `specular`
 and `shininess` (0 to 1, MuJoCo's 0.5 when left out: lower them for a matt wall that otherwise
-glares round its openings). The
+glares round its openings) / `metallic` and `roughness` (0 to 1, unset when left out: drawn by the
+Filament renderer and a glTF export, not by MuJoCo's classic renderer). The
 `light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
 round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with
