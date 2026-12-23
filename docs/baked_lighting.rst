@@ -193,9 +193,18 @@ Where the light comes from
    down, and a dim sky: an overcast skylight.
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
-strength. ``lights`` as a list (``type: area|point|spot|sun`` with ``pos``, ``size``, ``dir``,
-``power_w``, ``spot_deg`` or ``strength``) replaces rules 2 and 3. Only the ratio between sources
-matters: one exposure per world puts the shell's lit walls at a fixed level.
+strength. ``lights`` as a list replaces rules 2 and 3. Each light has a ``type``, optionally a
+``name`` and a ``colour`` (linear RGB, no component below 0), and the keys its type reads:
+
+- ``area``: ``pos``, ``size``, ``power_w``; facing down and turned ``yaw_deg`` about its axis, or
+  aimed along ``dir``
+- ``point``: ``pos``, ``power_w``
+- ``spot``: ``pos``, ``dir``, ``spot_deg`` (1 to 180), ``power_w``
+- ``sun``: ``dir``, ``strength``
+
+Each key is checked when the world loads. A key the light's type does not read, and ``yaw_deg``
+beside ``dir``, are refused, naming the light and the key. Only the ratio between sources matters:
+one exposure per world puts the shell's lit walls at a fixed level.
 
 The bake, renderer-neutral
 --------------------------
