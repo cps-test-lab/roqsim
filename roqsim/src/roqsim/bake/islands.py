@@ -20,6 +20,9 @@ PACKING_LOSS = 1.4
 #: on a larger map, up to its class's cap (``prop_cap``, else ``map_cap``), where it keeps what it
 #: reaches and the bake says so.
 MIN_REACHED = 0.75
+#: The least fraction of the asked texels per metre a map at its cap may keep: under it the bake
+#: fails, naming the cap to raise or the density to ask for instead.
+MIN_KEPT = 0.5
 
 
 def uv_islands(vid: np.ndarray, uv: np.ndarray) -> np.ndarray:

@@ -22,7 +22,8 @@ panel), the lights -- and, per entity of ``--entities``:
    reach less than three quarters of the asked texels per metre (many small islands, whose least
    sizes and margins take more than their area), it is laid out again on a larger map, up to its
    class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
-   reached, and the bake says so, naming the map; it does not fail. Corners of one geom at
+   reached, and the bake says so, naming the map; under half the asked density the bake fails
+   instead, naming the cap to raise and the density it holds. Corners of one geom at
    one place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
    triangles, the layout carried back corner by corner; the scene itself, every entity, the
    occluders and the emitters, holds every corner at its exact position, welded only where corners
@@ -816,7 +817,8 @@ def bake_entity(ename):
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
-    cap = SET["prop_cap"] if spec["class"] == "props" else SET["map_cap"]
+    cap_key = "prop_cap" if spec["class"] == "props" else "map_cap"
+    cap = SET[cap_key]
     info, uv = laid_out_welded(
         ename,
         ob,
@@ -830,6 +832,16 @@ def bake_entity(ename):
         ),
     )
     size = info["size"]
+    asked = float(SET["texels_per_m"][spec["class"]])
+    kept = info.get("texels_per_m")
+    if info.get("capped") and kept is not None and kept < islands.MIN_KEPT * asked:
+        raise EntityError(
+            f"its light map is at its cap ({cap_key} {info['capped']} px) and its "
+            f"{info.get('islands_before_packing', info.get('islands', '?'))} UV islands reach "
+            f"{kept:g} texels/m of the {asked:g} asked, under {islands.MIN_KEPT:g} of it: raise "
+            f"baked_lighting's {cap_key}, or ask texels_per_m.{spec['class']} for no more than "
+            f"{kept / islands.MIN_KEPT:.0f}"
+        )
     t_uv = round(time.time() - t0, 2)
     np.save(OUT / f"{ename}.uv2.npy", uv)
     tpm = info.get("texels_per_m") or float(SET["texels_per_m"][spec["class"]])

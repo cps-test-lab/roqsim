@@ -55,6 +55,8 @@ schema)::
       texels_per_m: {}      # light-map resolution per class, over the preset: {shell, floor, props}
       samples: 0            # Cycles samples per texel, over the preset (0: the preset's)
       shrink_unseen: true   # a shell face nothing in the world sees is laid out at a twentieth
+      prop_cap: 0           # the most a prop's light map may be across, texels (0: the preset's)
+      map_cap: 0            # the most any other light map may be across, texels (0: the preset's)
       denoise: true         # Open Image Denoise over the passes
       lights: auto          # auto (fixtures, else MJCF lights, else the default) | a list of lights
       sky: 20               # a uniform white sky's radiance, W/(m² sr), lighting every face open
@@ -110,6 +112,22 @@ class BakedLightingPlugin(Plugin):
             doc="lay out shell faces nothing in the world faces at a twentieth (a world seen from "
             "inside); false for one seen from outside",
         ),
+        "prop_cap": Field(
+            int,
+            default=0,
+            minimum=0,
+            unit="texels",
+            doc="the most a prop's light map may be across (0: the preset's); a map at its cap "
+            "under half the asked texels per metre fails the bake",
+        ),
+        "map_cap": Field(
+            int,
+            default=0,
+            minimum=0,
+            unit="texels",
+            doc="the most any other light map may be across (0: the preset's); a shell larger "
+            "is split",
+        ),
         "lights": Field((str, list), default="auto", doc="auto, or a list of lights"),
         "sky": Field(
             float,
@@ -136,9 +154,16 @@ class BakedLightingPlugin(Plugin):
 
     def validate_config(self, config: dict) -> list[str]:
         from ..bake.lights import check_lights
-        from ..bake.settings import CLASSES
+        from ..bake.settings import CAP_MAX, CAP_MIN, CLASSES
 
         errors = []
+        for key in ("prop_cap", "map_cap"):
+            value = config.get(key) or 0
+            if value and (value % CAP_MIN or not CAP_MIN <= value <= CAP_MAX):
+                errors.append(
+                    f"{key}: a multiple of {CAP_MIN} from {CAP_MIN} to {CAP_MAX} texels, "
+                    f"or 0 for the preset's; not {value}"
+                )
         lights = config.get("lights", "auto")
         if isinstance(lights, str) and lights != "auto":
             errors.append(f"lights: 'auto' or a list of lights, not {lights!r}")
@@ -164,6 +189,8 @@ class BakedLightingPlugin(Plugin):
             samples=c.get("samples") or None,
             denoise=c.get("denoise", True),
             shrink_unseen=c.get("shrink_unseen", True),
+            prop_cap=c.get("prop_cap") or None,
+            map_cap=c.get("map_cap") or None,
         )
 
     def bake_dir(self, ctx: SimContext) -> Path:

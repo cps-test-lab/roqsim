@@ -148,6 +148,9 @@ The keys
        denoise: true       # Open Image Denoise (Blender's own)
        shrink_unseen: true # shell faces nothing in the world faces at a twentieth; false for a
                            #   world seen from outside
+       prop_cap: 0         # a prop's light map at most this across, texels (0: the preset's,
+                           #   default 512, high 1024); a multiple of 64 up to 16384
+       map_cap: 0          # any other light map at most this across (0: the preset's, 4096)
        lights: auto        # or a list of lights, below
        sky: 20             # a uniform white sky's radiance, W/(m² sr); left out: the rule's, below
        emitters: []        # [{match: "*/lamp_diffuser", strength_w_m2: 20.0, colour: [...], display_rgba: [...]}]
@@ -303,8 +306,10 @@ Limits
 - A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
   margins take more texels than its area. Its light map then grows past what its area asks until its
   faces reach three quarters of ``texels_per_m``, up to its class's cap (``prop_cap`` for a prop,
-  ``map_cap`` else, from the quality preset). At the cap it keeps the density it reached, and the bake
-  says so, naming the map, the density and the cap. ``bake.json`` records each map's size and the
+  ``map_cap`` else, from the quality preset, which a world sets over it). At the cap it keeps the
+  density it reached, and the bake says so, naming the map, the density and the cap. Under half of
+  ``texels_per_m`` the bake fails instead, naming the map, the density it holds and the cap: a world
+  raises the cap, or asks for the density it accepts. ``bake.json`` records each map's size and the
   texels per metre reached.
 - A shell face whose outward ray meets nothing -- a wall's outside, the ceiling's top -- is laid out at
   a twentieth of the resolution, as the cameras of a world seen from inside never see it. In a world
