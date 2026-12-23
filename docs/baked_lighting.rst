@@ -149,6 +149,7 @@ The keys
        shrink_unseen: true # shell faces nothing in the world faces at a twentieth; false for a
                            #   world seen from outside
        lights: auto        # or a list of lights, below
+       sky: 20             # a uniform white sky's radiance, W/(m² sr); left out: the rule's, below
        emitters: []        # [{match: "*/lamp_diffuser", strength_w_m2: 20.0, colour: [...], display_rgba: [...]}]
        exclude: []         # static geoms (glob on the name) left unbaked, lit live
        occluders: [...]    # the moving geoms (globs) whose shadow is baked; see below
@@ -214,8 +215,17 @@ strength. ``lights`` as a list replaces rules 2 and 3. Each light has a ``type``
 - ``sun``: ``dir``, ``strength``
 
 Each key is checked when the world loads. A key the light's type does not read, and ``yaw_deg``
-beside ``dir``, are refused, naming the light and the key. Only the ratio between sources matters:
-one exposure per world puts the shell's lit walls at a fixed level.
+beside ``dir``, are refused, naming the light and the key.
+
+``sky`` is a uniform white sky's radiance, in W/(m² sr), a finite number of 0 or more, checked when
+the world loads. Left out, the rule's sky stands: 0.0025 with the default light, 0 with fixtures,
+MJCF lights or a ``lights`` list. A sky lights every face open to it, as an environment's
+dome light does, so faces turned away from the lamps are not left to bounced light alone. Open to all
+of it, a face receives pi times ``sky`` in W/m²; an area light of ``power_w`` P gives about
+P / (pi d²) at d metres under it. The bake says the sky it used, and whether it was the rule's.
+
+Only the ratio between sources matters: one exposure per world puts the shell's lit walls at a fixed
+level.
 
 The bake, renderer-neutral
 --------------------------

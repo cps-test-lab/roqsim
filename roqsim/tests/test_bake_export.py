@@ -181,6 +181,26 @@ def test_an_explicit_lights_list_replaces_the_declared_ones():
     assert a.light["rule"] == "explicit" and a.light["lights"] == lights
 
 
+def test_sky_given_replaces_the_rules_and_makes_the_bake_stale():
+    lights = [{"type": "sun", "dir": [0, 0, -1], "strength": 2.0}]
+    ruled = analysed(room(panel=False), lights=lights)
+    assert ruled.light["sky"] == 0.0 and not ruled.light["sky_given"]
+    lit = analysed(room(panel=False), lights=lights, sky=0.4)
+    assert lit.light["sky"] == 0.4 and lit.light["sky_given"]
+    assert fp.compare(ruled.fingerprint, lit.fingerprint)["status"] == "stale"
+    # Given as the rule has it, the bake made without the key stays fresh.
+    default = analysed(room(panel=False, lamp=False))
+    same = analysed(room(panel=False, lamp=False), sky=default.light["sky"])
+    assert fp.compare(default.fingerprint, same.fingerprint)["status"] == "fresh"
+
+
+def test_a_bake_given_the_sky_of_0_05_stays_fresh():
+    """A sky given is recorded as it is, and compared as it is."""
+    given = analysed(room(panel=False, lamp=False), sky=0.05)
+    assert given.fingerprint["lights"]["sky"] == 0.05
+    assert fp.compare(given.fingerprint, given.fingerprint)["status"] == "fresh"
+
+
 # -- the fingerprint --------------------------------------------------------------------------------
 
 
@@ -306,6 +326,10 @@ def test_a_robot_with_a_lamp_keeps_the_bake_and_its_lamp():
             r"lights\[0\]\.pos: three",
         ),
         ({"type": "point", "pos": [0, 0, 3], "power_w": "10"}, r"lights\[0\]\.power_w: a positive"),
+        (
+            {"type": "point", "pos": [0, 0, 3], "power_w": 10**400},
+            r"lights\[0\]\.power_w: a positive",
+        ),
         (
             {"type": "sun", "dir": [0, 0, 0], "strength": 1.0},
             r"lights\[0\]\.dir: three numbers, not",
@@ -459,3 +483,12 @@ def test_two_faces_facing_away_a_gap_apart_are_not_one_sheet():
     down = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])[::-1]
     tri = np.stack([up, down])
     assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_record_of_another_sky_is_stale_whatever_its_value():
+    """No record is read as another: one of sky 0.05 with the default light is stale against the
+    default's 0.0025, as any other sky is."""
+    now = analysed(room(panel=False, lamp=False))
+    for sky in (0.05, 0.2):
+        before = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": sky}}
+        assert fp.compare(before, now.fingerprint)["status"] == "stale"

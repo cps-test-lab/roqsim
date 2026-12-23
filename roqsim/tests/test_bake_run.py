@@ -1109,6 +1109,42 @@ def test_a_surface_under_a_thin_print_takes_its_neighbours_light(tmp_path):
     assert under > 0.5 * beside
 
 
+_OPEN = """<mujoco><worldbody>
+  <geom name="floor" type="plane" size="3 3 0.1" rgba="0.02 0.02 0.02 1"/>
+  <body name="box"><geom name="box" type="box" size="0.2 0.2 0.2" pos="0 0 0.2" rgba="1 1 1 1"/></body>
+</worldbody></mujoco>"""
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_the_sky_is_as_bright_as_it_is_given(tmp_path):
+    """A sun straight down lights a box's top alone; a sky of radiance 1/pi gives the top as much
+    again and each side half of it: a side over the top is about a quarter (the floor is black)."""
+    world = write_world(
+        tmp_path,
+        xml=_OPEN,
+        texels_per_m={"shell": 40, "floor": 4, "props": 40},
+        samples=32,
+        lights=[{"type": "sun", "dir": [0, 0, -1], "strength": 1.0}],
+        sky=1 / np.pi,
+    )
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True)
+        export = plugin.analysis.export
+    finally:
+        engine.shutdown()
+    (name,) = [n for n, e in export.entities.items() if e.cls != "floor"]
+    out = tmp_path / "work" / "passes"
+    uv = np.load(out / f"{name}.uv2.npy").reshape(-1, 3, 2).astype(np.float64)
+    light = np.load(out / f"{name}.light.npy").astype(np.float32)
+    pos = np.load(tmp_path / "work" / "entities" / f"{name}.npz")["pos"]
+    pos = pos.reshape(-1, 3, 3).astype(np.float64)
+    top = _light_at(light, uv, pos, np.abs(pos[..., 2] - 0.4).max(1) < 1e-6, np.array([0, 0, 0.4]))
+    side_sel = np.abs(pos[..., 0] - 0.2).max(1) < 1e-6
+    side = _light_at(light, uv, pos, side_sel, np.array([0.2, 0, 0.3]))
+    assert 0.15 < side / top < 0.4
+
+
 def _sharing_script(tmp_path, monkeypatch, body: str) -> None:
     """The real bake script with its texel-sharing check replaced by *body* for the prop ``P``."""
     script = Path(run.blender_script()).read_text()
