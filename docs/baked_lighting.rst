@@ -149,7 +149,7 @@ The keys
        shrink_unseen: true # shell faces nothing in the world faces at a twentieth; false for a
                            #   world seen from outside
        prop_cap: 0         # a prop's light map at most this across, texels (0: the preset's,
-                           #   default 512, high 1024); a multiple of 64 up to 16384
+                           #   default 512, high 1024); a multiple of 64 up to 4096
        map_cap: 0          # any other light map at most this across (0: the preset's, 4096)
        lights: auto        # or a list of lights, below
        sky: 20             # a uniform white sky's radiance, W/(m² sr); left out: the rule's, below

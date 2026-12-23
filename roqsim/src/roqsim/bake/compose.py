@@ -52,7 +52,7 @@ from PIL import Image, ImageDraw
 from .. import double_sided, presence
 from . import compose_cache
 from .analysis import Analysis
-from .settings import RIG, fill_direction, rig_light
+from .settings import MAX_TEXTURE, RIG, fill_direction, rig_light
 from .store import (
     BakeError,
     EntityMaps,
@@ -68,9 +68,9 @@ from .store import (
 COMPOSE_THREADS = 8
 #: Texels in a band: an entity's texture larger than this is composed in bands of rows, side by side.
 BAND_TEXELS = 1 << 20
-#: The most a composed texture is finer than its light map, and the largest it may be.
+#: The most a composed texture is finer than its light map (it is at most
+#: :data:`~roqsim.bake.settings.MAX_TEXTURE`).
 MAX_UPSCALE = 8
-MAX_TEXTURE = 4096
 #: Texture detail beyond this (texels per metre) is not carried into a composed texture.
 MAX_DETAIL_PER_M = 512.0
 #: How far (texels) a composed texture's islands are extended into the space between them, so filtering

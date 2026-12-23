@@ -978,22 +978,23 @@ def test_a_light_map_at_a_worlds_cap_keeps_what_it_reached_and_says_so(tmp_path)
 
 def test_a_world_sets_the_caps_over_the_preset_and_a_cap_no_map_can_be_is_refused():
     """prop_cap and map_cap over the preset's, recorded in the settings a bake's fingerprint is
-    made of; a cap that is no multiple of the smallest map, or larger than a GPU's texture, is
-    refused by the settings and by the component's check."""
+    made of; a cap that is no multiple of the smallest map, or larger than the texture it is
+    composed into, is refused by the settings and by the component's check."""
     from roqsim.bake.settings import PRESETS, settings_for
     from roqsim.plugins.baked_lighting import BakedLightingPlugin
 
-    s = settings_for("default", prop_cap=8192, map_cap=2048)
-    assert (s.prop_cap, s.map_cap) == (8192, 2048)
-    assert s.as_record()["prop_cap"] == 8192
+    s = settings_for("default", prop_cap=4096, map_cap=2048)
+    assert (s.prop_cap, s.map_cap) == (4096, 2048)
+    assert s.as_record()["prop_cap"] == 4096
     assert settings_for("high").prop_cap == PRESETS["high"].prop_cap
-    for bad in (100, 0, 32768):
-        with pytest.raises(ValueError, match="prop_cap: a multiple of 64 from 64 to 16384"):
+    # 8192: a light map no texture the bake composes it into could hold.
+    for bad in (100, 0, 8192):
+        with pytest.raises(ValueError, match="prop_cap: a multiple of 64 from 64 to 4096"):
             settings_for("default", prop_cap=bad)
     check = BakedLightingPlugin.validate_config
-    assert check(None, {"prop_cap": 8192, "map_cap": 0}) == []
+    assert check(None, {"prop_cap": 4096, "map_cap": 0}) == []
     assert check(None, {"map_cap": 100}) == [
-        "map_cap: a multiple of 64 from 64 to 16384 texels, or 0 for the preset's; not 100"
+        "map_cap: a multiple of 64 from 64 to 4096 texels, or 0 for the preset's; not 100"
     ]
 
 

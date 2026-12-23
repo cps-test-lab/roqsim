@@ -38,9 +38,11 @@ FORMAT_VERSION = 1
 
 #: Where a surface's class decides its resolution.
 CLASSES = ("shell", "floor", "props")
-#: A light map's cap, in texels across: a multiple of the smallest map, at most the side most GPUs
-#: take for one texture.
-CAP_MIN, CAP_MAX = 64, 16384
+#: The largest texture a bake draws with (texels across): within what every OpenGL 4 device draws.
+#: A light map is composed into a texture at least its size (:mod:`.compose`), so no cap is larger.
+MAX_TEXTURE = 4096
+#: A light map's cap, in texels across: a multiple of the smallest map, at most :data:`MAX_TEXTURE`.
+CAP_MIN, CAP_MAX = 64, MAX_TEXTURE
 
 
 @dataclass(frozen=True)
