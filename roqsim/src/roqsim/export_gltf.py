@@ -520,7 +520,10 @@ class _Materials:
     """glTF materials and the images they sample, one per distinct look, created on first use.
 
     A material's colour is MuJoCo's resolved colour (:func:`roqsim.scene_content.resolved_rgba`);
-    its texture is its RGB-role texture, multiplied by that colour as MuJoCo does. glTF's base
+    its texture is its RGB-role texture, multiplied by that colour as MuJoCo does. Its metalness
+    and roughness are the material's ``metallic`` and ``roughness`` where it sets them; where it
+    leaves them unset (MuJoCo's -1), it is not metallic and as rough as its ``shininess`` leaves
+    it. glTF's base
     colour stops at 1 while roqsim's tint does not (``docs/textures.rst``), so a textured tint above
     1 is multiplied into a copy of the image instead, and an untextured one is clamped with a
     warning naming the material.
@@ -581,8 +584,12 @@ class _Materials:
         if matid >= 0:
             emission = float(model.mat_emission[matid])
             shininess = float(model.mat_shininess[matid])
+            metallic = float(model.mat_metallic[matid])
+            roughness = float(model.mat_roughness[matid])
         else:
-            emission, shininess = 0.0, 0.5
+            emission, shininess, metallic, roughness = 0.0, 0.5, -1.0, -1.0
+        metallic = metallic if metallic >= 0 else 0.0
+        roughness = roughness if roughness >= 0 else 1.0 - shininess
         tex = self.texture(matid) if textured else None
         key = (matid, tuple(round(c, 6) for c in rgba), tex is not None, double_sided)
         if key in self._index:
@@ -602,8 +609,8 @@ class _Materials:
         base = [min(max(c, 0.0), 1.0) for c in rgba]
         pbr: dict = {
             "baseColorFactor": [*map(srgb_to_linear, base[:3]), base[3]],
-            "metallicFactor": 0.0,
-            "roughnessFactor": min(max(1.0 - shininess, 0.0), 1.0),
+            "metallicFactor": min(metallic, 1.0),
+            "roughnessFactor": min(max(roughness, 0.0), 1.0),
         }
         if tex is not None:
             pbr["baseColorTexture"] = {"index": self._image(tex, tint)}

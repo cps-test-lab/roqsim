@@ -6,9 +6,10 @@ its version because ``scene.json`` is a common file name, and another tool's fil
 refused by what it says it is rather than read for the keys that happen to overlap.
 An unstamped manifest is version 1. Version 2 added ``floor``: ``outline`` says the scene's own floor
 follows its outline, and the bake draws no ground plane round it. Version 3 added an object's
-``double_sided``: the bake draws it from both sides, which one that predates it would not. A writer
-stamps the least version that states its manifest, so one without those keys stays readable by a
-bake that predates them.
+``double_sided``: the bake draws it from both sides, which one that predates it would not. Version 4
+added an object's ``metallic``, ``roughness`` and ``pbr_from``: a bake that predates them would draw
+a metal as a plain colour without a word. A writer stamps the least version that states its
+manifest, so one without those keys stays readable by a bake that predates them.
 """
 
 from __future__ import annotations
@@ -16,12 +17,12 @@ from __future__ import annotations
 from roqsim.document import check_version
 
 FORMAT = "roqsim_scenes.scene_manifest"
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 
 #: The top-level keys each version added, so a manifest is stamped at the least version stating it.
 _ADDED_IN = {2: ("floor",)}
 #: The keys of an object each version added.
-_OBJECT_KEYS_ADDED_IN = {3: ("double_sided",)}
+_OBJECT_KEYS_ADDED_IN = {3: ("double_sided",), 4: ("metallic", "roughness", "pbr_from")}
 
 
 def stamp(manifest: dict) -> dict:

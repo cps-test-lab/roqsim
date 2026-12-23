@@ -485,6 +485,103 @@ def test_a_colour_is_read_where_its_connections_lead(tmp_path):
     assert c["rgba"] == [0.3, 0.2, 0.1, 1.0]
 
 
+_PBR = """
+    def Scope "Looks"
+    {
+        def Material "Steel"
+        {
+            float inputs:shine = 0.2
+            token outputs:surface.connect = </W/Looks/Steel/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                float inputs:metallic = 1
+                float inputs:roughness.connect = </W/Looks/Steel.inputs:shine>
+                token outputs:surface
+            }
+        }
+        def Material "Paint"
+        {
+            token outputs:surface.connect = </W/Looks/Paint/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.2, 0.3, 0.4)
+                token outputs:surface
+            }
+        }
+        def Material "Sheet"
+        {
+            token outputs:mdl:surface.connect = </W/Looks/Sheet/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniSurface.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "OmniSurface"
+                float inputs:metalness = 1
+                float inputs:specular_reflection_roughness = 0.4
+                token outputs:out
+            }
+        }
+        def Material "Pbr"
+        {
+            token outputs:surface.connect = </W/Looks/Pbr/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @OmniPBR.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+                float inputs:metallic_constant = 0.5
+                float inputs:reflection_roughness_constant = 0.3
+                token outputs:out
+            }
+        }
+        def Material "Chrome"
+        {
+            token outputs:mdl:surface.connect = </W/Looks/Chrome/S.outputs:out>
+            def Shader "S"
+            {
+                uniform token info:implementationSource = "sourceAsset"
+                uniform asset info:mdl:sourceAsset = @https://example.com/Chrome.mdl@
+                uniform token info:mdl:sourceAsset:subIdentifier = "Chrome"
+                token outputs:out
+            }
+        }
+    }"""
+
+
+def test_metallic_and_roughness_are_read_where_the_source_authors_them(tmp_path):
+    """A preview surface's and an MDL shader's own inputs, read where their connections lead; a
+    surface that leaves them to its fallback carries none; --material-pbr states them for an MDL
+    material whose values the file does not hold, and wins."""
+    api = 'prepend apiSchemas = ["MaterialBindingAPI"]'
+    names = ("Steel", "Paint", "Sheet", "Pbr", "Chrome")
+    body = _PBR + "".join(_QUAD.format(name=n, api=api, extra=_bind(n)) for n in names)
+    usd = _stage(tmp_path / "pbr.usda", 1.0, body)
+    scene = _import(tmp_path / "a", usd, "--material-pbr", "Chrome=1,0.15")
+    by = {o["material"]: o for o in scene["objects"]}
+    assert scene["version"] == 4
+    pbr = {n: {k: by[n].get(k) for k in ("metallic", "roughness", "pbr_from")} for n in names}
+    assert pbr == {
+        "Steel": {"metallic": 1.0, "roughness": 0.2, "pbr_from": "preview"},
+        "Paint": {"metallic": None, "roughness": None, "pbr_from": None},
+        "Sheet": {"metallic": 1.0, "roughness": 0.4, "pbr_from": "mdl-input"},
+        "Pbr": {"metallic": 0.5, "roughness": 0.3, "pbr_from": "mdl-input"},
+        "Chrome": {"metallic": 1.0, "roughness": 0.15, "pbr_from": "--material-pbr"},
+    }
+    assert "'Chrome' (Chrome.mdl) cannot be carried" in scene["_log"]
+    assert "metallic 1.0, roughness 0.15 (--material-pbr)" in scene["_log"]
+
+
+def test_a_material_pbr_naming_no_material_is_an_error(tmp_path):
+    usd = _stage(tmp_path / "m.usda", 1.0, _QUAD.format(name="Q", api="", extra=""))
+    cmd = [*_ROQSIM, "scenes", "usd-to-scene", str(usd), str(tmp_path / "scene"), "t"]
+    proc = subprocess.run(cmd + ["--material-pbr", "Chrom=1,0.2"], capture_output=True, text=True)
+    assert proc.returncode != 0 and "--material-pbr names no material of the stage: Chrom" in (
+        proc.stdout + proc.stderr
+    )
+
+
 def test_a_prim_scaled_to_nothing_is_listed_not_written(tmp_path):
     flat = (
         'float3 xformOp:scale = (0, 1, 1)\n        uniform token[] xformOpOrder = ["xformOp:scale"]'

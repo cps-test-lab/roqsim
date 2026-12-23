@@ -7,7 +7,10 @@ plugin. It bakes, once and offline:
 - one mesh geom per object (rendered from its true triangles, collided by its convex hull),
 - per-object colours or textured materials (textures resolved via :mod:`roqsim.textures`, UVs scaled
   to honour ``physical_size`` -- MuJoCo ignores ``texrepeat`` on a UV'd mesh; a ``materials`` entry
-  may also set ``reflectance``, ``emission``, ``specular`` and ``shininess``),
+  may also set ``reflectance``, ``emission``, ``specular``, ``shininess``, ``metallic`` and
+  ``roughness``); an object's own ``metallic`` and ``roughness`` from the importer go on its
+  material, which MuJoCo's Filament renderer and a glTF export draw and its classic renderer does
+  not,
 - a ground plane + hemispherical light (the plane is not drawn round a scene whose own floor
   follows its outline, ``"floor": "outline"`` in ``scene.json``; it still collides),
 - optional extra props dropped in with ``--prop PATH,X,Y[,YAW]`` (footprint centre at X,Y, YAW in
@@ -91,11 +94,15 @@ MATERIAL_KEYS = frozenset(
         "emission",
         "specular",
         "shininess",
+        "metallic",
+        "roughness",
         "physical_size",
     }
 )
 #: The material keys MuJoCo takes as a fraction from 0 to 1, set as written.
-_UNIT_MATERIAL_KEYS = ("specular", "shininess")
+_UNIT_MATERIAL_KEYS = ("specular", "shininess", "metallic", "roughness")
+#: An object's keys from the importer that go on its material as written (scene_manifest version 4).
+_PBR_KEYS = ("metallic", "roughness")
 
 
 def _load_config(scene_json: str, explicit: str | None) -> dict:
@@ -189,7 +196,8 @@ def _make_material(
 
 def _set_highlight(mat, entry: dict) -> None:
     """The highlight a material shows: MuJoCo's defaults (0.5) unless the entry says otherwise. A
-    matt wall under a camera-borne headlight reads as glare round anything at its angle without it."""
+    matt wall under a camera-borne headlight reads as glare round anything at its angle without it.
+    ``metallic`` and ``roughness`` stay unset (MuJoCo's -1) unless the entry says them."""
     for key in _UNIT_MATERIAL_KEYS:
         if key in entry:
             setattr(mat, key, float(entry[key]))
@@ -200,7 +208,8 @@ def _scene_material(
     png: str,
     rgba: list[float] | None,
     tex_names: dict[str, str],
-    mat_names: dict[str, str],
+    mat_names: dict,
+    pbr: dict | None = None,
 ) -> str:
     """Material for a texture the *importer* pinned beside scene.json (``obj['texture']``), deduped by file.
 
@@ -215,15 +224,30 @@ def _scene_material(
         tex.builtin = mujoco.mjtBuiltin.mjBUILTIN_NONE
         tex.file = png
         tex_names[png] = tex.name
-    if png not in mat_names:
+    key = (png, tuple(sorted((pbr or {}).items())))
+    if key not in mat_names:
         mat = spec.add_material()
         mat.name = f"scene_mat_src_{len(mat_names)}"
         mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = tex_names[png]
         mat.texuniform = False
         mat.texrepeat = [1.0, 1.0]
         mat.rgba = [1.0, 1.0, 1.0, float(rgba[3])] if rgba else [1.0, 1.0, 1.0, 1.0]
-        mat_names[png] = mat.name
-    return mat_names[png]
+        _set_highlight(mat, pbr or {})
+        mat_names[key] = mat.name
+    return mat_names[key]
+
+
+def _object_material(spec: mujoco.MjSpec, rgba: list[float], pbr: dict, mat_names: dict) -> str:
+    """The material of an untextured object the importer gave a ``metallic`` or ``roughness``: its
+    colour and those, one material per distinct look."""
+    key = (tuple(float(c) for c in rgba), tuple(sorted(pbr.items())))
+    if key not in mat_names:
+        mat = spec.add_material()
+        mat.name = f"scene_mat_pbr_{len(mat_names)}"
+        mat.rgba = list(key[0])
+        _set_highlight(mat, pbr)
+        mat_names[key] = mat.name
+    return mat_names[key]
 
 
 def _bounds(manifest: dict, origin: list[float]) -> tuple[list[float], list[float]]:
@@ -569,7 +593,8 @@ def build_spec(
     tex_names: dict[str, str] = {}
     mat_names: dict[int, str] = {}
     uv_scales: dict[int, float] = {}
-    src_mat_names: dict[str, str] = {}
+    src_mat_names: dict = {}
+    pbr_mat_names: dict = {}
     sided: list[str] = []
 
     for obj in manifest["objects"]:
@@ -604,6 +629,7 @@ def build_spec(
         g.type = mujoco.mjtGeom.mjGEOM_MESH
         g.meshname = name
         g.pos = origin
+        pbr = {k: float(obj[k]) for k in _PBR_KEYS if k in obj}
         if mat_idx is not None:
             g.material = mat_names[mat_idx]
         elif obj.get("texture"):
@@ -615,6 +641,11 @@ def build_spec(
                 obj.get("rgba"),
                 tex_names,
                 src_mat_names,
+                pbr,
+            )
+        elif pbr:
+            g.material = _object_material(
+                spec, obj.get("rgba", [0.7, 0.7, 0.72, 1.0]), pbr, pbr_mat_names
             )
         else:
             g.rgba = [float(c) for c in obj.get("rgba", [0.7, 0.7, 0.72, 1.0])]
