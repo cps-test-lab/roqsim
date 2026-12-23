@@ -835,12 +835,13 @@ def bake_entity(ename):
     asked = float(SET["texels_per_m"][spec["class"]])
     kept = info.get("texels_per_m")
     if info.get("capped") and kept is not None and kept < islands.MIN_KEPT * asked:
+        holds = islands.density_held(kept)
         raise EntityError(
             f"its light map is at its cap ({cap_key} {info['capped']} px) and its "
             f"{info.get('islands_before_packing', info.get('islands', '?'))} UV islands reach "
             f"{kept:g} texels/m of the {asked:g} asked, under {islands.MIN_KEPT:g} of it: raise "
             f"baked_lighting's {cap_key}, or ask texels_per_m.{spec['class']} for no more than "
-            f"{kept / islands.MIN_KEPT:.0f}"
+            f"{holds:g}"
         )
     t_uv = round(time.time() - t0, 2)
     np.save(OUT / f"{ename}.uv2.npy", uv)

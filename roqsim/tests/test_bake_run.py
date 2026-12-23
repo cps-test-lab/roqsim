@@ -904,7 +904,9 @@ def test_many_small_islands_get_the_map_they_need(tmp_path):
 def test_a_light_map_at_its_cap_under_half_the_density_asked_fails_naming_the_cap(tmp_path):
     """Many small islands under a map_cap of the size the export asked: the map does not grow past
     it, and as its faces reach under half the texels per metre asked, the bake fails, naming the
-    map, the cap to raise and the density the cap holds, rather than bake a map that is all margin."""
+    map, the cap to raise and the density the cap holds, rather than bake a map that is all margin.
+    Asked that density, the same map is baked."""
+    import re
     from dataclasses import replace
 
     from test_bake_export import room
@@ -926,17 +928,30 @@ def test_a_light_map_at_its_cap_under_half_the_density_asked_fails_naming_the_ca
         with pytest.raises(
             BakeRunError,
             match=rf"shell: .*at its cap \(map_cap {asked} px\).* of the 8 asked.*raise "
-            r"baked_lighting's map_cap, or ask texels_per_m\.shell for no more than \d+",
-        ):
+            r"baked_lighting's map_cap, or ask texels_per_m\.shell for no more than [\d.]+",
+        ) as failed:
             run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work")
     finally:
         engine.shutdown()
     assert not (tmp_path / "room.bake" / "bake.json").exists()
+    holds = float(re.search(r"for no more than (\d+(?:\.\d+)?)", str(failed.value)).group(1))
+    assert 0 < holds < 8
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": holds, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
+        run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "again")
+    finally:
+        engine.shutdown()
+    entry = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["shell"]
+    assert entry["size"] == asked and entry["times"]["texels_per_m"] >= holds / 2
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
 def test_a_light_map_at_a_worlds_cap_keeps_what_it_reached_and_says_so(tmp_path):
-    """A world's prop_cap over the preset's: the prop's map stays within it, and where its faces
+    """A world's prop_cap in place of the preset's: the prop's map stays within it, and where its faces
     reach under the density asked but over half of it, the bake keeps the map, says the density it
     reached and records it."""
     tpm = 12.0
@@ -974,6 +989,15 @@ def test_a_light_map_at_a_worlds_cap_keeps_what_it_reached_and_says_so(tmp_path)
     again = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["P"]
     assert again["times"]["texels_per_m"] == reached and again["times"]["capped"] == 64
     assert any(f"P reaches {reached:g} texels/m" in s for s in said)
+
+
+def test_the_density_a_failed_map_is_told_to_ask_for_holds():
+    """The density the failure names is rounded down: asked that, the map reaches half of it."""
+    from roqsim.bake import islands
+
+    for kept in (0.2, 0.7, 0.8, 0.9, 1.3, 195.3, 980.6):
+        held = islands.density_held(kept)
+        assert 0 < held and islands.MIN_KEPT * held <= kept, (kept, held)
 
 
 def test_a_world_sets_the_caps_over_the_preset_and_a_cap_no_map_can_be_is_refused():
