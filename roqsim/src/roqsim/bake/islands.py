@@ -22,8 +22,9 @@ PACKING_LOSS = 1.4
 #: on a larger map, up to its class's cap (``prop_cap``, else ``map_cap``), where it keeps what it
 #: reaches and the bake says so.
 MIN_REACHED = 0.75
-#: The least fraction of the asked texels per metre a map at its cap may keep: under it the bake
-#: fails, naming the cap to raise or the density to ask for instead.
+#: The least fraction of what a map at its cap could hold (the asked texels per metre, or less
+#: where the cap holds less of its area) it may keep: under it the bake fails, naming the density
+#: to ask for and, under the largest cap, the cap to raise.
 MIN_KEPT = 0.5
 
 

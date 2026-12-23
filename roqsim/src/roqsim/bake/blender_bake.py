@@ -23,9 +23,9 @@ panel), the lights -- and, per entity of ``--entities``:
    sizes and margins take more than their area), it is laid out again on a larger map, up to its
    class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
    reached, and the bake says so, naming the map; under half of what it could hold (the asked
-   density, or less where the cap holds less of its area) the bake fails instead, naming the cap
-   to raise and the density it holds. Corners of one geom at
-   one place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
+   density, or less where the cap holds less of its area) the bake fails instead, naming the
+   density it holds and, under the largest cap, the cap to raise. Corners of one geom at one
+   place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
    triangles, the layout carried back corner by corner; the scene itself, every entity, the
    occluders and the emitters, holds every corner at its exact position, welded only where corners
    coincide, so the light is baked, cast and bounced on the triangles where they are. Faces Smart UV
