@@ -105,8 +105,9 @@ What it costs, measured on a furnished room
 A room of about 45 m² with 30 props: 32 light maps.
 
 - **Bake**, ``default`` preset, on a 20-core desktop CPU (no GPU): about 4.5 minutes from scratch, less
-  when only the lights or the settings changed (the UV layout is reused). An 8-core CPU takes roughly
-  twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
+  when only the lights, the samples or the denoising changed (the UV layout is reused; a change of
+  ``texels_per_m`` or of the quality preset's caps lays the light maps out again). An 8-core CPU
+  takes roughly twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
 - **A large world**: a furnished building of about 420 light maps takes 30 to 60 minutes on the CPU
   (7 Blender processes, 64 samples). A bake that fails keeps what Blender finished, and running the
   same command again bakes only the rest: 51 missing light maps took 22 minutes, 10 took 2. See
@@ -262,5 +263,12 @@ Limits
 - A static geom in a body without a name cannot be found again by the bake (it finds a geom's body by
   name), and a world with baked lighting refuses it, saying to name its body; so are two static geoms
   the bake would name alike.
-- Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again (the
-  UV layout of everything else is reused).
+- A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
+  margins take more texels than its area. Its light map then grows past what its area asks until its
+  faces reach three quarters of ``texels_per_m``, up to its class's cap (``prop_cap`` for a prop,
+  ``map_cap`` else, from the quality preset). At the cap it keeps the density it reached, and the bake
+  says so, naming the map, the density and the cap. ``bake.json`` records each map's size and the
+  texels per metre reached.
+- Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again. A
+  rebake reuses the UV layout of every light map whose geometry is unchanged and that is asked the
+  same size, cap and texels per metre as before; the others are laid out again.

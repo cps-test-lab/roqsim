@@ -17,7 +17,11 @@ panel), the lights -- and, per entity of ``--entities``:
 1. lays out the lightmap UVs (unless ``--uv-from`` has them): Smart UV Project without a margin, a
    shell face nothing in the world sees (a wall's outside) shrunk to a twentieth, Pack Islands by the
    islands' outline with four texels between them, then every island under six texels across or
-   three wide scaled up (at most 8 x) and packed again, five rounds at most. Corners of one geom at
+   three wide scaled up (at most 8 x) and packed again, five rounds at most. Where the faces then
+   reach less than three quarters of the asked texels per metre (many small islands, whose least
+   sizes and margins take more than their area), it is laid out again on a larger map, up to its
+   class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
+   reached, and the bake says so, naming the map; it does not fail. Corners of one geom at
    one place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
    triangles, the layout carried back corner by corner; the scene itself, every entity, the
    occluders and the emitters, holds every corner at its exact position, welded only where corners
@@ -52,6 +56,21 @@ import bpy
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+
+
+def _load_islands():
+    """:mod:`roqsim.bake.islands`, by its path: Blender's Python cannot import roqsim."""
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "roqsim_bake_islands", Path(__file__).with_name("islands.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+islands = _load_islands()
 
 argv = sys.argv[sys.argv.index("--") + 1 :]
 opts = dict(zip(argv[0::2], argv[1::2], strict=True))
@@ -456,55 +475,50 @@ def pack(margin):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def uv_islands(vid, uv):
-    """Per triangle, its island: triangles joined where they share a vertex at one UV."""
-    key, parent = {}, list(range(len(vid)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    q = np.round(uv * 2**20).astype(np.int64)
-    for t in range(len(vid)):
-        for k in range(3):
-            kk = (int(vid[t, k]), int(q[t, k, 0]), int(q[t, k, 1]))
-            o = key.setdefault(kk, t)
-            if o != t:
-                ra, rb = find(o), find(t)
-                if ra != rb:
-                    parent[ra] = rb
-    roots = np.array([find(t) for t in range(len(vid))])
-    _, lab = np.unique(roots, return_inverse=True)
-    return lab.ravel()
-
-
-def small_islands(lab, uv, size, skip):
-    area = (
-        np.abs(
-            (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
-            - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
-        )
-        / 2
-        * size
-        * size
+def _pack_and_grow(me, vid, size, skip, area, unseen_mask):
+    """Pack the islands with four texels between them, then scale up those too small for their
+    texels and pack again, five rounds at most; returns how many were scaled up, and the texels per
+    metre the seen faces reach."""
+    margin = 4.0 / size
+    pack(margin)
+    grown, enlarged = {}, 0
+    for _ in range(ISLAND_ROUNDS):
+        uv2 = me.uv_layers["lightmap"]
+        a = uv_array(uv2)
+        lab = islands.uv_islands(vid, a)
+        small = islands.small_islands(lab, a, size, skip, MIN_ISLAND, MIN_WIDTH)
+        small = {i: min(f, MAX_GROWTH / grown.get(i, 1.0)) for i, f in small.items()}
+        small = {i: f for i, f in small.items() if f > 1.01}
+        if not small:
+            break
+        a = islands.grow(lab, a, small)
+        for isl, factor in small.items():
+            grown[isl] = grown.get(isl, 1.0) * factor
+        enlarged += len(small)
+        uv2.data.foreach_set("uv", a.ravel())
+        pack(margin)
+    uv2 = me.uv_layers["lightmap"]
+    a = uv_array(uv2)
+    lo, hi = float(a.min()), float(a.max())
+    if lo < 0 or hi > 1:
+        # Pack Islands can spill past the square when the islands are many; scaled back into it.
+        a = (a - min(lo, 0.0)) / (max(hi, 1.0) - min(lo, 0.0))
+        uv2.data.foreach_set("uv", a.astype(np.float32).ravel())
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.object.mode_set(mode="OBJECT")
+    return enlarged, islands.reached_density(
+        uv_array(me.uv_layers["lightmap"]), area, size, ~unseen_mask
     )
-    out = {}
-    for isl in np.unique(lab):
-        t = lab == isl
-        if skip[t].all():
-            continue
-        p = uv[t].reshape(-1, 2)
-        span = max(float((p.max(0) - p.min(0)).max()) * size, 1e-3)
-        width = float(area[t].sum()) / span
-        need = max(MIN_ISLAND / span, MIN_WIDTH / max(width, 1e-3))
-        if need > 1.0:
-            out[int(isl)] = need * 1.5
-    return out
 
 
-def layout(name, ob, size, shrink_unseen):
+#: The most a light map grows in one round of laying out again.
+GROW_STEP = 1.5
+
+
+def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
+    """Lay out *ob*'s lightmap UVs; returns what it did, with the map's ``size``: the export's, or
+    larger where the islands need more at *texels_per_m*, up to *cap* texels across. At the cap it
+    keeps the density it reaches, and says so: the density asked is then more than the cap holds."""
     me = ob.data
     uv2 = me.uv_layers.new(name="lightmap")
     me.uv_layers.active = uv2
@@ -517,9 +531,12 @@ def layout(name, ob, size, shrink_unseen):
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.object.mode_set(mode="OBJECT")
         info["uv_reused"] = True
+        made = UV_FROM / f"{name}.layout.json"  # its size, and the density and cap it reached
+        carried = json.loads(made.read_text()) if made.exists() else {}
+        info.update(carried)
+        info["size"] = int(carried.get("size", size))
         return info
     unseen = set(unseen_faces(ob)) if shrink_unseen else set()
-    margin = 4.0 / size
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     # No margin here: Smart UV Project spends it per island; Pack Islands keeps it.
@@ -541,44 +558,54 @@ def layout(name, ob, size, shrink_unseen):
                 c = sum((data[i].uv for i in idx), Vector((0, 0))) / len(idx)
                 for i in idx:
                     data[i].uv = c + (data[i].uv - c) * 0.05
-    pack(margin)
     vid = np.empty(len(me.loops), np.int64)
     me.loops.foreach_get("vertex_index", vid)
     vid = vid.reshape(-1, 3)
-    skip = np.zeros(len(me.polygons), bool)
-    skip[list(unseen)] = True
-    skip |= np.array([p.area < 1e-6 for p in me.polygons])
-    grown, enlarged = {}, 0
-    for _ in range(ISLAND_ROUNDS):
-        uv2 = me.uv_layers["lightmap"]
-        a = uv_array(uv2)
-        lab = uv_islands(vid, a)
-        small = small_islands(lab, a, size, skip)
-        small = {i: min(f, MAX_GROWTH / grown.get(i, 1.0)) for i, f in small.items()}
-        small = {i: f for i, f in small.items() if f > 1.01}
-        if not small:
+    area = np.empty(len(me.polygons), np.float64)
+    me.polygons.foreach_get("area", area)
+    unseen_mask = np.zeros(len(me.polygons), bool)
+    unseen_mask[list(unseen)] = True
+    # The islands' margins and least sizes take texels of their own: many small islands need more
+    # than their area, and packed into less, every island shrinks under the asked texels per metre.
+    lab = islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"]))
+    shown = np.where(unseen_mask, area * 0.05**2, area)
+    need = islands.needed_side(
+        lab, shown, texels_per_m, MIN_ISLAND * 1.5, 4.0, islands.PACKING_LOSS
+    )
+    info["islands_before_packing"] = int(lab.max()) + 1 if len(lab) else 0
+    cap = max(int(cap), size)  # the export never asks more than the cap
+    size = min(cap, max(size, int(math.ceil(need / 64.0) * 64)))
+    base = uv_array(me.uv_layers["lightmap"]).astype(np.float32)
+    skip = unseen_mask | (area < 1e-6)
+    target_tpm = islands.MIN_REACHED * texels_per_m
+    while True:
+        me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
+        enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+        if reached >= target_tpm:
             break
-        for isl, factor in small.items():
-            t = lab == isl
-            c = a[t].reshape(-1, 2).mean(0)
-            a[t] = c + (a[t] - c) * factor
-            grown[isl] = grown.get(isl, 1.0) * factor
-        enlarged += len(small)
-        uv2.data.foreach_set("uv", a.ravel())
-        pack(margin)
-    uv2 = me.uv_layers["lightmap"]
-    a = uv_array(uv2)
-    lo, hi = float(a.min()), float(a.max())
-    if lo < 0 or hi > 1:
-        # Pack Islands can spill past the square when the islands are many; scaled back into it.
-        a = (a - min(lo, 0.0)) / (max(hi, 1.0) - min(lo, 0.0))
-        uv2.data.foreach_set("uv", a.astype(np.float32).ravel())
-        bpy.ops.object.mode_set(mode="EDIT")
-        bpy.ops.object.mode_set(mode="OBJECT")
+        if size >= cap:
+            info["capped"] = cap
+            print(
+                f"roqsim-bake: {name}: its {info['islands_before_packing']} UV islands reach "
+                f"{reached:.0f} texels/m of the {texels_per_m:g} asked on its largest light map "
+                f"({cap} px, its class's cap)",
+                flush=True,
+            )
+            break
+        # Packed into too small a square, every island shrank: lay out again on a larger one.
+        # Density does not grow in step with the map (an island's least size is in texels), so a
+        # step is at most GROW_STEP: a larger one overshoots to many times the map needed.
+        want = size * target_tpm / max(reached, 1e-6) * 1.1
+        grown_size = min(max(size * 1.25, want), size * GROW_STEP)
+        size = min(cap, int(math.ceil(grown_size / 64) * 64))
     check_uv(name, me.uv_layers["lightmap"], "packing")
+    # A map with no face of area seen has no density to say (JSON has no infinity).
+    info.update(
+        {"size": size, "texels_per_m": round(reached, 1) if math.isfinite(reached) else None}
+    )
     info.update(
         {
-            "islands": int(uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
+            "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
             "islands_enlarged": enlarged,
             "unseen_faces": len(unseen),
         }
@@ -672,7 +699,20 @@ def bake_entity(ename):
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
-    info, uv = laid_out_welded(ename, ob, lambda: layout(ename, ob, size, spec["class"] == "shell"))
+    cap = SET["prop_cap"] if spec["class"] == "props" else SET["map_cap"]
+    info, uv = laid_out_welded(
+        ename,
+        ob,
+        lambda: layout(
+            ename,
+            ob,
+            size,
+            spec["class"] == "shell",
+            float(SET["texels_per_m"][spec["class"]]),
+            cap,
+        ),
+    )
+    size = info["size"]
     t_uv = round(time.time() - t0, 2)
     np.save(OUT / f"{ename}.uv2.npy", uv)
     t = passes(ename, ob, size)

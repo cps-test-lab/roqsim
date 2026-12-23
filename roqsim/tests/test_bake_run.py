@@ -8,6 +8,7 @@ for Blender, and -- where Blender is installed -- a small world bakes on the CPU
 from __future__ import annotations
 
 import json
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -85,6 +86,10 @@ for k, e in enumerate(opts["--entities"].split(",")):
 def _cache(tmp_path, monkeypatch):
     """A bake without --work keeps its passes in the user's cache: here, the test's own."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+
+#: The island arithmetic the bake script loads from beside itself (a copy of the script needs it).
+_ISLANDS = Path(run.blender_script()).with_name("islands.py")
 
 
 @pytest.fixture
@@ -168,6 +173,26 @@ def test_a_rebake_reuses_the_layout_of_what_did_not_change(fake_blender, tmp_pat
         finally:
             engine.shutdown()
     assert sorted(summary["uv_reused"]) == ["P", "floor", "shell"]
+
+
+@pytest.mark.parametrize("term", ["cap", "texels_per_m_asked"])
+def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender, tmp_path, term):
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["P"][term] *= 2  # as made under another cap or density
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert sorted(summary["uv_reused"]) == ["floor", "shell"]
 
 
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
@@ -352,6 +377,8 @@ def test_blender_raising_in_the_bake_script_fails_the_bake(tmp_path, monkeypatch
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(script.replace(marker, 'raise RuntimeError("injected fault")\n' + marker, 1))
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    # The script loads the island arithmetic from beside itself.
+    shutil.copy(_ISLANDS, faulty.parent)
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     with pytest.raises(BakeRunError, match=r"(?s)stopped on .*exit 2.*injected fault"):
         _bake(world, device="cpu", jobs=1)
@@ -445,6 +472,8 @@ def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, mon
         )
     )
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    # The script loads the island arithmetic from beside itself.
+    shutil.copy(_ISLANDS, faulty.parent)
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     work = tmp_path / "work"
     with pytest.raises(
@@ -471,6 +500,8 @@ def test_an_entity_failing_in_its_direct_pass_leaves_the_others_their_bounced_li
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(script.replace(marker, fault + marker))
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    # The script loads the island arithmetic from beside itself.
+    shutil.copy(_ISLANDS, faulty.parent)
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     work = tmp_path / "work"
     with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\)"):
@@ -503,6 +534,7 @@ def test_an_entity_whose_layout_fails_in_edit_mode_stays_in_the_scene(tmp_path, 
     )
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(script.replace(marker, fault + marker)[: -len(end)] + dump + end)
+    shutil.copy(_ISLANDS, faulty.parent)
     monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
     work = tmp_path / "work"
@@ -681,6 +713,120 @@ def test_a_sheet_is_drawn_where_it_is_and_baked_from_both_sides(tmp_path):
     assert len(np.unique(shell.pos[mine][..., 2])) == 1  # drawn flat, at its height
     baked = np.load(tmp_path / "work" / "entities" / "shell.npz")["pos"][mine]
     assert sorted(np.unique(np.round(baked[..., 2] - 1.0, 6))) == [-0.0005, 0.0005]
+
+
+def _bits(n=400, size=0.02):
+    """A static mesh of *n* separate small triangles: as many islands as triangles."""
+    verts, faces = [], []
+    for i in range(n):
+        x, y = (i % 20) * 0.05, (i // 20) * 0.05
+        verts += [f"{x} {y} 0", f"{x + size} {y} 0", f"{x} {y + size} 0"]
+        faces.append(f"{3 * i} {3 * i + 1} {3 * i + 2}")
+    return (
+        f'<mesh name="bits" inertia="shell" vertex="{"  ".join(verts)}" face="{"  ".join(faces)}"/>'
+    )
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_many_small_islands_get_the_map_they_need(tmp_path):
+    """Their least sizes and margins need more texels than their area: the layout lays out again on a
+    larger map until the room's walls reach the texels per metre asked."""
+    from test_bake_export import room
+
+    from roqsim.bake import islands
+
+    tpm = 8.0
+    xml = room().replace("<asset>", "<asset>" + _bits(), 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="bits" type="mesh" mesh="bits" pos="-1 -1 0.3" '
+        'contype="0" conaffinity="0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": tpm, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        asked = plugin.analysis.export.entities["shell"].size
+        run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True)
+    finally:
+        engine.shutdown()
+    out = tmp_path / "work" / "passes"
+    uv = np.load(out / "shell.uv2.npy").reshape(-1, 3, 2).astype(np.float64)
+    size = np.load(out / "shell.light.npy").shape[0]
+    pos = np.load(tmp_path / "work" / "entities" / "shell.npz")["pos"].reshape(-1, 3, 3)
+    fn = np.cross(pos[:, 1] - pos[:, 0], pos[:, 2] - pos[:, 0])
+    area = 0.5 * np.linalg.norm(fn, axis=1)
+    centre = pos.mean(1)
+    # The walls' faces that look into the room (their outsides are laid out smaller on purpose).
+    walls = (np.abs(fn[:, 2]) < 1e-9) & ((fn * ([0, 0, 1.25] - centre)).sum(1) > 0)
+    walls &= (np.abs(centre[:, 0]) > 1.9) | (np.abs(centre[:, 1]) > 1.9)
+    assert size > asked
+    assert islands.reached_density(uv, area, size, walls) >= islands.MIN_REACHED * tpm
+    # Baked again, the grown layout is taken over, and baked at the size it was made for.
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "again", keep_work=True)
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    assert np.load(tmp_path / "again" / "passes" / "shell.light.npy").shape[0] == size
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_light_map_stays_within_its_cap_and_says_the_density_it_reached(tmp_path):
+    """The same islands under a map_cap of the size the export asked: the map does not grow past it,
+    and the bake says the density it reached and records it."""
+    from dataclasses import replace
+
+    from test_bake_export import room
+
+    tpm = 8.0
+    xml = room().replace("<asset>", "<asset>" + _bits(), 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="bits" type="mesh" mesh="bits" pos="-1 -1 0.3" '
+        'contype="0" conaffinity="0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": tpm, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    said = []
+    try:
+        asked = plugin.analysis.export.entities["shell"].size
+        plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
+        summary = run.bake(
+            plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True, log=said.append
+        )
+    finally:
+        engine.shutdown()
+    size = np.load(tmp_path / "work" / "passes" / "shell.light.npy").shape[0]
+    assert size == asked
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    reached = meta["entities"]["shell"]["times"]["texels_per_m"]
+    assert reached < tpm
+    assert any(
+        f"shell reaches {reached:g} texels/m of the {tpm:g} asked" in s and "map_cap" in s
+        for s in said
+    )
+    assert summary["entities"] == 3
+    # Baked again, the layout is taken over with what it reached: said and recorded again.
+    engine, plugin = _plugin(world)
+    said = []
+    try:
+        plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
+        summary = run.bake(
+            plugin, device="cpu", jobs=1, work=tmp_path / "again", keep_work=True, log=said.append
+        )
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    again = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["shell"]
+    assert again["times"]["texels_per_m"] == reached and again["times"]["capped"] == asked
+    assert any(f"shell reaches {reached:g} texels/m" in s for s in said)
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
