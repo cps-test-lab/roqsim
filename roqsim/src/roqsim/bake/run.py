@@ -8,7 +8,8 @@
                 [--blender PATH] [--work DIR] [--dry-run] [--set key=value ...]
 
 The world names how it is baked: its ``baked_lighting`` component (``quality``, ``texels_per_m``,
-``samples``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``, ``max_mb``, ``path``).
+``samples``, ``shrink_unseen``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``,
+``max_mb``, ``path``).
 This command loads the world exactly as ``roqsim sim`` does, takes from that component the world as it
 loads (its export, lights and fingerprint, :mod:`roqsim.bake.analysis`), hands it to Blender
 (:mod:`roqsim.bake.blender_bake`, ``--jobs`` processes side by side, largest first) and writes the bake
@@ -693,12 +694,17 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         return []
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
+    # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
+    old_shrink = meta.get("settings", {}).get("shrink_unseen")
+    shrink_changed = old_shrink != analysis.settings.shrink_unseen
     reused = []
     into.mkdir(parents=True, exist_ok=True)
     for name, ent in analysis.export.entities.items():
         entry = meta.get("entities", {}).get(name)
         # A map its layout grew is laid out for the size the export asks: reused at the grown one.
         if not entry or entry.get("size_asked", entry.get("size")) != ent.size:
+            continue
+        if shrink_changed and ent.cls == "shell":
             continue
         # Laid out for another cap or density, a layout may have grown otherwise: laid out afresh.
         terms = _layout_terms(analysis, ent.cls)
@@ -789,6 +795,7 @@ def bake(
         )
     t0 = time.perf_counter()
     write_work(analysis, work)
+    old_meta = read_meta(root) if root.is_dir() else None
     reused = reusable_uvs(analysis, root, work / "uv_from")
     times["export_s"] = round(time.perf_counter() - t0, 2)
     if len(todo) < len(names):
@@ -881,6 +888,25 @@ def bake(
     for name, entry in entries.items():
         entry["times"] = per_entity.get(name, {})
     last = state["runs"][-1] if state["runs"] else {"device": device, "jobs": len(parts)}
+    # What the default chose is said, never hidden: the faces laid out at a twentieth, per map.
+    shrunk = {n: int(per_entity.get(n, {}).get("faces_shrunk", 0)) for n in entries}
+    for n in reused:  # a layout taken over keeps the faces its bake shrank
+        old = ((old_meta or {}).get("entities", {}).get(n, {}) or {}).get("times", {})
+        shrunk[n] = int(old["faces_shrunk"]) if "faces_shrunk" in old else None
+    for n, v in shrunk.items():
+        if v is not None:
+            entries[n]["times"] = {**entries[n]["times"], "faces_shrunk": v}
+    unknown = sorted(n for n, v in shrunk.items() if v is None)
+    log(
+        f"roqsim bake: {sum(v for v in shrunk.values() if v)} shell face(s) nothing in the world faces "
+        "laid out at a twentieth of the resolution"
+        + (f", unknown for {', '.join(unknown)} (a layout taken over uncounted)" if unknown else "")
+        + (
+            " (shrink_unseen: true; false keeps them full size, for a world seen from outside)"
+            if analysis.settings.shrink_unseen
+            else " (shrink_unseen: false)"
+        )
+    )
     meta = bake_meta(
         analysis,
         entries,
@@ -892,6 +918,7 @@ def bake(
             "jobs": last["jobs"],
             "times": times,
             "runs": state["runs"],
+            "faces_shrunk": shrunk,
         },
     )
     write_bake(root, meta, files)
@@ -907,6 +934,7 @@ def bake(
         "times": times,
         "runs": len(state["runs"]),
         "uv_reused": reused,
+        "faces_shrunk": shrunk,
         "digest": meta["digest"],
     }
 

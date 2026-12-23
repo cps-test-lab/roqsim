@@ -54,6 +54,7 @@ schema)::
       quality: default      # default (sized for a CPU) | high (full quality, for a GPU; > 5 MB)
       texels_per_m: {}      # light-map resolution per class, over the preset: {shell, floor, props}
       samples: 0            # Cycles samples per texel, over the preset (0: the preset's)
+      shrink_unseen: true   # a shell face nothing in the world sees is laid out at a twentieth
       denoise: true         # Open Image Denoise over the passes
       lights: auto          # auto (fixtures, else MJCF lights, else the default) | a list of lights
       emitters: []          # lamps no material declares: [{match: glob, strength_w_m2: 20.0}]
@@ -101,6 +102,12 @@ class BakedLightingPlugin(Plugin):
             int, default=0, minimum=0, doc="Cycles samples per texel (0: the preset's)"
         ),
         "denoise": Field(bool, default=True, doc="Open Image Denoise over the passes"),
+        "shrink_unseen": Field(
+            bool,
+            default=True,
+            doc="lay out shell faces nothing in the world faces at a twentieth (a world seen from "
+            "inside); false for one seen from outside",
+        ),
         "lights": Field((str, list), default="auto", doc="auto, or a list of lights"),
         "emitters": Field(
             list, default=None, doc="lamps no material declares: [{match, strength_w_m2}]"
@@ -147,6 +154,7 @@ class BakedLightingPlugin(Plugin):
             texels_per_m=c.get("texels_per_m") or None,
             samples=c.get("samples") or None,
             denoise=c.get("denoise", True),
+            shrink_unseen=c.get("shrink_unseen", True),
         )
 
     def bake_dir(self, ctx: SimContext) -> Path:

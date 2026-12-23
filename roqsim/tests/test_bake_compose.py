@@ -938,3 +938,12 @@ def test_another_process_pruning_the_cache_fails_no_load(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "utime", pruned_meanwhile)
     pages, meta = compose_cache.load(d, "entry")
     assert pages[0].shape == (4, 8, 3) and meta["pages"] == [[8, 4]]
+
+
+def test_the_plugin_docstring_lists_every_key_of_its_schema():
+    import re
+
+    from roqsim.plugins import baked_lighting
+
+    listed = re.findall(r"^      (\w+):", baked_lighting.__doc__, re.M)
+    assert sorted(listed) == sorted(baked_lighting.BakedLightingPlugin.CONFIG_SCHEMA)

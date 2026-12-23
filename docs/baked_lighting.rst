@@ -145,6 +145,8 @@ The keys
        texels_per_m: {}    # over the preset: {shell: 50, floor: 108, props: 400}
        samples: 0          # Cycles samples per texel over the preset's (default 64, high 512)
        denoise: true       # Open Image Denoise (Blender's own)
+       shrink_unseen: true # shell faces nothing in the world faces at a twentieth; false for a
+                           #   world seen from outside
        lights: auto        # or a list of lights, below
        emitters: []        # [{match: "*/lamp_diffuser", strength_w_m2: 20.0, colour: [...], display_rgba: [...]}]
        exclude: []         # static geoms (glob on the name) left unbaked, lit live
@@ -269,6 +271,12 @@ Limits
   ``map_cap`` else, from the quality preset). At the cap it keeps the density it reached, and the bake
   says so, naming the map, the density and the cap. ``bake.json`` records each map's size and the
   texels per metre reached.
+- A shell face whose outward ray meets nothing -- a wall's outside, the ceiling's top -- is laid out at
+  a twentieth of the resolution, as the cameras of a world seen from inside never see it. In a world
+  seen from outside (an object on an open floor) those faces are what the cameras see:
+  ``shrink_unseen: false`` keeps them full size. Every bake says how many faces it shrank, in its
+  output and in ``bake.json`` (``faces_shrunk`` per light map).
 - Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again. A
   rebake reuses the UV layout of every light map whose geometry is unchanged and that is asked the
-  same size, cap and texels per metre as before; the others are laid out again.
+  same size, cap and texels per metre as before, and a shell's only when ``shrink_unseen`` is as
+  before; the others are laid out again.

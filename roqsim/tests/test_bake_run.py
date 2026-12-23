@@ -175,6 +175,18 @@ def test_a_rebake_reuses_the_layout_of_what_did_not_change(fake_blender, tmp_pat
     assert sorted(summary["uv_reused"]) == ["P", "floor", "shell"]
 
 
+def test_a_shell_layout_is_not_reused_across_a_change_of_shrink_unseen(fake_blender, tmp_path):
+    """The shell's layout shrank its unseen faces, or did not: laid out afresh when that changes."""
+    for shrink in (True, False):
+        world = write_world(tmp_path, shrink_unseen=shrink)
+        engine, plugin = _plugin(world)
+        try:
+            summary = run.bake(plugin, blender=fake_blender())
+        finally:
+            engine.shutdown()
+    assert sorted(summary["uv_reused"]) == ["P", "floor"]
+
+
 @pytest.mark.parametrize("term", ["cap", "texels_per_m_asked"])
 def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender, tmp_path, term):
     world = write_world(tmp_path)
@@ -193,6 +205,30 @@ def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender
     finally:
         engine.shutdown()
     assert sorted(summary["uv_reused"]) == ["floor", "shell"]
+
+
+def test_a_layout_taken_over_keeps_the_earlier_bakes_faces_shrunk(fake_blender, tmp_path):
+    """The faces shrunk are counted where the layout is made; one taken over keeps that count."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["shell"]["times"]["faces_shrunk"] = 7  # as the earlier layout counted
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    assert summary["faces_shrunk"]["shell"] == 7
+    again = json.loads(path.read_text())
+    assert again["faces_shrunk"]["shell"] == 7
+    assert again["entities"]["shell"]["times"]["faces_shrunk"] == 7
 
 
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
@@ -827,6 +863,38 @@ def test_a_light_map_stays_within_its_cap_and_says_the_density_it_reached(tmp_pa
     again = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["shell"]
     assert again["times"]["texels_per_m"] == reached and again["times"]["capped"] == asked
     assert any(f"shell reaches {reached:g} texels/m" in s for s in said)
+
+
+def test_the_settings_record_shrink_unseen_either_way():
+    """What the default chose is recorded as any other setting is."""
+    from roqsim.bake.settings import settings_for
+
+    assert settings_for("default").as_record()["shrink_unseen"] is True
+    assert settings_for("default", shrink_unseen=False).as_record()["shrink_unseen"] is False
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+@pytest.mark.parametrize("shrink", [True, False])
+def test_the_faces_laid_out_smaller_are_counted_and_said(tmp_path, shrink):
+    """The room's outer walls face nothing: laid out at a twentieth by default, and said so."""
+    world = write_world(
+        tmp_path,
+        texels_per_m={"shell": 8, "floor": 16, "props": 60},
+        samples=1,
+        shrink_unseen=shrink,
+    )
+    engine, plugin = _plugin(world)
+    said = []
+    try:
+        summary = run.bake(plugin, device="cpu", jobs=1, log=said.append)
+    finally:
+        engine.shutdown()
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    shrunk = summary["faces_shrunk"]["shell"]
+    assert (shrunk > 0) is shrink and meta["faces_shrunk"]["shell"] == shrunk
+    assert meta["entities"]["shell"]["times"]["faces_shrunk"] == shrunk
+    line = next(s for s in said if "twentieth" in s)
+    assert f"{shrunk} shell face" in line and f"shrink_unseen: {str(shrink).lower()}" in line
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")

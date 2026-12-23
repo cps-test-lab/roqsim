@@ -15,8 +15,9 @@ the emitters emissive (a face that looks at a surface within 2 cm emits nothing:
 panel), the lights -- and, per entity of ``--entities``:
 
 1. lays out the lightmap UVs (unless ``--uv-from`` has them): Smart UV Project without a margin, a
-   shell face nothing in the world sees (a wall's outside) shrunk to a twentieth, Pack Islands by the
-   islands' outline with four texels between them, then every island under six texels across or
+   shell face nothing in the world sees (a wall's outside) shrunk to a twentieth unless
+   ``shrink_unseen`` is off, Pack Islands by the islands' outline with four texels between them,
+   then every island under six texels across or
    three wide scaled up (at most 8 x) and packed again, five rounds at most. Where the faces then
    reach less than three quarters of the asked texels per metre (many small islands, whose least
    sizes and margins take more than their area), it is laid out again on a larger map, up to its
@@ -550,7 +551,8 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
     bpy.ops.object.mode_set(mode="OBJECT")
     uv2 = me.uv_layers["lightmap"]  # leaving edit mode reallocates the layers
     check_uv(name, uv2, "smart project")
-    if unseen and len(unseen) < len(me.polygons):
+    shrunk = len(unseen) if unseen and len(unseen) < len(me.polygons) else 0
+    if shrunk:
         data = uv2.data
         for p in me.polygons:
             if p.index in unseen:
@@ -608,6 +610,7 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
             "islands_enlarged": enlarged,
             "unseen_faces": len(unseen),
+            "faces_shrunk": shrunk,
         }
     )
     return info
@@ -707,7 +710,7 @@ def bake_entity(ename):
             ename,
             ob,
             size,
-            spec["class"] == "shell",
+            spec["class"] == "shell" and SET.get("shrink_unseen", True),
             float(SET["texels_per_m"][spec["class"]]),
             cap,
         ),
