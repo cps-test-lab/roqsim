@@ -152,6 +152,7 @@ generous timeout. Both run as part of ``make test`` **when ROS is sourced**:
 
    source /opt/ros/jazzy/setup.bash
    make test          # unit tests + these nav2 integration tests
+   make test-ros      # these ros2_ws tests alone
 
 Each test starts the launch tree with the venv interpreter (so the bridge subprocess can import
 ``roqsim``) and skips cleanly when ROS/nav2 is unavailable.
