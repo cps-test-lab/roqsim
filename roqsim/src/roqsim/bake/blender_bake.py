@@ -852,12 +852,16 @@ def bake_entity(ename):
             else f"{holdable:g} the cap holds of its area ({asked:g} asked)"
         )
         count = info.get("islands_before_packing")
+        ask = f"ask texels_per_m.{spec['class']} for no more than {holds:g}"
+        way_out = (
+            f"it is the largest light map a bake composes: {ask}"
+            if info["capped"] >= man["cap_max"]
+            else f"raise baked_lighting's {cap_key}, or {ask}"
+        )
         raise EntityError(
             f"its light map is at its cap ({cap_key} {info['capped']} px) and its "
             f"{f'{count} UV islands' if count is not None else 'faces'} reach "
-            f"{kept:g} texels/m of the {of}, under {islands.MIN_KEPT:g} of it: raise "
-            f"baked_lighting's {cap_key}, or ask texels_per_m.{spec['class']} for no more than "
-            f"{holds:g}"
+            f"{kept:g} texels/m of the {of}, under {islands.MIN_KEPT:g} of it: {way_out}"
         )
     t_uv = round(time.time() - t0, 2)
     np.save(OUT / f"{ename}.uv2.npy", uv)

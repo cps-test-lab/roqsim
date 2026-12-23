@@ -8,6 +8,7 @@ for Blender, and -- where Blender is installed -- a small world bakes on the CPU
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import stat
 import sys
@@ -947,6 +948,42 @@ def test_a_light_map_at_its_cap_under_half_the_density_asked_fails_naming_the_ca
         engine.shutdown()
     entry = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["shell"]
     assert entry["size"] == asked and entry["times"]["texels_per_m"] >= holds / 2
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_too_sparse_light_map_at_the_largest_cap_is_told_only_the_density(tmp_path, monkeypatch):
+    """At the largest cap a world may set there is no larger map to ask for: the failure names only
+    the density to ask."""
+    from dataclasses import replace
+
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _bits(), 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="bits" type="mesh" mesh="bits" pos="-1 -1 0.3" '
+        'contype="0" conaffinity="0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        asked = plugin.analysis.export.entities["shell"].size
+        plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
+        monkeypatch.setattr(run, "CAP_MAX", asked)
+        with pytest.raises(BakeRunError) as failed:
+            run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work")
+    finally:
+        engine.shutdown()
+    said = str(failed.value)
+    assert re.search(
+        rf"shell: .*at its cap \(map_cap {asked} px\).*: it is the largest light map a bake "
+        r"composes: ask texels_per_m\.shell for no more than [\d.]+",
+        said,
+    ), said
+    assert "raise" not in said
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
