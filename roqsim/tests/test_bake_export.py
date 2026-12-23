@@ -367,3 +367,87 @@ def test_a_light_of_the_right_shape_passes():
 
     light = {"type": "area", "pos": [0, 0, 3], "size": [1.0, 0.5], "dir": [0, 0, -1], "power_w": 50}
     assert check_lights([light]) == []
+
+
+def test_two_coincident_opposite_triangles_are_pushed_apart():
+    from roqsim.bake.export import separate_sheets
+
+    t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+    out = separate_sheets(np.stack([t, t[::-1]]))
+    assert out[0, :, 2] == pytest.approx([0.0005] * 3) and out[1, :, 2] == pytest.approx(
+        [-0.0005] * 3
+    )
+
+
+def test_small_triangles_side_by_side_stay_where_they_are():
+    """Their corners round to the same 0.1 mm points; they are not one sheet seen from two sides."""
+    from roqsim.bake.export import separate_sheets
+
+    s = 3e-5  # a fine part's triangles, 30 um across
+    a = np.array([[0, 0, 0], [s, 0, 0], [0, s, 0]], float)
+    b = np.array([[s, 0, 0], [s, s, 0], [0, s, 0]], float)
+    tri = np.stack([a, b[::-1]])  # facing away from each other, as a fold can
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_sheet_whose_sides_straddle_a_rounding_boundary_is_pushed_apart():
+    """Its two sides are 20 nm apart, well within the tolerance, but on either side of 0.05 mm."""
+    from roqsim.bake.export import separate_sheets
+
+    x = 5e-5
+    front = np.array([[x - 1e-8, 0, 0], [x - 1e-8, 0.05, 0], [x - 1e-8, 0, 0.05]], float)
+    back = (front + [2e-8, 0, 0])[::-1]
+    out = separate_sheets(np.stack([front, back]))
+    assert np.abs(out[:, :, 0] - np.stack([front, back])[:, :, 0]).max() == pytest.approx(5e-4)
+
+
+def test_a_sheet_drawn_twice_the_same_way_round_stays():
+    from roqsim.bake.export import separate_sheets
+
+    t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+    tri = np.stack([t, t[[1, 2, 0]]])
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_two_faces_looking_into_each_other_are_not_one_sheet():
+    """Within the corner tolerance of a 1 m face, but 0.4 mm apart: pushed, they would cross."""
+    from roqsim.bake.export import separate_sheets
+
+    up = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    down = up[::-1] + [0.0, 0.0, 0.4e-3]
+    tri = np.stack([up, down])
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_finely_tessellated_rod_is_searched_in_bounded_memory():
+    """The sides of a 1 mm rod a metre long: thousands of triangles round one place, every pair a
+    candidate, compared a chunk at a time."""
+    import tracemalloc
+
+    from roqsim.bake.export import separate_sheets
+
+    n = 4000
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    ring = np.stack([1e-3 * np.cos(a), 1e-3 * np.sin(a)], 1)
+    nxt = np.roll(ring, -1, 0)
+    lo = np.concatenate([ring, np.zeros((n, 1))], 1)
+    lo2 = np.concatenate([nxt, np.zeros((n, 1))], 1)
+    hi, hi2 = lo + [0, 0, 1.0], lo2 + [0, 0, 1.0]
+    tri = np.concatenate([np.stack([lo, lo2, hi2], 1), np.stack([lo, hi2, hi], 1)])
+    tracemalloc.start()
+    try:
+        out = separate_sheets(tri)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert np.array_equal(out, tri) and peak < 300e6
+
+
+def test_two_faces_facing_away_a_gap_apart_are_not_one_sheet():
+    """A slab's top and bottom 0.4 mm apart: two surfaces, each lit as it is, not pushed."""
+    from roqsim.bake.export import separate_sheets
+
+    up = np.array([[0.0, 0.0, 0.4e-3], [1.0, 0.0, 0.4e-3], [0.0, 1.0, 0.4e-3]])
+    down = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])[::-1]
+    tri = np.stack([up, down])
+    assert np.array_equal(separate_sheets(tri), tri)

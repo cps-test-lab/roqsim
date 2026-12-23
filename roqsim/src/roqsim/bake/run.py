@@ -67,6 +67,7 @@ from .. import exit_status
 from . import fingerprint as fp
 from .analysis import Analysis
 from .compose import rasterize
+from .export import separate_sheets
 from .settings import FORMAT_VERSION, SHELL_P95
 from .store import (
     INDIRECT_DIVISOR,
@@ -128,6 +129,26 @@ def blender_script() -> str:
 # -- the work directory -----------------------------------------------------------------------------
 
 
+def sheets_apart(entities: dict) -> dict[str, np.ndarray]:
+    """The triangles Blender bakes of each of *entities*: its own, with each geom's coincident,
+    opposite triangles pushed apart (:func:`roqsim.bake.export.separate_sheets`), so each side of a
+    sheet is lit as itself. A geom is taken whole, across the entities its triangles lie in: a
+    two-sided floor's top goes to the floor's light map and its underside to the shell's. The
+    world's visual meshes keep the triangles where they are."""
+    pos = {name: np.array(ent.pos, float) for name, ent in entities.items()}
+    parts: dict[int, list] = {}
+    for name, ent in entities.items():
+        for g in np.unique(ent.geom):
+            parts.setdefault(int(g), []).append((name, np.flatnonzero(ent.geom == g)))
+    for pieces in parts.values():
+        moved = separate_sheets(np.concatenate([pos[n][rows] for n, rows in pieces]))
+        at = 0
+        for n, rows in pieces:
+            pos[n][rows] = moved[at : at + len(rows)]
+            at += len(rows)
+    return pos
+
+
 def write_work(analysis: Analysis, work: Path) -> None:
     """What Blender reads (see :mod:`roqsim.bake.blender_bake`)."""
     export = analysis.export
@@ -145,12 +166,13 @@ def write_work(analysis: Analysis, work: Path) -> None:
             entry["texture_file"] = name
         materials.append(entry)
     entities = {}
+    apart = sheets_apart(export.entities)
     for name, ent in export.entities.items():
         uv1 = ent.uv1.copy()
         uv1[..., 1] = 1.0 - uv1[..., 1]
         np.savez_compressed(
             work / "entities" / f"{name}.npz",
-            pos=ent.pos.astype(np.float32),
+            pos=apart[name].astype(np.float32),
             nrm=ent.nrm.astype(np.float32),
             uv1=uv1.astype(np.float32),
             mat=ent.mat,

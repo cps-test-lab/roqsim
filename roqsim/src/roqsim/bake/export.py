@@ -26,8 +26,10 @@ contact shadows are there); a shell larger than one light map is split by geom.
 
 The geometry is fixed for a bake as a bake needs it: a closed mesh wound inside
 out is turned round (MuJoCo draws it, a bake lights the side a face points to); a per-corner normal
-more than 60 degrees off its face takes the face's (a box of eight shared corners); a sheet drawn from
-both sides is pulled 1 mm apart.
+more than 60 degrees off its face takes the face's (a box of eight shared corners). A sheet drawn
+from both sides stays where it is here and in the baked world; only what Blender bakes has its two
+sides pushed apart, each 0.5 mm along its own normal, 1 mm in all
+(:func:`separate_sheets`, called by :func:`roqsim.bake.run.write_work`).
 """
 
 from __future__ import annotations
@@ -219,13 +221,99 @@ def sane_normals(tri: np.ndarray, nrm: np.ndarray, max_deg: float = 60.0) -> np.
     return np.where(off[..., None], fn[:, None, :], n)
 
 
+#: The cell sizes (m) coincident triangles are looked for in: a triangle is looked up at the finest
+#: cell no smaller than its tolerance, among the 27 cells round its centroid's.
+_SHEET_CELLS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
+#: How far (m) apart along its normal the two sides of one sheet may lie, as rounding leaves them.
+_SHEET_PLANE = 1e-6
+#: Candidate pairs compared at once, however many triangles share a cell.
+_SHEET_CHUNK = 1 << 20
+
+_CELL = np.dtype([("x", "<i8"), ("y", "<i8"), ("z", "<i8")])
+
+
+def _as_cells(c: np.ndarray) -> np.ndarray:
+    out = np.empty(len(c), _CELL)
+    out["x"], out["y"], out["z"] = c[:, 0], c[:, 1], c[:, 2]
+    return out
+
+
+def _sheet_pairs(cen: np.ndarray, tol: np.ndarray, fn: np.ndarray):
+    """Pairs ``(i, j)`` whose centroids lie within the larger of their tolerances and whose normals
+    face away from each other: what :func:`separate_sheets` compares corner by corner."""
+    level = np.minimum(np.searchsorted(_SHEET_CELLS, tol), len(_SHEET_CELLS) - 1)
+    offsets = np.array(np.meshgrid(*[[-1, 0, 1]] * 3, indexing="ij")).reshape(3, -1).T
+    for k, size in enumerate(_SHEET_CELLS):
+        mine = np.flatnonzero(level == k)
+        if not len(mine):
+            continue
+        cell = np.floor(cen / size).astype(np.int64)
+        cell -= cell.min(0) - 1
+        span = cell.max(0) + 2
+        if float(span[0]) * float(span[1]) * float(span[2]) < 2**62:
+            # one integer per cell: fast to sort and search
+            def encode(c, span=span):
+                return (c[:, 0] * span[1] + c[:, 1]) * span[2] + c[:, 2]
+
+            keys = encode(cell)
+            order = np.argsort(keys, kind="stable")
+        else:
+            encode = _as_cells
+            keys = encode(cell)
+            order = np.argsort(keys, order=("x", "y", "z"))
+        ordered = keys[order]
+        for off in offsets:
+            want = encode(cell[mine] + off)
+            lo = np.searchsorted(ordered, want, "left")
+            hi = np.searchsorted(ordered, want, "right")
+            n = hi - lo
+            cum = np.cumsum(n)
+            total = int(cum[-1])
+            # Pairs a chunk at a time, counted over all of them: however many share a cell.
+            for a in range(0, total, _SHEET_CHUNK):
+                pair = np.arange(a, min(a + _SHEET_CHUNK, total), dtype=np.int64)
+                q = np.searchsorted(cum, pair, "right")  # the query each pair is of
+                i = mine[q]
+                j = order[lo[q] + pair - (cum[q] - n[q])]
+                keep = (i != j) & (np.einsum("ij,ij->i", fn[i], fn[j]) < -0.5)
+                i, j = i[keep], j[keep]
+                d = np.linalg.norm(cen[i] - cen[j], axis=1)
+                keep = d <= np.maximum(tol[i], tol[j])
+                yield i[keep], j[keep]
+
+
 def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
-    """Push each of two coincident, opposite triangles half of *gap* along its own normal."""
+    """Push each of two coincident, opposite triangles half of *gap* along its own normal.
+
+    For the bake only (:func:`roqsim.bake.run.write_work`), so each side of a sheet gets a light of
+    its own; the world draws them where they are.
+
+    Coincident: each corner of one within a thousandth of the pair's longest edge (at least a
+    micrometre) of a corner of the other, and in one plane, to within :data:`_SHEET_PLANE`;
+    opposite: facing away from each other. Two faces a gap apart are two surfaces, and stay. Pairs are looked for by their centroids, among the cells
+    round each, so two that straddle a cell's boundary are found as well; two small triangles side by
+    side are not coincident, and stay where they are."""
     fn = face_normals(tri)
     a = _areas(tri)
-    key = np.sort(np.round(tri, 4), axis=1).reshape(len(tri), -1)
-    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
-    shared = (cnt[inv.ravel()] > 1) & (a > 1e-12)
+    live = np.flatnonzero(a > 1e-12)
+    if len(live) < 2:
+        return tri
+    t = tri[live].astype(np.float64)
+    edge = np.linalg.norm(t - t[:, [1, 2, 0]], axis=2).max(1)
+    tol = np.maximum(1e-6, 1e-3 * edge)
+    shared = np.zeros(len(tri), bool)
+    for i, j in _sheet_pairs(t.mean(1), tol, fn[live]):
+        if not len(i):
+            continue
+        pair_tol = np.maximum(tol[i], tol[j])
+        # every corner of i near some corner of j
+        dist = np.linalg.norm(t[i][:, :, None, :] - t[j][:, None, :, :], axis=3)
+        same = (dist.min(2) <= pair_tol[:, None]).all(1)
+        # One sheet lies in one plane. Two faces apart along the normal are two surfaces: looking
+        # into each other, pushing would put each through the other; facing away, they need none.
+        ahead = np.einsum("ij,ij->i", t[j].mean(1) - t[i].mean(1), fn[live[i]])
+        same &= np.abs(ahead) <= _SHEET_PLANE
+        shared[live[i[same]]] = shared[live[j[same]]] = True
     if not shared.any():
         return tri
     out = tri.copy()
@@ -464,7 +552,6 @@ def export_world(
             uv = uv[:, ::-1]
         turned += int(flipped)
         nrm = sane_normals(tri, nrm)
-        tri = separate_sheets(tri)
         R, p = d.geom_xmat[g].reshape(3, 3), d.geom_xpos[g]
         wtri, wnrm = tri @ R.T + p, nrm @ R.T
         if rec.kind == "see_through":
