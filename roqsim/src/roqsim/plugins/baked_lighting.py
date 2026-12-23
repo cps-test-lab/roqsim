@@ -57,6 +57,8 @@ schema)::
       shrink_unseen: true   # a shell face nothing in the world sees is laid out at a twentieth
       denoise: true         # Open Image Denoise over the passes
       lights: auto          # auto (fixtures, else MJCF lights, else the default) | a list of lights
+      sky: 20               # a uniform white sky's radiance, W/(m² sr), lighting every face open
+                            #   to it; left out: the rule's (0.0025 with the default light, else 0)
       emitters: []          # lamps no material declares: [{match: glob, strength_w_m2: 20.0}]
       exclude: []           # static geoms (glob on the name) left unbaked, lit live
       occluders: null       # the moving geoms (globs) whose shadow is baked; when not set, what
@@ -109,6 +111,13 @@ class BakedLightingPlugin(Plugin):
             "inside); false for one seen from outside",
         ),
         "lights": Field((str, list), default="auto", doc="auto, or a list of lights"),
+        "sky": Field(
+            float,
+            default=None,
+            minimum=0.0,
+            unit="W/(m² sr)",
+            doc="a uniform white sky's radiance (left out: the rule's, 0.0025 with the default light, else 0)",
+        ),
         "emitters": Field(
             list, default=None, doc="lamps no material declares: [{match, strength_w_m2}]"
         ),
@@ -191,6 +200,7 @@ class BakedLightingPlugin(Plugin):
                 spec,
                 settings,
                 lights=c.get("lights", "auto"),
+                sky=c.get("sky"),
                 emitters=c.get("emitters") or [],
                 exclude=tuple(c.get("exclude") or ()),
                 occluders=tuple(c["occluders"]) if c.get("occluders") is not None else None,
