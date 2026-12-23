@@ -208,7 +208,7 @@ def _scene_material(
     png: str,
     rgba: list[float] | None,
     tex_names: dict[str, str],
-    mat_names: dict,
+    mat_names: dict[tuple, str],
     pbr: dict | None = None,
 ) -> str:
     """Material for a texture the *importer* pinned beside scene.json (``obj['texture']``), deduped by file.
@@ -237,7 +237,9 @@ def _scene_material(
     return mat_names[key]
 
 
-def _object_material(spec: mujoco.MjSpec, rgba: list[float], pbr: dict, mat_names: dict) -> str:
+def _object_material(
+    spec: mujoco.MjSpec, rgba: list[float], pbr: dict, mat_names: dict[tuple, str]
+) -> str:
     """The material of an untextured object the importer gave a ``metallic`` or ``roughness``: its
     colour and those, one material per distinct look."""
     key = (tuple(float(c) for c in rgba), tuple(sorted(pbr.items())))
@@ -593,8 +595,8 @@ def build_spec(
     tex_names: dict[str, str] = {}
     mat_names: dict[int, str] = {}
     uv_scales: dict[int, float] = {}
-    src_mat_names: dict = {}
-    pbr_mat_names: dict = {}
+    src_mat_names: dict[tuple, str] = {}
+    pbr_mat_names: dict[tuple, str] = {}
     sided: list[str] = []
 
     for obj in manifest["objects"]:

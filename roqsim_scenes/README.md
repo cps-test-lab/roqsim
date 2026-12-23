@@ -412,7 +412,8 @@ other generated room inherits. It is authored, so a rebake reads it and never ov
 `materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (what
 keeps a soffit, which faces away from every lamp below it, from rendering near-black) / `specular`
 and `shininess` (0 to 1, MuJoCo's 0.5 when left out: lower them for a matt wall that otherwise
-glares round its openings). The
+glares round its openings) / `metallic` and `roughness` (0 to 1, unset when left out: drawn by the
+Filament renderer and a glTF export, not by MuJoCo's classic renderer). The
 `light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
 round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with

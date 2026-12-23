@@ -520,10 +520,9 @@ class _Materials:
     """glTF materials and the images they sample, one per distinct look, created on first use.
 
     A material's colour is MuJoCo's resolved colour (:func:`roqsim.scene_content.resolved_rgba`);
-    its texture is its RGB-role texture, multiplied by that colour as MuJoCo does. Its metalness
-    and roughness are the material's ``metallic`` and ``roughness`` where it sets them; where it
-    leaves them unset (MuJoCo's -1), it is not metallic and as rough as its ``shininess`` leaves
-    it. glTF's base
+    its texture is its RGB-role texture, multiplied by that colour as MuJoCo does. Its metalness and
+    roughness are the material's ``metallic`` and ``roughness`` where it sets them; unset (MuJoCo's
+    -1), it is not metallic and as rough as its ``shininess`` leaves it. glTF's base
     colour stops at 1 while roqsim's tint does not (``docs/textures.rst``), so a textured tint above
     1 is multiplied into a copy of the image instead, and an untextured one is clamped with a
     warning naming the material.

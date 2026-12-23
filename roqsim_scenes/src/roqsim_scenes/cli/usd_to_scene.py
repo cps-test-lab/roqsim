@@ -52,8 +52,9 @@ and ``roughness``, an MDL shader's own inputs for them (``OmniSurface``'s ``meta
 ``specular_reflection_roughness``, ``OmniPBR``'s ``metallic_constant`` and
 ``reflection_roughness_constant``), or ``--material-pbr`` for a material, which wins and names
 materials as ``--material-rgba`` does. The object carries each value the source authors
-(``metallic``, ``roughness``, where from in ``pbr_from``), held to 0..1 as a renderer reads it, and
-none it leaves to a fallback or a texture; MuJoCo's classic renderer draws neither, its Filament
+(``metallic``, ``roughness``, where from in ``pbr_from``), held to 0..1 as a renderer reads it and
+named in the summary where it was not, and none it leaves to a fallback, to a texture or to a map
+``OmniPBR`` weighs in beside its constant; MuJoCo's classic renderer draws neither, its Filament
 renderer and a glTF export do.
 
 **Which prim a face is.** Blender's importer renames prims and merges a mesh into its parent, so the
@@ -111,6 +112,15 @@ _MDL_PBR_INPUTS = {
     "metallic": ("metalness", "metallic_constant"),
     "roughness": ("specular_reflection_roughness", "reflection_roughness_constant"),
 }
+#: An MDL constant a texture map stands beside, as ``OmniPBR`` has them: the map's input and the
+#: input weighing it. The constant is what is drawn only where no map is given or its weight is 0.
+_MDL_PBR_MAPS = {
+    "metallic_constant": ("metallic_texture", "metallic_texture_influence"),
+    "reflection_roughness_constant": (
+        "reflectionroughness_texture",
+        "reflection_roughness_texture_influence",
+    ),
+}
 
 
 def _argv() -> list[str]:
@@ -151,11 +161,11 @@ def material_table(stage) -> dict[str, dict]:
         if not prim.IsA(UsdShade.Material):
             continue
         mat = UsdShade.Material(prim)
-        entry: dict = {"name": prim.GetName(), "mdl": None, "rgba": None, "pbr": {}}
+        entry: dict = {"name": prim.GetName(), "mdl": None, "rgba": None, "pbr": {}, "held": []}
         universal = mat.ComputeSurfaceSource()[0]
         if universal and universal.GetIdAttr().Get() == "UsdPreviewSurface":
             entry["rgba"] = _preview_rgba(universal)
-            entry["pbr"] = _pbr(universal, _PREVIEW_PBR_INPUTS)
+            entry["pbr"], entry["held"] = _pbr(universal, _PREVIEW_PBR_INPUTS)
         else:
             # A shader is MDL by its MDL module, on the mdl output or the universal one, as
             # Omniverse writes it; one naming none is not taken for MDL.
@@ -170,7 +180,7 @@ def material_table(stage) -> dict[str, dict]:
                     if value is not None and value is not _NO_VALUE:
                         entry["rgba"] = [round(float(c), 4) for c in value] + [1.0]
                         break
-                entry["pbr"] = _pbr(shader, _MDL_PBR_INPUTS)
+                entry["pbr"], entry["held"] = _pbr(shader, _MDL_PBR_INPUTS)
         table[str(prim.GetPath())] = entry
     return table
 
@@ -217,18 +227,39 @@ def _preview_rgba(shader) -> list[float] | None:
     return [round(float(v), 4) for v in c] + [round(float(a), 4)]
 
 
-def _pbr(shader, inputs: dict[str, tuple[str, ...]]) -> dict[str, float]:
+def _pbr(shader, inputs: dict[str, tuple[str, ...]]) -> tuple[dict[str, float], list[str]]:
     """The ``metallic`` and ``roughness`` *shader* authors as values, each from the first of its
-    *inputs* that gives one, held to 0..1; a term left to the shader's fallback or to a texture is
-    not there."""
-    out = {}
+    *inputs* that gives one, and the terms held to 0..1 from outside it. A term left to the
+    shader's fallback, to a texture, or to a map that weighs in beside its constant is not there."""
+    out, held = {}, []
     for term, names in inputs.items():
         for name in names:
             value = _input_value(shader, name)
-            if value is not None and value is not _NO_VALUE:
-                out[term] = round(min(max(float(value), 0.0), 1.0), 4)
+            if value is None or value is _NO_VALUE:
+                continue
+            if _mapped(shader, name):
                 break
-    return out
+            value = float(value)
+            out[term] = round(min(max(value, 0.0), 1.0), 4)
+            if not 0.0 <= value <= 1.0:
+                held.append(f"{term} {value:g}")
+            break
+    return out, held
+
+
+def _mapped(shader, constant: str) -> bool:
+    """Whether a texture map weighs in beside *shader*'s *constant* (:data:`_MDL_PBR_MAPS`): a map
+    given, and a weight that is not authored 0."""
+    if constant not in _MDL_PBR_MAPS:
+        return False
+    texture, weight = _MDL_PBR_MAPS[constant]
+    given = _input_value(shader, texture)
+    if given is _NO_VALUE:
+        return True
+    if given is None or not getattr(given, "path", given):
+        return False
+    w = _input_value(shader, weight)
+    return w is None or w is _NO_VALUE or float(w) != 0.0
 
 
 def face_materials(mesh) -> tuple[list[str | None], list[int], list[str]]:
@@ -392,6 +423,14 @@ def hidden_meshes(stage) -> list[dict]:
     return out
 
 
+def _numbers(parts: list[str], option: str, form: str, item: str) -> list[float]:
+    """*parts* as numbers, or the option's own message naming *item*."""
+    try:
+        return [float(v) for v in parts]
+    except ValueError:
+        raise SystemExit(f"{option} wants {form}, not {item!r}") from None
+
+
 def parse_material_rgba(items: list[str]) -> dict[str, list[float]]:
     """``NAME=R,G,B[,A]`` (linear, 0..1) -> {NAME: [R, G, B, A]}."""
     out = {}
@@ -400,7 +439,8 @@ def parse_material_rgba(items: list[str]) -> dict[str, list[float]]:
         parts = value.split(",") if sep else []
         if not name or len(parts) not in (3, 4):
             raise SystemExit(f"--material-rgba wants NAME=R,G,B[,A], not {item!r}")
-        rgba = [float(v) for v in parts] + ([1.0] if len(parts) == 3 else [])
+        rgba = _numbers(parts, "--material-rgba", "NAME=R,G,B[,A]", item)
+        rgba += [1.0] if len(parts) == 3 else []
         if not all(0.0 <= v <= 1.0 for v in rgba):
             raise SystemExit(f"--material-rgba: each component is from 0 to 1, not {item!r}")
         out[name] = rgba
@@ -415,7 +455,7 @@ def parse_material_pbr(items: list[str]) -> dict[str, dict[str, float]]:
         parts = value.split(",") if sep else []
         if not name or len(parts) != 2:
             raise SystemExit(f"--material-pbr wants NAME=METALLIC,ROUGHNESS, not {item!r}")
-        metallic, roughness = (float(v) for v in parts)
+        metallic, roughness = _numbers(parts, "--material-pbr", "NAME=METALLIC,ROUGHNESS", item)
         if not (0.0 <= metallic <= 1.0 and 0.0 <= roughness <= 1.0):
             raise SystemExit(f"--material-pbr: each value is from 0 to 1, not {item!r}")
         out[name] = {"metallic": metallic, "roughness": roughness}
@@ -865,6 +905,12 @@ def main() -> None:
                 else ""
             )
         )
+    for path, info in sorted(table.items()):
+        if info["held"] and any(e.get("material_path") == path for e in entries):
+            print(
+                f"  material {info['name']!r} authors {', '.join(info['held'])}, outside 0..1: "
+                "held to 0..1 as a renderer reads it"
+            )
     sided = sum(1 for e in entries if e.get("double_sided"))
     print(
         f"  {sided} of {len(entries)} object(s) are double-sided (doubleSided): scene-to-mjcf draws "
