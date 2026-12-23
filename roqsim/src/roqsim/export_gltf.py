@@ -107,7 +107,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from . import exit_status, logging_setup, meshopt, tessellate
+from . import double_sided, exit_status, logging_setup, meshopt, tessellate
 from .rendering import view_forward
 from .scene_content import (
     Geom,
@@ -241,9 +241,10 @@ def generated_uv(verts: np.ndarray, size, texrepeat, texuniform: bool) -> np.nda
 
 
 def mesh_triangles(
-    model: mujoco.MjModel, mesh: Mesh
+    model: mujoco.MjModel, mesh: Mesh, twins: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
-    """A MuJoCo mesh with MuJoCo's own normals: ``(verts, normals, faces, uv)``.
+    """A MuJoCo mesh with MuJoCo's own normals: ``(verts, normals, faces, uv)``; with *twins*, the
+    first half of its faces only, the rest being their reverse-wound twins (:mod:`.double_sided`).
 
     MuJoCo indexes positions, normals and texture coordinates separately (OBJ-style); one GPU index
     takes the unique (position, normal, texcoord) triples the faces use. The normals are MuJoCo's,
@@ -252,6 +253,8 @@ def mesh_triangles(
     mid = mesh.source
     va = int(model.mesh_vertadr[mid])
     fa, fn = int(model.mesh_faceadr[mid]), int(model.mesh_facenum[mid])
+    if twins:
+        fn //= 2
     na = int(model.mesh_normaladr[mid])
     faces = model.mesh_face[fa : fa + fn]
     fnorm = model.mesh_facenormal[fa : fa + fn]
@@ -567,10 +570,11 @@ class _Materials:
             )
         return tex
 
-    def get(self, matid: int, rgba, textured: bool) -> int:
+    def get(self, matid: int, rgba, textured: bool, double_sided: bool = False) -> int:
         """The material for a surface of material ``matid`` (-1 for none) and geom colour ``rgba``.
 
         ``textured``: the surface has texture coordinates, so the material's texture applies.
+        ``double_sided``: the surface is seen from both sides (glTF's ``doubleSided``).
         """
         model = self.model
         rgba = resolved_rgba(model, matid, rgba)
@@ -580,7 +584,7 @@ class _Materials:
         else:
             emission, shininess = 0.0, 0.5
         tex = self.texture(matid) if textured else None
-        key = (matid, tuple(round(c, 6) for c in rgba), tex is not None)
+        key = (matid, tuple(round(c, 6) for c in rgba), tex is not None, double_sided)
         if key in self._index:
             return self._index[key]
         bright = any(c > 1.0 for c in rgba[:3])
@@ -610,6 +614,8 @@ class _Materials:
             mat["emissiveFactor"] = [srgb_to_linear(min(emission * c, 1.0)) for c in base[:3]]
         if base[3] < 1.0:
             mat["alphaMode"] = "BLEND"
+        if double_sided:
+            mat["doubleSided"] = True
         self._index[key] = self.doc.add("materials", mat)
         return self._index[key]
 
@@ -855,8 +861,12 @@ def export_gltf(
 
     meshes: dict[tuple, int] = {}
     infinite = []
+    # Twin faces are MuJoCo's way to draw a face's other side; glTF says it of the material.
+    sided = double_sided.geoms(model)
     for geom in content.geoms:
-        mesh_index = _geom_mesh(doc, model, content, geom, materials, meshes, segments, extent)
+        mesh_index = _geom_mesh(
+            doc, model, content, geom, materials, meshes, segments, extent, geom.id in sided
+        )
         if mesh_index is None:
             continue
         if geom.type == "plane" and (geom.size[0] <= 0 or geom.size[1] <= 0):
@@ -1086,27 +1096,37 @@ def _geom_mesh(
     cache: dict[tuple, int],
     segments: int,
     extent: float,
+    two_sided: bool = False,
 ) -> int | None:
     """The glTF mesh drawing ``geom``, shared by every geom that looks the same; None if empty.
+    ``two_sided``: it is drawn from both sides (its material ``doubleSided``).
 
     A geom whose material has a texture carries the texture coordinates MuJoCo's renderer gives it:
     a primitive's own, a mesh's own, or for a mesh with none the ones MuJoCo generates from its
     vertices -- each scaled by ``texrepeat`` and ``texuniform`` as MuJoCo scales them.
     """
     tex = materials.texture(geom.matid)
-    material = materials.get(geom.matid, geom.rgba, textured=tex is not None)
+    material = materials.get(
+        geom.matid, geom.rgba, textured=tex is not None, double_sided=two_sided
+    )
     mat = content.materials[geom.matid] if geom.matid >= 0 else None
     look = (material,) if tex is None else (material, tuple(mat.texrepeat), mat.texuniform)
     size = tuple(round(float(v), 9) for v in geom.size)
     if geom.type == "mesh":
         # The geom's size enters the texture coordinates, so it is part of what the mesh looks like.
-        key = ("mesh", content.meshes[geom.mesh].source, *look, size if tex is not None else None)
+        key = (
+            "mesh",
+            content.meshes[geom.mesh].source,
+            *look,
+            size if tex is not None else None,
+            two_sided,
+        )
     else:
         key = (geom.type, size, *look)
     if key in cache:
         return cache[key]
     if geom.type == "mesh":
-        verts, normals, faces, uv = mesh_triangles(model, content.meshes[geom.mesh])
+        verts, normals, faces, uv = mesh_triangles(model, content.meshes[geom.mesh], two_sided)
         if tex is not None:
             if uv is None:
                 uv = generated_uv(verts, geom.size, mat.texrepeat, mat.texuniform)

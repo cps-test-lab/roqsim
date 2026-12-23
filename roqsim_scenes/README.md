@@ -220,6 +220,14 @@ radians about its footprint centre, as a world's `pose:` reads its `yaw`). Textu
 `physical_size` sets true tile scale (the baker scales the UVs, since MuJoCo ignores `texrepeat` on
 a UV'd mesh).
 
+**Both sides.** MuJoCo's renderer shows a face from its front only. An object marked `double_sided`
+(by `usd-to-scene`, from USD's `doubleSided`) keeps one geom whose mesh holds each face twice: as the
+source has it, then wound the other way with its normal turned round. It stays one object to every
+reader (a segmentation camera gives it one label, a coverage estimate counts it once) and collides
+by its hull as before. The model text element `roqsim:double_sided` names such geoms
+(`roqsim.double_sided`), so the bake and the glTF export take each face once. The object's mesh
+must be an OBJ with a normal at every face corner, its polygons flat and convex. `--single-sided` draws such objects from their front only.
+
 **Collision** is convex per object by default (`collision: convex`); walls/columns/doors are near-convex
 so their hulls are exact, a concave prop collides as its filled hull. `collision: none` makes the scene
 visual/lidar-only (only the ground plane is solid); `collide: false` on an object in `scene.json` opts
@@ -247,7 +255,9 @@ names each such material and its stand-in. A mirrored mesh keeps its faces wound
 Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under `hidden` in
 `scene.json`, and so are prims scaled to nothing, under `collapsed`. A `PointInstancer` is not
 imported; `scene.json` names it with its instance count, under `point_instancers`. An animated stage
-is read at its start time code, or at time 0 where it authors none. Then bake with `roqsim scenes scene-to-mjcf --scene <name>`.
+is read at its start time code, or at time 0 where it authors none. A mesh the stage marks
+`doubleSided` gives objects marked `double_sided`, which `scene-to-mjcf` draws from both sides. Then
+bake with `roqsim scenes scene-to-mjcf --scene <name>`.
 See `THIRD_PARTY.md` for the depot import's provenance.
 
 ### The cluttered variant

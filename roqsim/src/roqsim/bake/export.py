@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 import mujoco
 import numpy as np
 
+from .. import double_sided as two_sided_geoms
 from .. import tessellate
 from . import islands
 from .settings import BakeSettings
@@ -74,6 +75,9 @@ class GeomRecord:
     #: The light maps its triangles lie in (a shell geom may be split between the floor and the rest).
     entities: list = field(default_factory=list)
     emitter: int | None = None
+    #: Drawn from both sides (:mod:`roqsim.double_sided`): its front baked from both, its twins left
+    #: out.
+    double_sided: bool = False
 
 
 @dataclass
@@ -88,6 +92,8 @@ class Entity:
     mat: np.ndarray  # (n,) into Export.materials
     geom: np.ndarray  # (n,) into Export.geoms
     size: int = 0
+    #: Holds a geom drawn from both sides (:mod:`roqsim.double_sided`).
+    double_sided: bool = False
 
     @property
     def area(self) -> float:
@@ -96,8 +102,10 @@ class Entity:
     @property
     def two_sided(self) -> bool:
         """A prop's mesh is not always wound one way, so both sides are baked and each face keeps the
-        one that sees the light; the shell is made to face the room and baked from that side."""
-        return self.cls == "props"
+        one that sees the light; the shell is made to face the room and baked from that side. A shell
+        map holding a geom drawn from both sides is baked from both too, and only that geom's faces
+        may keep their back (:func:`roqsim.bake.run.keeps_front`)."""
+        return self.cls == "props" or self.double_sided
 
 
 @dataclass
@@ -178,10 +186,14 @@ def _box_uv(tri: np.ndarray, nrm: np.ndarray) -> np.ndarray:
     return uv
 
 
-def _mesh(m: mujoco.MjModel, g: int):
+def _mesh(m: mujoco.MjModel, g: int, twins: bool = False):
+    """A mesh geom's triangles; with *twins*, the first half only, its front, the rest being their
+    reverse-wound twins (:mod:`roqsim.double_sided`)."""
     k = int(m.geom_dataid[g])
     va, vn = int(m.mesh_vertadr[k]), int(m.mesh_vertnum[k])
     fa, fnum = int(m.mesh_faceadr[k]), int(m.mesh_facenum[k])
+    if twins:
+        fnum //= 2
     tri = m.mesh_vert[va : va + vn][m.mesh_face[fa : fa + fnum]].astype(float)
     na = int(m.mesh_normaladr[k])
     nrm = m.mesh_normal[na : na + int(m.mesh_normalnum[k])][
@@ -322,11 +334,12 @@ def separate_sheets(tri: np.ndarray, gap: float = 1e-3) -> np.ndarray:
     return out
 
 
-def geom_triangles(m: mujoco.MjModel, g: int, plane_half=None):
-    """``(tri, nrm, uv)`` of geom *g* in its own frame; *uv* in MuJoCo's convention or ``None``."""
+def geom_triangles(m: mujoco.MjModel, g: int, plane_half=None, twins: bool = False):
+    """``(tri, nrm, uv)`` of geom *g* in its own frame; *uv* in MuJoCo's convention or ``None``.
+    *twins*: a mesh holding its faces and then their twins, of which its front is taken."""
     gt = int(m.geom_type[g])
     if gt == mujoco.mjtGeom.mjGEOM_MESH:
-        return _mesh(m, g)
+        return _mesh(m, g, twins)
     if gt == mujoco.mjtGeom.mjGEOM_PLANE:
         sx, sy = (float(v) for v in m.geom_size[g][:2])
         if sx <= 0 or sy <= 0:
@@ -477,6 +490,7 @@ def export_world(
             )
         return matkey[key]
 
+    sided = two_sided_geoms.geoms(m)
     todo = []
     index_of: dict[int, int] = {}
     baked_keys: set[str] = set()
@@ -525,6 +539,7 @@ def export_world(
             geom_group=int(m.geom_group[g]),
             material=material_index(g),
             emitter=emitter_geoms.get(g) if kind == "emitter" else None,
+            double_sided=g in sided,
         )
         index_of[g] = len(geoms)
         geoms.append(rec)
@@ -547,7 +562,7 @@ def export_world(
 
     turned = 0
     for rec, g in todo:
-        tri, nrm, uv = geom_triangles(m, g, plane_half=half)
+        tri, nrm, uv = geom_triangles(m, g, plane_half=half, twins=g in sided)
         tri, nrm, flipped = outward(tri, nrm)
         if flipped and uv is not None:
             uv = uv[:, ::-1]
@@ -603,6 +618,7 @@ def export_world(
         ):
             entities[ent.name] = ent
     for ent in entities.values():
+        ent.double_sided = any(geoms[int(gi)].double_sided for gi in np.unique(ent.geom))
         ent.size = map_size(ent.area, ent.cls, settings)
         for gi in np.unique(ent.geom):
             geoms[int(gi)].entities.append(ent.name)

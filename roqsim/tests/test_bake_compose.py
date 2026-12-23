@@ -940,6 +940,102 @@ def test_another_process_pruning_the_cache_fails_no_load(tmp_path, monkeypatch):
     assert pages[0].shape == (4, 8, 3) and meta["pages"] == [[8, 4]]
 
 
+#: A static sheet drawn from both sides: one mesh holding its two faces and then their twins, named
+#: double-sided in the model, as scene-to-mjcf writes it (roqsim.double_sided).
+_SHEET = """
+  <asset>
+    <mesh name="sheet" inertia="shell" vertex="0 0 0  0.4 0 0  0.4 0 0.4  0 0 0.4"
+          face="0 1 2  0 2 3  2 1 0  3 2 0"/>
+  </asset>
+  <custom><text name="roqsim:double_sided" data='["sheet"]'/></custom>
+"""
+
+
+def _sheet_world(tmp_path, collides=False):
+    """The room with the sheet on the world body, or (*collides*) on a body of its own beside a box
+    that collides, so the sheet's thing collides and it is not drawn by a merged mesh."""
+    sheet = '<geom name="sheet" type="mesh" mesh="sheet" contype="0" conaffinity="0"'
+    if collides:
+        sheet = (
+            f'<body name="panel" pos="-1 0 0.5">{sheet}/>'
+            '<geom name="panel_hull" type="box" size="0.2 0.01 0.2" pos="0.2 -0.1 0.2"/></body>'
+        )
+    else:
+        sheet += ' pos="-1 0 0.5"/>'
+    xml = (
+        room()
+        .replace("<mujoco>", "<mujoco>" + _SHEET, 1)
+        .replace("<worldbody>", "<worldbody>" + sheet, 1)
+    )
+    return write_world(tmp_path, xml=xml)
+
+
+def test_a_double_sided_geom_is_baked_from_both_sides_each_face_once(tmp_path):
+    world = _sheet_world(tmp_path)
+    spec = mujoco.MjSpec.from_file(str(world.parent / "room.xml"))
+    analysis, _ = analyse_spec(spec, PRESETS["default"])
+    export = analysis.export
+    names = [g.name for g in export.geoms]
+    sheet = names.index("sheet")
+    assert export.geoms[sheet].double_sided
+    holder = next(e for e in export.entities.values() if sheet in e.geom)
+    assert holder.two_sided
+    assert int((holder.geom == sheet).sum()) == 2  # its two faces, not their twins
+    assert analysis.fingerprint["geoms"]["sheet"]["double_sided"] is True
+    assert analysis.fingerprint["geoms"]["wall_e"]["double_sided"] is False
+
+
+@pytest.mark.parametrize("collides", [False, True], ids=["mergeable", "colliding"])
+def test_a_double_sided_geom_is_drawn_baked_from_both_sides(tmp_path, collides):
+    """A sheet is drawn by a visual of its own whether or not it would be merged: the visual holds
+    its faces both ways round, and is named double-sided, as the sheet is."""
+    from roqsim import double_sided
+    from roqsim.bake.compose import MERGED_FROM_TEXT, _text
+
+    world = _sheet_world(tmp_path, collides=collides)
+    synthetic_bake(world)
+    engine = loaded(world)
+    try:
+        assert codes(engine) == ["bake_used"]
+        m = engine.ctx.model
+        sheet = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet")
+        visual = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "sheet__baked")
+        assert visual >= 0 and m.geom_group[sheet] == 3
+        at = ["world", sheet - int(m.body_geomadr[0])]
+        assert not any(at in drawn for drawn in (_text(m, MERGED_FROM_TEXT) or {}).values())
+        faces = int(m.mesh_facenum[m.geom_dataid[visual]])
+        assert faces == int(m.mesh_facenum[m.geom_dataid[sheet]]) == 4
+        assert visual in double_sided.geoms(m)  # its faces, then their twins
+    finally:
+        engine.shutdown()
+
+
+def test_a_baked_double_sided_sheet_exports_each_face_once(tmp_path):
+    """The glTF and mesh exports of a baked world read the sheet's visual, not the sheet (group 3):
+    its two faces once each, the glTF material double-sided."""
+    from test_export_gltf import _export
+
+    from roqsim.export_mesh import MeshExporter
+
+    world = _sheet_world(tmp_path)
+    synthetic_bake(world)
+    engine = loaded(world)
+    try:
+        m, d = engine.ctx.model, engine.ctx.data
+        mujoco.mj_forward(m, d)
+        glb = _export(m, d, tmp_path)
+        nodes = {glb.nodes[n]["extras"]["geom"]: n for n in glb.geom_nodes()}
+        prim = glb.primitive(nodes["sheet__baked"])
+        assert len(glb.accessor(prim["indices"])) // 3 == 2
+        assert glb.json["materials"][prim["material"]].get("doubleSided") is True
+        exporter = MeshExporter(m)
+        exporter.collect()
+        visual = next(g for g in exporter.geoms if g["name"] == "sheet__baked")
+        assert len(visual["faces"]) == 2
+    finally:
+        engine.shutdown()
+
+
 def test_the_plugin_docstring_lists_every_key_of_its_schema():
     import re
 
@@ -947,3 +1043,37 @@ def test_the_plugin_docstring_lists_every_key_of_its_schema():
 
     listed = re.findall(r"^      (\w+):", baked_lighting.__doc__, re.M)
     assert sorted(listed) == sorted(baked_lighting.BakedLightingPlugin.CONFIG_SCHEMA)
+
+
+def test_on_a_shell_map_only_the_double_sided_geom_may_take_its_back(tmp_path):
+    """A mesh plate sharing the shell's light map with a double-sided sheet stays single-sided: with
+    every back brighter than its front, only the sheet's faces take theirs."""
+    from roqsim.bake import run
+
+    plate = (
+        '<mesh name="plate" inertia="shell" vertex="0 0 0  0.4 0 0  0.4 0.4 0  0 0.4 0" '
+        'face="0 1 2  0 2 3"/>'
+    )
+    world = _sheet_world(tmp_path)
+    xml = (world.parent / "room.xml").read_text()
+    xml = xml.replace("<asset>", "<asset>" + plate, 1).replace(
+        "<worldbody>",
+        '<worldbody><geom name="plate" type="mesh" mesh="plate" pos="1 0 1.5" contype="0" '
+        'conaffinity="0"/>',
+        1,
+    )
+    spec = mujoco.MjSpec.from_string(xml)
+    analysis, _ = analyse_spec(spec, PRESETS["default"])
+    names = [g.name for g in analysis.export.geoms]
+    sheet, plate_id = names.index("sheet"), names.index("plate")
+    ent = next(e for e in analysis.export.entities.values() if sheet in e.geom)
+    assert ent.cls != "props" and plate_id in ent.geom
+    n, size = len(ent.geom), 64
+    g = int(np.ceil(np.sqrt(n)))
+    i = np.arange(n)
+    corner = np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]]) / g
+    uv = np.stack([(i % g) / g, (i // g) / g], 1)[:, None] + corner[None]
+    front = np.zeros((size, size, 3), np.float32)
+    back = np.ones((size, size, 3), np.float32)
+    flip, _ = run.choose_sides(front, back, uv, size, run.keeps_front(analysis, ent))
+    assert flip[ent.geom == sheet].all() and not flip[ent.geom != sheet].any()

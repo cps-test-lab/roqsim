@@ -61,6 +61,11 @@ summary.
 An object whose world transform collapses a dimension (a zero scale) draws nothing; it is listed in
 the manifest (``collapsed``) and not written.
 
+**Both sides.** A mesh the stage marks ``doubleSided`` is meant to be seen from both sides; its
+objects say so (``double_sided``), matched by prim path, and the summary counts them.
+``scene-to-mjcf`` draws each of their faces a second time, reverse-wound, for MuJoCo, whose
+renderer shows a face from its front only (:mod:`roqsim.double_sided`).
+
 **What is not drawn.** Blender imports what the stage draws: a prim authored ``invisible``, or of
 purpose ``guide`` or ``proxy``, is skipped. Each such mesh is listed in the manifest (``hidden``) with
 its triangle count, and each such gprim without one, so a part the file hides is named, not lost. A
@@ -80,6 +85,10 @@ import sys
 
 # Default gray for a prim whose material carries no usable diffuse colour.
 _DEFAULT_RGBA = [0.7, 0.7, 0.72, 1.0]
+
+#: The scene manifest version that added an object's ``double_sided``
+#: (:mod:`roqsim_scenes.scene_manifest`, which Blender's Python cannot import; a test keeps them equal).
+MANIFEST_VERSION_DOUBLE_SIDED = 3
 
 
 #: The diffuse colour inputs of the MDL shaders that have one, in the order they are tried.
@@ -314,6 +323,18 @@ def _drawn(prim) -> bool:
 
     img = UsdGeom.Imageable(prim)
     return img.ComputeVisibility() != "invisible" and img.ComputePurpose() not in ("guide", "proxy")
+
+
+def double_sided_table(stage) -> dict[str, bool]:
+    """Each mesh's and gprim's ``doubleSided``, by prim path (an instance's by their proxies'
+    paths, which the tagged stage gives them)."""
+    from pxr import Usd, UsdGeom
+
+    return {
+        str(prim.GetPath()): bool(UsdGeom.Gprim(prim).GetDoubleSidedAttr().Get())
+        for prim in stage.Traverse(Usd.TraverseInstanceProxies())
+        if prim.IsA(UsdGeom.Gprim)
+    }
 
 
 def hidden_meshes(stage) -> list[dict]:
@@ -645,6 +666,7 @@ def main() -> None:
         unit_scale, unit_from = args.unit_scale, "--unit-scale"
     table = material_table(stage)
     check_material_rgba(override, table)
+    sides = double_sided_table(stage)
     hidden = hidden_meshes(stage)
 
     meshes_dir = os.path.join(args.out_dir, "meshes")
@@ -708,6 +730,8 @@ def main() -> None:
             triangles = write_obj(os.path.join(args.out_dir, rel), part)
             entry = {"name": slug, "mesh": rel, "prim": prim, **_look(mat, table, override)}
             entry.update(triangles=triangles, collide=True)
+            if sides.get(prim):
+                entry["double_sided"] = True
             entries.append(entry)
             if temporary:
                 me = part.data
@@ -736,7 +760,10 @@ def main() -> None:
     # Python, which cannot import the package. A test keeps the two equal.
     manifest = {
         "format": "roqsim_scenes.scene_manifest",
-        "version": 1,
+        # the least version stating it: an object's double_sided came with version 3
+        "version": MANIFEST_VERSION_DOUBLE_SIDED
+        if any("double_sided" in e for e in entries)
+        else 1,
         "name": args.scene_name,
         "source": os.path.basename(args.input_usd),
         "unit_scale": unit_scale,
@@ -758,6 +785,11 @@ def main() -> None:
             f"  MDL material {s['name']!r} ({s['mdl']}) cannot be carried: {s['n']} object(s) drawn "
             f"rgba {s['rgba']} ({s['from']})"
         )
+    sided = sum(1 for e in entries if e.get("double_sided"))
+    print(
+        f"  {sided} of {len(entries)} object(s) are double-sided (doubleSided): scene-to-mjcf draws "
+        "their backs for MuJoCo"
+    )
     for o in overlapping:
         print(
             f"  {o['prim']}: material subsets {', '.join(o['subsets'])} claim faces an earlier "

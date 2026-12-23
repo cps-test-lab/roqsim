@@ -550,6 +550,17 @@ def choose_sides(light, back, uv, size, outward=None) -> tuple[np.ndarray, np.nd
     return flip, side
 
 
+def keeps_front(analysis: Analysis, ent) -> np.ndarray:
+    """Per triangle of *ent*, whether it keeps its front whatever its back sees: a primitive's
+    (:func:`primitive_triangles`), and on a map that is not a prop's, every triangle but those of a
+    geom drawn from both sides -- a wall sharing a shell map with a sheet stays single-sided."""
+    keep = primitive_triangles(analysis, ent)
+    if ent.cls != "props":
+        both = np.array([g.double_sided for g in analysis.export.geoms], bool)[ent.geom]
+        keep = keep | ~both
+    return keep
+
+
 def primitive_triangles(analysis: Analysis, ent) -> np.ndarray:
     """Per triangle of *ent*, whether it belongs to a primitive geom (a box, a cylinder, ...), whose
     triangles :mod:`.export` winds to face out; only a mesh's winding is not known."""
@@ -596,9 +607,7 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
         }
         if ent.two_sided:
             back = _load(passes, name, "light_back")
-            flip, side = choose_sides(
-                light, back, uv, light.shape[0], primitive_triangles(analysis, ent)
-            )
+            flip, side = choose_sides(light, back, uv, light.shape[0], keeps_front(analysis, ent))
             for k in ("light", "direct", "ao"):
                 b = _load(passes, name, f"{k}_back")
                 m[k] = np.where(side[..., None], b, m[k])

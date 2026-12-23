@@ -114,6 +114,7 @@ def test_the_stage_unit_scales_the_scene(tmp_path):
     metres = _import(tmp_path / "m", _stage(tmp_path / "m.usda", 1.0, body))
     assert metres["unit_scale"] == 1.0 and metres["unit_scale_from"] == "metersPerUnit"
     assert metres["bounds_max"][:2] == [100.0, 50.0]
+    assert metres["version"] == 1  # nothing double-sided: readable by any bake
     (tmp_path / "c").mkdir()
     cm = _import(tmp_path / "c", _stage(tmp_path / "c.usda", None, body))
     assert cm["unit_scale"] == 0.01 and cm["bounds_max"][:2] == [1.0, 0.5]
@@ -173,6 +174,16 @@ def test_a_hidden_mesh_is_listed_not_drawn(tmp_path):
     scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
     assert [o["name"] for o in scene["objects"]] == ["Q"]
     assert scene["hidden"] == [{"prim": "/W/Lid", "triangles": 2}]
+
+
+def test_a_double_sided_mesh_says_so_and_is_counted(tmp_path):
+    body = _QUAD.format(name="Two", api="", extra="uniform bool doubleSided = 1") + _QUAD.format(
+        name="One", api="", extra=""
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    by_name = {o["name"]: o for o in scene["objects"]}
+    assert by_name["Two"].get("double_sided") is True and "double_sided" not in by_name["One"]
+    assert "1 of 2 object(s) are double-sided" in scene["_log"]
 
 
 def _faces(scene_dir: Path, entry: dict) -> list[tuple[int, int, int, int]]:
@@ -296,6 +307,22 @@ def test_a_mesh_inside_an_instance_is_imported(tmp_path):
     assert sorted(o["prim"] for o in scene["objects"]) == ["/W/Copy/Q", "/W/Proto/Q"]
 
 
+def test_double_sided_is_matched_by_prim_path(tmp_path):
+    """Two meshes of one name, one double-sided: each object says what its own prim says."""
+    body = (
+        '\n    def Xform "A"\n    {'
+        + _QUAD.format(name="Q", api="", extra="uniform bool doubleSided = 1")
+        + '\n    }\n    def Xform "B"\n    {'
+        + _QUAD.format(name="Q", api="", extra="")
+        + "\n    }"
+    )
+    scene = _import(tmp_path, _stage(tmp_path / "m.usda", 1.0, body))
+    by_prim = {o["prim"]: o for o in scene["objects"]}
+    assert by_prim["/W/A/Q"].get("double_sided") is True
+    assert "double_sided" not in by_prim["/W/B/Q"]
+    assert scene["version"] == 3  # an object's double_sided came with manifest version 3
+
+
 def _red() -> str:
     """One preview material, Red, for a stage that holds no other."""
     return """
@@ -343,6 +370,14 @@ def test_a_gprim_is_imported_as_its_own_object(tmp_path):
     xs = [v[0] for v in _verts(scene["_dir"], box)]
     assert min(xs) == pytest.approx(0.0) and max(xs) == pytest.approx(2.0)
     assert by_prim["/W/Holder/Ball"]["rgba_from"] == "default"
+    assert "double_sided" not in box
+
+
+def test_a_double_sided_gprim_says_so(tmp_path):
+    body = '\n    def Cube "Box"\n    {\n        uniform bool doubleSided = 1\n    }'
+    scene = _import(tmp_path, _stage(tmp_path / "g2.usda", 1.0, body))
+    (box,) = scene["objects"]
+    assert box["prim"] == "/W/Box" and box.get("double_sided") is True
 
 
 def test_an_animated_transform_is_read_at_the_time_the_stage_gives(tmp_path):

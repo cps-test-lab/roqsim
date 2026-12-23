@@ -91,7 +91,11 @@ def compute(export: Export, light: dict, settings: BakeSettings) -> dict:
             sel = ent.geom == gi
             part = geoms.setdefault(
                 rec.key,
-                {"entities": {}, "material": material_record(export.materials[rec.material])},
+                {
+                    "entities": {},
+                    "material": material_record(export.materials[rec.material]),
+                    "double_sided": bool(rec.double_sided),
+                },
             )
             part["entities"][ent.name] = summary(ent.pos[sel], ent.uv1[sel])
     return {
