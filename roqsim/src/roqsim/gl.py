@@ -273,6 +273,22 @@ def select_raster_threads() -> int | None:
     return _threads_chosen
 
 
+def software_rendering() -> bool:
+    """Whether offscreen GL rasterises on the CPU: ``osmesa``, or ``egl`` on a node with neither a
+    render node nor an NVIDIA device (Mesa's surfaceless llvmpipe)."""
+    backend = os.environ.get("MUJOCO_GL", "")
+    if backend == "osmesa":
+        return True
+    # NVIDIA's EGL needs no DRI render node: a container given the GPU may show none.
+    return backend == "egl" and render_node() is None and not os.path.exists("/dev/nvidiactl")
+
+
+def chosen_raster_threads() -> int | None:
+    """The ``LP_NUM_THREADS`` :func:`select_raster_threads` chose, or ``None`` where it chose none
+    (set by the user, opted out, or not run)."""
+    return _threads_chosen
+
+
 def raster_threads() -> int | None:
     """The rasteriser thread count in effect for llvmpipe (``LP_NUM_THREADS``), or ``None`` where it
     is unset and Mesa counts the CPUs itself."""

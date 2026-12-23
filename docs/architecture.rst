@@ -941,21 +941,58 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    and a consumer of the raw topic alone does not pay for the JPEG (or, for depth published as
    ``16UC1``, for the RVL of its ``compressedDepth`` companion -- an order dearer than the JPEG,
    since RVL has no C library behind it).
--  **Two modes** (``sim.render.mode``). ``sync``, the default, draws on the physics thread and the
-   tick waits for its frames: deterministic, and what lockstep (§10) requires -- a world with
-   ``sim.sync.enabled`` cannot ask for ``async``. ``async`` gives each renderer a worker thread that
-   opens, drives and closes it (a GL context is thread-affine) and draws its own copy of the model,
-   updated from each snapshot; the physics thread hands it the batch and steps on. A slot of one:
-   a batch posted while another waits replaces it (newest wins, the replaced ones counted as
-   ``dropped``), so nothing queues, and a frame is stamped with its snapshot's time, a tick or more
-   before the one that publishes it; its noise is drawn at that time (``ctx.rng_for(..., at=)``), so
-   an async frame is the sync frame of its stamp. A worker whose renderer failed raises on the
-   physics thread at the next tick, and a worker that does not open or draw a batch a caller waits
-   for within ``sim.render.timeout_s`` is named as hung (opening waits for the renderer's own
-   ``open_timeout_s`` where that is longer: a renderer slow to start). ``sim.render.workers`` deals each
-   renderer's cameras to that many instances (a context each; a thread each in ``async``), one
-   camera's views together (a view's ``group``), so its passes of one snapshot arrive as one -- the
-   seam a second GPU or process goes behind, which no camera plugin sees.
+-  **Two modes** (``sim.render.mode``). ``sync``, the default, draws on the physics thread (or in
+   render processes, below) and the tick waits for its frames: deterministic, and what lockstep
+   (§10) requires -- a world with ``sim.sync.enabled`` cannot ask for ``async``. ``async`` gives
+   each renderer a worker thread that opens, drives and closes it (a GL context is thread-affine)
+   and draws its own copy of the model, updated from each snapshot; the physics thread hands it the
+   batch and steps on. A slot of one: a batch posted while another waits replaces it (newest wins,
+   the replaced ones counted as ``dropped``), so nothing queues, and a frame is stamped with its
+   snapshot's time, a tick or more before the one that publishes it; its noise is drawn at that time
+   (``ctx.rng_for(..., at=)``), so an async frame is the sync frame of its stamp. A worker whose
+   renderer failed raises on the physics thread at the next tick, and a worker that does not open or
+   draw a batch a caller waits for within ``sim.render.timeout_s`` is named as hung (opening waits
+   for the renderer's own ``open_timeout_s`` where that is longer: a renderer slow to start).
+   ``sim.render.workers`` deals each renderer's cameras to that many instances (a context each; a
+   thread each off the physics thread in ``async`` or with ``process``), one camera's views together
+   (a view's ``group``), so its passes of one snapshot arrive as one -- the seam a second GPU or
+   process goes behind, which no camera plugin sees. In ``sync`` the instances draw at once and the
+   tick waits for all of them.
+-  **Instances in processes** (``sim.render.process``, :mod:`roqsim.render_process`). Several GL
+   contexts of one process do not draw in parallel on every driver, and a software rasteriser's
+   threads do not fill a machine's cores from one context, while separate processes do both, so an
+   in-process renderer's instances are drawn by children where it declares they may be
+   (``RendererCapabilities.processes``: no state beyond its settings, and one instance costs
+   MuJoCo's upload of the model, which ``auto`` counts; MuJoCo's renderer declares it):
+   :class:`~roqsim.render_process.ProcessRenderer` stands in the instance's place, and its child is
+   a fresh interpreter (``python -c``, a socket pair) that imports nothing of the script that
+   started roqsim: it imports the renderer's class by its module's name with the parent's module
+   search path, or from its module's file (a ``file.py:Class`` renderer); a class of the script or
+   of a function stays in roqsim's process. The child opens the real renderer on the model written
+   once as ``.mjb`` in the temporary directory, and each batch copies the state arrays of ``MjData``
+   and the runtime model values (``RUNTIME_MODEL_FIELDS``) into one shared-memory block laid out by
+   :func:`~roqsim.render_process.state_layout`, its pages reserved when it is made, so a full
+   ``/dev/shm`` refuses the block with what to change. The images come back through a second block,
+   laid out for each batch's requests by :func:`~roqsim.render_process.frame_layout` and grown to
+   the largest batch, and the parent copies each out of it; only the requests and what describes the
+   frames go through the socket, and an image of another size or format than its camera's goes
+   through it as it is, for the service to refuse. Where roqsim chose ``LP_NUM_THREADS``, the
+   children share it out. A child sees no decorations of the parent and no ``MjvCamera`` object a
+   view looks through, so a view with either refuses ``process: true``, and ``auto`` keeps such a
+   world in one process. ``workers: auto`` (:func:`~roqsim.render_process.auto_workers`) takes the
+   least of the camera groups, the CPUs the process may use less two (its affinity and its cgroup's
+   quota), and the instances half the free host memory (within its cgroup's limit, counting what it
+   cannot reclaim, not its page cache), half the free GPU memory and half the free ``/dev/shm``,
+   beside every camera's images once, hold -- a child taking the model's textures and meshes, twice
+   on a software rasteriser, which keeps them in host memory too, and a fixed base
+   (:func:`~roqsim.render_process.child_bytes`); it is one for a single group, a world with such a
+   view, a renderer no child can import or renderers that are not in-process (a socket renderer's
+   server is one), and, with ``process: auto`` on a GPU, a world that draws fewer than
+   :data:`~roqsim.render_process.PROCESS_MIN_GEOMS` geoms, where a batch is too little work for the
+   instances to repay what a process adds to each; the service logs the count and its reason. So
+   ``auto`` fits a container's limits as it finds them. A child that dies fails the next batch,
+   naming its renderer, and a service collected without being closed (an engine dropped without
+   ``shutdown()``) closes its children: its worker threads hold it only while they draw.
 -  **MuJoCo's renderer** holds one ``MjrContext`` and one upload per instance, whatever the camera
    count, and sizes its offscreen framebuffer to its largest camera in its own context, never in the
    shared model. Per batch it builds the scene once (``mjv_updateScene``); each camera then sets only
