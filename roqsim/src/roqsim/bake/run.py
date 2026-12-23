@@ -70,7 +70,7 @@ from . import islands
 from .analysis import Analysis
 from .compose import rasterize
 from .export import separate_sheets
-from .settings import FORMAT_VERSION, SHELL_P95
+from .settings import CAP_MAX, FORMAT_VERSION, SHELL_P95
 from .store import (
     INDIRECT_DIVISOR,
     LUMA,
@@ -211,6 +211,7 @@ def write_work(analysis: Analysis, work: Path) -> None:
         "emitters": sources if export.emitters else [],
         "light": light,
         "settings": analysis.settings.as_record(),
+        "cap_max": CAP_MAX,  # the largest cap a world may set: a map at it has no larger to take
     }
     (work / "manifest.json").write_text(json.dumps(manifest, indent=1))
 

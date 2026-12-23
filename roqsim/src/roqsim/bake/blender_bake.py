@@ -23,9 +23,9 @@ panel), the lights -- and, per entity of ``--entities``:
    sizes and margins take more than their area), it is laid out again on a larger map, up to its
    class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
    reached, and the bake says so, naming the map; under half of what it could hold (the asked
-   density, or less where the cap holds less of its area) the bake fails instead, naming the cap
-   to raise and the density it holds. Corners of one geom at
-   one place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
+   density, or less where the cap holds less of its area) the bake fails instead, naming the
+   density it holds and, under the largest cap, the cap to raise. Corners of one geom at one
+   place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
    triangles, the layout carried back corner by corner; the scene itself, every entity, the
    occluders and the emitters, holds every corner at its exact position, welded only where corners
    coincide, so the light is baked, cast and bounced on the triangles where they are. Faces Smart UV
@@ -852,12 +852,16 @@ def bake_entity(ename):
             else f"{holdable:g} the cap holds of its area ({asked:g} asked)"
         )
         count = info.get("islands_before_packing")
+        ask = f"ask texels_per_m.{spec['class']} for no more than {holds:g}"
+        way_out = (
+            f"it is the largest light map a bake composes: {ask}"
+            if info["capped"] >= man["cap_max"]
+            else f"raise baked_lighting's {cap_key}, or {ask}"
+        )
         raise EntityError(
             f"its light map is at its cap ({cap_key} {info['capped']} px) and its "
             f"{f'{count} UV islands' if count is not None else 'faces'} reach "
-            f"{kept:g} texels/m of the {of}, under {islands.MIN_KEPT:g} of it: raise "
-            f"baked_lighting's {cap_key}, or ask texels_per_m.{spec['class']} for no more than "
-            f"{holds:g}"
+            f"{kept:g} texels/m of the {of}, under {islands.MIN_KEPT:g} of it: {way_out}"
         )
     t_uv = round(time.time() - t0, 2)
     np.save(OUT / f"{ename}.uv2.npy", uv)
