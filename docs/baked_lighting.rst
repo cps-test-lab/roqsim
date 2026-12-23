@@ -33,7 +33,8 @@ on is in `A long bake: progress, failures, going on`_.
 
 **A missing or stale bake does not stop the world.** It loads unbaked, drawn as without the component,
 with a warning that says which -- missing, or stale and what changed (a geom moved, the lights or the
-settings differ) -- and gives the exact ``roqsim bake`` command. The warning is a world condition
+settings differ, the light maps were laid out before faces were kept off shared texels) -- and gives
+the exact ``roqsim bake`` command; a layout from before that is laid out afresh, not reused. The warning is a world condition
 (``SimContext.conditions``, :doc:`architecture` §3): it is in a recording's provenance, in ``roqsim
 render``'s JSON record (``conditions``), in ``roqsim check``'s warnings and in
 ``roqsim_conditions.json`` in the run's output directory, so an image made unbaked can be told from a
@@ -265,6 +266,11 @@ Limits
 - A static geom in a body without a name cannot be found again by the bake (it finds a geom's body by
   name), and a world with baked lighting refuses it, saying to name its body; so are two static geoms
   the bake would name alike.
+- No two faces share a light-map texel: a hollow part's front and its inside, facing the same way,
+  are laid out apart, or the front would be drawn with the inside's darkness. ``bake.json`` records
+  how many faces were laid out apart (``faces_overlapping``). Two faces share a texel when its centre,
+  where Cycles bakes it, lies in both; a layout that leaves one shared fails the bake, naming the
+  light map.
 - A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
   margins take more texels than its area. Its light map then grows past what its area asks until its
   faces reach three quarters of ``texels_per_m``, up to its class's cap (``prop_cap`` for a prop,

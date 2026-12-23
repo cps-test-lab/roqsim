@@ -187,8 +187,10 @@ def test_a_shell_layout_is_not_reused_across_a_change_of_shrink_unseen(fake_blen
     assert sorted(summary["uv_reused"]) == ["P", "floor"]
 
 
-@pytest.mark.parametrize("term", ["cap", "texels_per_m_asked"])
-def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender, tmp_path, term):
+def test_a_layout_made_before_texels_were_kept_apart_is_not_reused(fake_blender, tmp_path):
+    """Its faces may share texels; laid out afresh, and the bake it belongs to is stale."""
+    from roqsim.bake import fingerprint as fp
+
     world = write_world(tmp_path)
     engine, plugin = _plugin(world)
     try:
@@ -197,14 +199,20 @@ def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender
         engine.shutdown()
     path = tmp_path / "room.bake" / "bake.json"
     meta = json.loads(path.read_text())
-    meta["entities"]["P"][term] *= 2  # as made under another cap or density
+    for record in (meta["settings"], meta["fingerprint"]["settings"]):
+        del record["layout"]  # as a bake made before the layout was recorded
     path.write_text(json.dumps(meta))
     engine, plugin = _plugin(world)
     try:
+        verdict = fp.compare(meta["fingerprint"], plugin.analysis.fingerprint)
         summary = run.bake(plugin, blender=fake_blender())
     finally:
         engine.shutdown()
-    assert sorted(summary["uv_reused"]) == ["floor", "shell"]
+    assert summary["uv_reused"] == []
+    assert verdict["status"] == "stale"
+    assert verdict["reasons"] == [
+        "its light maps were laid out before faces were kept off shared texels"
+    ]
 
 
 def test_a_layout_taken_over_keeps_the_earlier_bakes_faces_shrunk(fake_blender, tmp_path):
@@ -229,6 +237,29 @@ def test_a_layout_taken_over_keeps_the_earlier_bakes_faces_shrunk(fake_blender, 
     again = json.loads(path.read_text())
     assert again["faces_shrunk"]["shell"] == 7
     assert again["entities"]["shell"]["times"]["faces_shrunk"] == 7
+
+
+def test_a_layout_taken_over_carries_the_faces_it_laid_out_apart(fake_blender, tmp_path):
+    """The faces laid out apart are counted where the layout is made; the bake that takes the
+    layout over is handed that count with it, so its ``bake.json`` records it again."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["shell"]["times"]["faces_overlapping"] = 3  # as the earlier layout counted
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender(), work=tmp_path / "work", keep_work=True)
+    finally:
+        engine.shutdown()
+    assert "shell" in summary["uv_reused"]
+    (carried,) = (tmp_path / "work").rglob("shell.layout.json")
+    assert json.loads(carried.read_text())["faces_overlapping"] == 3
 
 
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
@@ -897,6 +928,166 @@ def test_the_faces_laid_out_smaller_are_counted_and_said(tmp_path, shrink):
     assert f"{shrunk} shell face" in line and f"shrink_unseen: {str(shrink).lower()}" in line
 
 
+#: Runs blender_bake.py up to its entities, gives the shell a lightmap layout that overlaps (each
+#: face projected along its main axis, so a room's opposite walls lie on one another), separates it and
+#: writes what Blender's Select Overlap finds before and after to $BAKE_DUMP.
+_SEPARATE = r"""
+import json, os
+import numpy as np
+src = open(os.environ["BAKE_SCRIPT"]).read()
+ns = {"__file__": os.environ["BAKE_SCRIPT"], "__name__": "test"}
+exec(compile(src[: src.index("for ename in ENTITIES:")], "blender_bake", "exec"), ns)
+ob = ns["objects"]["shell"]
+me = ob.data
+layer = me.uv_layers.new(name="lightmap")
+me.uv_layers.active = layer
+co = np.empty(len(me.vertices) * 3)
+me.vertices.foreach_get("co", co)
+vid = np.empty(len(me.loops), np.int64)
+me.loops.foreach_get("vertex_index", vid)
+p = co.reshape(-1, 3)[vid].reshape(-1, 3, 3)
+n = np.abs(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])).argmax(1)  # each face's main axis
+keep = np.array([[1, 2], [0, 2], [0, 1]])[n]  # project it onto the other two
+uv = np.take_along_axis(p, np.repeat(keep[:, None, :], 3, 1), 2)
+layer.data.foreach_set("uv", (uv * 0.1 + 0.5).astype(np.float32).ravel())
+before = int(ns["overlapping_faces"](ob).sum())
+separated = int(ns["separate_overlaps"]("shell", ob, 4096).sum())
+left = ns["overlapping_faces"](ob)
+after = int(left.sum())
+uv = ns["uv_array"](me.uv_layers["lightmap"])
+uv_area = np.abs((uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1]) - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])) / 2
+area = np.empty(len(me.polygons)); me.polygons.foreach_get("area", area)
+with open(os.environ["BAKE_DUMP"], "w") as fh:
+    json.dump({"before": before, "separated": separated, "after": after, "faces": len(me.polygons),
+               "left_uv_area": sorted(uv_area[left].tolist())[:8], "left_area": sorted(area[left].tolist())[:8]}, fh)
+"""
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_that_share_lightmap_texels_are_given_their_own(tmp_path):
+    """A face sharing texels with another is baked with the other's light; the layout separates
+    every such face, and Blender then finds none."""
+    import os
+    import subprocess
+
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    engine, plugin = _plugin(world)
+    try:
+        run.write_work(plugin.analysis, tmp_path / "work")
+    finally:
+        engine.shutdown()
+    (tmp_path / "driver.py").write_text(_SEPARATE)
+    exe, _version = find_blender()
+    env = dict(os.environ, BAKE_SCRIPT=run.blender_script(), BAKE_DUMP=str(tmp_path / "dump.json"))
+    cmd = [exe, "-b", "--factory-startup", "--python", str(tmp_path / "driver.py"), "--"]
+    cmd += ["--work", str(tmp_path / "work"), "--out", str(tmp_path / "out"), "--entities", "shell"]
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    got = json.loads((tmp_path / "dump.json").read_text())
+    assert got["before"] > 0 and got["separated"] == got["before"]
+    assert got["after"] == 0, got
+
+
+def _sharing_script(tmp_path, monkeypatch, body: str) -> None:
+    """The real bake script with its texel-sharing check replaced by *body* for the prop ``P``."""
+    script = Path(run.blender_script()).read_text()
+    marker = "def _sharing(ob, size) -> np.ndarray:\n"
+    assert marker in script
+    patched = script.replace(marker, "def _real_sharing(ob, size) -> np.ndarray:\n", 1)
+    patched += (
+        "\n\nCALLS = {}\n\n\ndef _sharing(ob, size):\n"
+        "    out = _real_sharing(ob, size)\n"
+        "    if not ob.name.startswith('P'):\n"
+        "        return out\n"
+        "    CALLS[ob.name] = CALLS.get(ob.name, 0) + 1\n" + body
+    )
+    faulty = tmp_path / "sharing_bake.py"
+    # the replaced check must be defined before the entity loop runs
+    loop = "for ename in ENTITIES:\n"
+    head, tail = patched.split(loop, 1)
+    extra = patched[patched.index("\n\nCALLS = {}") :]
+    faulty.write_text(head + extra + "\n\n" + loop + tail[: tail.index("\n\nCALLS = {}")])
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    shutil.copy(_ISLANDS, faulty.parent)
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_still_sharing_after_the_settling_rounds_fail_that_light_map(tmp_path, monkeypatch):
+    _sharing_script(tmp_path, monkeypatch, "    out[:] = True\n    return out\n")
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    work = tmp_path / "work"
+    with pytest.raises(
+        BakeRunError,
+        match=r"could not bake 1 light map\(s\): P: EntityError: .* faces still share a light-map "
+        r"texel with another face after 3 rounds",
+    ):
+        _bake(world, device="cpu", jobs=1, work=work)
+    assert len(list((work / "passes").glob("*.done.json"))) == 2
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_sharing_for_two_rounds_are_settled_by_the_third(tmp_path, monkeypatch):
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 2:\n        out[0] = True\n    return out\n",
+    )
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    summary = _bake(world, device="cpu", jobs=1)
+    assert summary["entities"] == 3
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_laid_out_apart_are_grown_to_the_least_island_size(tmp_path, monkeypatch):
+    """Every face of the prop shares in the first round: laid out apart, each its own island, and
+    each of those grown as any small island is, not left under a texel."""
+    from roqsim.bake import islands
+
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 1:\n        out[:] = True\n    return out\n",
+    )
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 20}, samples=1)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True)
+    finally:
+        engine.shutdown()
+    out = tmp_path / "work" / "passes"
+    uv = np.load(out / "P.uv2.npy").reshape(-1, 3, 2).astype(np.float64)
+    size = np.load(out / "P.light.npy").shape[0]
+    pos = np.load(tmp_path / "work" / "entities" / "P.npz")["pos"].reshape(-1, 3)
+    _, vid = np.unique(np.round(pos, 7), axis=0, return_inverse=True)
+    lab = islands.uv_islands(vid.reshape(-1, 3), uv)
+    # small_islands asks for 1.5 times the least size: under that factor, an island has it.
+    tri = pos.reshape(-1, 3, 3)
+    area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    small = islands.small_islands(lab, uv, size, area < 1e-6, 6.0, 3.0)  # as the bake skips
+    under = {i: f for i, f in small.items() if f >= 1.5}
+    assert not under, f"{len(under)} of {lab.max() + 1} islands under the least size on {size} px"
+
+
+@pytest.mark.parametrize("term", ["cap", "texels_per_m_asked"])
+def test_a_layout_made_for_another_cap_or_density_is_laid_out_again(fake_blender, tmp_path, term):
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["P"][term] *= 2  # as made under another cap or density
+    path.write_text(json.dumps(meta))
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    assert sorted(summary["uv_reused"]) == ["floor", "shell"]
+
+
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
 def test_every_entity_occluder_and_emitter_is_in_the_scene_where_it_is(tmp_path):
     """Baking the floor alone, the shell around it, an occluder and an emitter cast and bounce its
@@ -954,6 +1145,24 @@ def test_every_entity_occluder_and_emitter_is_in_the_scene_where_it_is(tmp_path)
         assert len(welded) < len(distinct), f"{name}: no two corners the weld makes one"
         held = {tuple(v) for v in np.array(dumped[name], np.float32)}
         assert {tuple(c) for c in distinct} <= held, f"{name}: a corner moved"
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_faces_laid_out_apart_in_a_settling_round_are_counted(tmp_path, monkeypatch):
+    """bake.json counts the faces laid out apart, as its docs say: every face of the prop is, in
+    the round where all of them share."""
+    _sharing_script(
+        tmp_path,
+        monkeypatch,
+        "    if CALLS[ob.name] <= 1:\n        out[:] = True\n    return out\n",
+    )
+    # Asked far more than its cap holds, the prop's map is at its cap from the first: the layout of
+    # that round is the one kept, not laid out again larger.
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 5000}, samples=1)
+    _bake(world, device="cpu", jobs=1)
+    entry = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["P"]
+    assert entry["times"]["capped"] == entry["size"]
+    assert entry["times"]["faces_overlapping"] == entry["triangles"]
 
 
 def test_a_two_sided_floor_is_pushed_apart_across_the_maps_its_sides_lie_in(tmp_path):

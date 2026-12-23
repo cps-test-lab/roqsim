@@ -409,6 +409,14 @@ def test_a_sheet_drawn_twice_the_same_way_round_stays():
     assert np.array_equal(separate_sheets(tri), tri)
 
 
+def test_a_bake_from_a_newer_layout_says_so():
+    now = analysed(room())
+    newer = {**now.fingerprint, "settings": {**now.fingerprint["settings"], "layout": 99}}
+    assert fp.compare(newer, now.fingerprint)["reasons"] == [
+        "its light maps were laid out by a newer layout (99, this one is 2)"
+    ]
+
+
 def test_two_faces_looking_into_each_other_are_not_one_sheet():
     """Within the corner tolerance of a 1 m face, but 0.4 mm apart: pushed, they would cross."""
     from roqsim.bake.export import separate_sheets

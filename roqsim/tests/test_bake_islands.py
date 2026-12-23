@@ -95,6 +95,75 @@ def test_the_density_reached_is_over_the_seen_triangles():
     assert islands.reached_density(uv, area, 100, seen) == pytest.approx(100.0)
 
 
+def test_detached_faces_move_apart_and_keep_their_shape():
+    uv = np.array(
+        [[[0, 0], [1, 0], [0, 1]], [[1, 0], [1, 1], [0, 1]], [[2, 2], [3, 2], [2, 3]]], float
+    )
+    together = islands.detach(uv, np.array([0, 1]), each=False)
+    assert np.allclose(together[0] - uv[0], together[1] - uv[1])  # still one group
+    assert not np.allclose(together[0], uv[0]) and np.array_equal(together[2], uv[2])
+    apart = islands.detach(uv, np.array([0, 1]), each=True)
+    shift0, shift1 = (apart - uv)[0, 0], (apart - uv)[1, 0]
+    assert not np.allclose(shift0, shift1)  # each its own island
+    assert np.allclose(apart[0] - apart[0, 0], uv[0] - uv[0, 0])  # shape unchanged
+    assert np.abs(shift0).min() >= 0 and np.abs(shift0).max() >= islands.DETACH_STEP
+
+
+def test_uv_areas_are_the_triangles_areas():
+    uv = np.array([[[0, 0], [0.5, 0], [0, 0.5]], [[0, 0], [0, 1], [1, 0]]], float)
+    assert islands.uv_areas(uv) == pytest.approx([0.125, 0.5])
+
+
+def test_a_texel_centre_in_two_faces_is_shared_an_edge_touch_is_not():
+    a = [[0.1, 0.1], [0.6, 0.1], [0.1, 0.6]]
+    on_top = [[0.12, 0.12], [0.5, 0.12], [0.12, 0.5]]  # inside a: holds its centres too
+    beside = [[0.6, 0.1], [0.6, 0.6], [0.1, 0.6]]  # shares a's long edge only
+    sliver = [[0.6, 0.1], [0.1, 0.6], [0.3500005, 0.3500005]]  # 1e-6 over a's edge, no centre
+    uv = np.array([a, on_top], float)
+    assert islands.shares_texels(uv, 16, np.array([0, 1])).tolist() == [True, True]
+    uv = np.array([a, beside, sliver], float)
+    assert islands.shares_texels(uv, 16, np.array([0, 1, 2])).tolist() == [False, False, False]
+
+
+def test_a_face_over_half_a_large_map_is_checked_in_bounded_memory():
+    """Its texel centres are taken a block at a time: all of them at once would be gigabytes."""
+    import tracemalloc
+
+    uv = np.array(
+        [
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],  # half of the map
+            [[0.10, 0.10], [0.11, 0.10], [0.10, 0.11]],  # a small face lying on it
+        ]
+    )
+    tracemalloc.start()
+    try:
+        shared = islands.shares_texels(uv, 4096, np.array([0, 1]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert shared.tolist() == [True, True]
+    assert peak < 400e6
+
+
+def test_a_large_face_among_many_small_neighbours_is_checked_quickly():
+    """200 small faces lie in its box but beside it: only their own centres are tried."""
+    import time
+
+    rng = np.random.default_rng(0)
+    big = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]])
+    c = 0.55 + rng.random((200, 1, 2)) * 0.4  # above the big face's diagonal
+    small = c + np.array([[0.0, 0.0], [0.002, 0.0], [0.0, 0.002]])
+    uv = np.concatenate([big, small])
+    t = time.perf_counter()
+    shared = islands.shares_texels(uv, 4096, np.array([0]))
+    assert shared.tolist() == [False] and time.perf_counter() - t < 10.0
+
+
+def test_a_face_of_no_area_shares_no_texel():
+    uv = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], [[0.3, 0.3], [0.3, 0.3], [0.3, 0.3]]])
+    assert islands.shares_texels(uv, 16, np.array([0, 1])).tolist() == [False, False]
+
+
 def test_a_small_island_scaled_up_does_not_lift_the_large_faces_density():
     """A 0.5 m² face at 5 texels per metre and a 0.5 cm² sliver scaled up to 1000 texels per metre:
     about 5.1 over their area, where the two taken together would say 11."""
@@ -105,3 +174,18 @@ def test_a_small_island_scaled_up_does_not_lift_the_large_faces_density():
     area = np.array([0.5, 0.5e-4])
     d = islands.reached_density(uv, area, size, np.ones(2, bool))
     assert d == pytest.approx((0.5 * 5 + 0.5e-4 * 1000) / 0.50005, rel=1e-6)
+
+
+def test_two_large_faces_in_one_box_are_checked_in_bounded_memory():
+    """Two halves of a 2048 map sharing their diagonal: 4 M centres in their common box, taken a
+    block at a time; along the edge they share, no centre lies in both."""
+    import tracemalloc
+
+    uv = np.array([[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], [[1.0, 1.0], [0.0, 1.0], [1.0, 0.0]]])
+    tracemalloc.start()
+    try:
+        shared = islands.shares_texels(uv, 2048, np.array([0, 1]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert shared.tolist() == [False, False] and peak < 100e6

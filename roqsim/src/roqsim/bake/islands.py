@@ -125,16 +125,115 @@ def reached_density(uv: np.ndarray, area: np.ndarray, size: int, seen: np.ndarra
     """The texels per metre the layout gives the *seen* triangles of real area: each triangle's
     own, averaged over their area, so a small island scaled up to its least size does not lift the
     large faces' figure; ``inf`` where there are none."""
-    uv_area = (
-        np.abs(
-            (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
-            - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
-        )
-        / 2
-    )
+    uv_area = uv_areas(uv)
     sel = seen & (area > 0)
     total = float(area[sel].sum())
     if total <= 0:
         return float("inf")
     own = np.sqrt(uv_area[sel] / area[sel]) * size
     return float((own * area[sel]).sum() / total)
+
+
+#: How far a detached face or group is moved in UV before packing places it: far past the limit at
+#: which Blender and :func:`uv_islands` join two corners into one island, small enough to keep a
+#: single-precision UV's digits.
+DETACH_STEP = 1e-3
+
+
+def detach(uv: np.ndarray, faces: np.ndarray, each: bool) -> np.ndarray:
+    """*uv* with *faces* detached from the faces they share corners with, so packing places them
+    apart: moved together by one step (``each`` false: they stay one group among themselves), or
+    each by a step of its own (``each`` true: every face its own island). Shapes are unchanged."""
+    out = np.array(uv, dtype=np.float64, copy=True)
+    faces = np.asarray(faces, dtype=np.int64)
+    if not len(faces):
+        return out
+    if each:
+        k = np.arange(1, len(faces) + 1)
+        shift = np.stack([k % 1000, k // 1000], 1) * DETACH_STEP
+    else:
+        shift = np.full((len(faces), 2), DETACH_STEP)
+    out[faces] += shift[:, None, :]
+    return out
+
+
+def uv_areas(uv: np.ndarray) -> np.ndarray:
+    """Per triangle, its area in UV (the unit square)."""
+    return (
+        np.abs(
+            (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
+            - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
+        )
+        / 2
+    )
+
+
+#: The most texel centres :func:`shares_texels` tries at once, each against its own triangle and the
+#: face: a block's memory, tens of MB, whatever the faces' sizes.
+SHARE_BLOCK = 1 << 18
+
+
+def shares_texels(uv: np.ndarray, size: int, faces: np.ndarray) -> np.ndarray:
+    """Per face of *faces*, whether a texel centre of a ``size x size`` map lies inside it and
+    inside another triangle of *uv* too: Cycles bakes a texel at its centre, so two faces holding
+    one centre are baked into one texel. A touch along an edge, or an overlap narrower than a
+    texel, holds no centre twice and bakes as it should."""
+    uv = np.asarray(uv, dtype=np.float64)
+    lo, hi = uv.min(1), uv.max(1)
+    out = np.zeros(len(faces), bool)
+
+    zero = uv_areas(uv) <= 0.0  # a face of no area in the map holds no centre
+    for k, f in enumerate(np.asarray(faces, dtype=np.int64)):
+        if zero[f]:
+            continue
+        near = np.flatnonzero(
+            (hi[:, 0] >= lo[f, 0])
+            & (lo[:, 0] <= hi[f, 0])
+            & (hi[:, 1] >= lo[f, 1])
+            & (lo[:, 1] <= hi[f, 1])
+            & ~zero
+        )
+        near = near[near != f]
+        if not len(near):
+            continue
+        # A centre two faces hold lies where their boxes overlap: only those centres are tried,
+        # per near triangle, a few for a small one whatever the face's size.
+        g0 = np.floor(np.maximum(lo[near], lo[f]) * size - 0.5).astype(np.int64)
+        g1 = np.ceil(np.minimum(hi[near], hi[f]) * size - 0.5).astype(np.int64)
+        span = np.maximum(g1 - g0 + 1, 0)
+        out[k] = _holds_twice(uv, size, f, near, g0, span)
+    return out
+
+
+def _holds_twice(uv, size, f, near, g0, span) -> bool:
+    """Whether a texel centre in the grid ``g0 + [0, span)`` of a triangle of *near* lies inside
+    that triangle and inside face *f*; centres taken at most :data:`SHARE_BLOCK` at a time."""
+    own = uv[f]
+    count = span[:, 0] * span[:, 1]
+    cum = np.cumsum(count)
+    total = int(cum[-1]) if len(cum) else 0
+    for a in range(0, total, SHARE_BLOCK):
+        c = np.arange(a, min(a + SHARE_BLOCK, total), dtype=np.int64)
+        t = np.searchsorted(cum, c, "right")  # the near triangle each centre is of
+        local = c - (cum[t] - count[t])
+        ix = g0[t, 0] + local % np.maximum(span[t, 0], 1)
+        iy = g0[t, 1] + local // np.maximum(span[t, 0], 1)
+        p = (np.stack([ix, iy], 1) + 0.5) / size
+        mine = _inside(p, own[None], strict=False)  # the face, broadcast over the centres
+        tri = uv[near[t]]
+        if (mine & _inside(p, tri, strict=True)).any():
+            return True
+    return False
+
+
+def _inside(p, tri, strict: bool) -> np.ndarray:
+    """Per point of *p*, whether it lies inside its triangle of *tri*; on an edge counts only when
+    not *strict*."""
+    d = [
+        (p[:, 0] - tri[:, (i + 1) % 3, 0]) * (tri[:, i, 1] - tri[:, (i + 1) % 3, 1])
+        - (tri[:, i, 0] - tri[:, (i + 1) % 3, 0]) * (p[:, 1] - tri[:, (i + 1) % 3, 1])
+        for i in range(3)
+    ]
+    if strict:
+        return ((d[0] > 0) & (d[1] > 0) & (d[2] > 0)) | ((d[0] < 0) & (d[1] < 0) & (d[2] < 0))
+    return ((d[0] >= 0) & (d[1] >= 0) & (d[2] >= 0)) | ((d[0] <= 0) & (d[1] <= 0) & (d[2] <= 0))
