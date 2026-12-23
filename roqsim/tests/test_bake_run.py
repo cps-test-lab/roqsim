@@ -927,7 +927,7 @@ def test_a_light_map_at_its_cap_under_half_the_density_asked_fails_naming_the_ca
         plugin.analysis.settings = replace(plugin.analysis.settings, map_cap=asked)
         with pytest.raises(
             BakeRunError,
-            match=rf"shell: .*at its cap \(map_cap {asked} px\).* of the 8 asked.*raise "
+            match=rf"shell: .*at its cap \(map_cap {asked} px\).* of the .*8 asked.*raise "
             r"baked_lighting's map_cap, or ask texels_per_m\.shell for no more than [\d.]+",
         ) as failed:
             run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work")
@@ -989,6 +989,30 @@ def test_a_light_map_at_a_worlds_cap_keeps_what_it_reached_and_says_so(tmp_path)
     again = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["P"]
     assert again["times"]["texels_per_m"] == reached and again["times"]["capped"] == 64
     assert any(f"P reaches {reached:g} texels/m" in s for s in said)
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_large_plain_prop_at_its_cap_by_area_alone_is_baked(tmp_path):
+    """A prop of some 17 m² in a few large faces, at the preset's prop_cap: the cap holds far less of
+    its area than the density asked, and its faces reach most of what it holds, so the bake keeps
+    the map rather than failing it, and records both."""
+    from test_bake_export import room
+
+    xml = room().replace('size="0.4 0.3 0.02" pos="0 0 0.7"', 'size="1.4 1.0 0.3" pos="0 0 0.7"', 1)
+    assert 'size="1.4 1.0 0.3"' in xml
+    world = write_world(tmp_path, xml=xml, samples=1)
+    engine, plugin = _plugin(world)
+    try:
+        cap = plugin.analysis.settings.prop_cap
+        tpm = float(plugin.analysis.settings.texels_per_m["props"])
+        run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work")
+    finally:
+        engine.shutdown()
+    entry = json.loads((tmp_path / "room.bake" / "bake.json").read_text())["entities"]["P"]
+    times = entry["times"]
+    assert entry["size"] == times["capped"] == cap
+    assert times["texels_per_m"] < tpm / 2 < tpm
+    assert times["texels_per_m"] >= times["texels_per_m_at_cap"] / 2
 
 
 def test_the_density_a_failed_map_is_told_to_ask_for_holds():

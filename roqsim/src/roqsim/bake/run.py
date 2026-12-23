@@ -755,7 +755,11 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         times = entry.get("times", {})
         carried = {"size": int(entry["size"])}
         carried.update(
-            {k: times[k] for k in ("texels_per_m", "capped", "faces_overlapping") if k in times}
+            {
+                k: times[k]
+                for k in ("texels_per_m", "capped", "texels_per_m_at_cap", "faces_overlapping")
+                if k in times
+            }
         )
         if "faces_borrowing" in entry:  # their texels are their lenders' in the layout taken over
             carried["faces_borrowing"] = int(entry["faces_borrowing"])

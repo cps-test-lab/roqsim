@@ -159,6 +159,8 @@ class BakedLightingPlugin(Plugin):
         errors = []
         for key in ("prop_cap", "map_cap"):
             value = config.get(key) or 0
+            if isinstance(value, bool) or not isinstance(value, int):
+                continue  # the schema names its type
             if value and (value % CAP_MIN or not CAP_MIN <= value <= CAP_MAX):
                 errors.append(
                     f"{key}: a multiple of {CAP_MIN} from {CAP_MIN} to {CAP_MAX} texels, "

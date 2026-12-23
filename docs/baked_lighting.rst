@@ -308,9 +308,11 @@ Limits
   faces reach three quarters of ``texels_per_m``, up to its class's cap (``prop_cap`` for a prop,
   ``map_cap`` else, from the quality preset, which a world sets over it). At the cap it keeps the
   density it reached, and the bake says so, naming the map, the density and the cap. Under half of
-  ``texels_per_m`` the bake fails instead, naming the map, the density it holds and the cap: a world
-  raises the cap, or asks for the density it accepts. ``bake.json`` records each map's size and the
-  texels per metre reached.
+  what it could hold -- ``texels_per_m``, or less where the cap holds less of the map's area -- the
+  bake fails instead, naming the map, the density it holds and the cap: a world raises the cap, or
+  asks for the density it accepts. A large plain prop at its cap by its area alone is so baked.
+  ``bake.json`` records each map's size, the texels per metre reached and, at the cap, the texels
+  per metre the cap holds of its area (``texels_per_m_at_cap``).
 - A shell face whose outward ray meets nothing -- a wall's outside, the ceiling's top -- is laid out at
   a twentieth of the resolution, as the cameras of a world seen from inside never see it. In a world
   seen from outside (an object on an open floor) those faces are what the cameras see:

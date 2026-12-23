@@ -678,6 +678,12 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             break
         if size >= cap:
             info["capped"] = cap
+            # What the cap holds of the map's seen area with no island's margin: under the density
+            # asked for a large prop, whatever its islands.
+            seen = float(area[~skip].sum())
+            info["texels_per_m_at_cap"] = (
+                round(cap / math.sqrt(seen * islands.PACKING_LOSS), 1) if seen > 0 else None
+            )
             print(
                 f"roqsim-bake: {name}: its {info['islands_before_packing']} UV islands reach "
                 f"{reached:.0f} texels/m of the {texels_per_m:g} asked on its largest light map "
@@ -834,12 +840,20 @@ def bake_entity(ename):
     size = info["size"]
     asked = float(SET["texels_per_m"][spec["class"]])
     kept = info.get("texels_per_m")
-    if info.get("capped") and kept is not None and kept < islands.MIN_KEPT * asked:
+    # A map at its cap is measured against what the cap holds of its area, where that is less than
+    # asked (a large prop): it fails only for what its islands' margins and least sizes take.
+    holdable = min(asked, info.get("texels_per_m_at_cap") or asked)
+    if info.get("capped") and kept is not None and kept < islands.MIN_KEPT * holdable:
         holds = islands.density_held(kept)
+        of = (
+            f"{asked:g} asked"
+            if holdable >= asked
+            else f"{holdable:g} the cap holds of its area ({asked:g} asked)"
+        )
         raise EntityError(
             f"its light map is at its cap ({cap_key} {info['capped']} px) and its "
             f"{info.get('islands_before_packing', info.get('islands', '?'))} UV islands reach "
-            f"{kept:g} texels/m of the {asked:g} asked, under {islands.MIN_KEPT:g} of it: raise "
+            f"{kept:g} texels/m of the {of}, under {islands.MIN_KEPT:g} of it: raise "
             f"baked_lighting's {cap_key}, or ask texels_per_m.{spec['class']} for no more than "
             f"{holds:g}"
         )
