@@ -165,7 +165,12 @@ def material_table(stage) -> dict[str, dict]:
         universal = mat.ComputeSurfaceSource()[0]
         if universal and universal.GetIdAttr().Get() == "UsdPreviewSurface":
             entry["rgba"] = _preview_rgba(universal)
-            entry["pbr"], entry["held"] = _pbr(universal, _PREVIEW_PBR_INPUTS)
+            # In the specular workflow a preview surface's metallic is not read: its specularColor is.
+            specular = _input_value(universal, "useSpecularWorkflow")
+            inputs = dict(_PREVIEW_PBR_INPUTS)
+            if specular not in (None, _NO_VALUE) and int(specular):
+                inputs.pop("metallic")
+            entry["pbr"], entry["held"] = _pbr(universal, inputs)
         else:
             # A shader is MDL by its MDL module, on the mdl output or the universal one, as
             # Omniverse writes it; one naming none is not taken for MDL.
@@ -906,7 +911,8 @@ def main() -> None:
             )
         )
     for path, info in sorted(table.items()):
-        if info["held"] and any(e.get("material_path") == path for e in entries):
+        used = [e for e in entries if e.get("material_path") == path]
+        if info["held"] and any(e.get("pbr_from") != "--material-pbr" for e in used):
             print(
                 f"  material {info['name']!r} authors {', '.join(info['held'])}, outside 0..1: "
                 "held to 0..1 as a renderer reads it"

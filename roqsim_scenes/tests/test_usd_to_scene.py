@@ -605,16 +605,33 @@ def test_a_constant_a_map_weighs_in_beside_is_not_carried_and_one_outside_0_to_1
                 token outputs:surface
             }
         }
+        def Material "Specular"
+        {
+            token outputs:surface.connect = </W/Looks/Specular/S.outputs:surface>
+            def Shader "S"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                int inputs:useSpecularWorkflow = 1
+                float inputs:metallic = 1
+                float inputs:roughness = 0.6
+                token outputs:surface
+            }
+        }
     }"""
     api = 'prepend apiSchemas = ["MaterialBindingAPI"]'
-    body = looks + "".join(
-        _QUAD.format(name=n, api=api, extra=_bind(n)) for n in ("Mapped", "Over")
-    )
-    scene = _import(tmp_path, _stage(tmp_path / "maps.usda", 1.0, body))
+    names = ("Mapped", "Over", "Specular")
+    body = looks + "".join(_QUAD.format(name=n, api=api, extra=_bind(n)) for n in names)
+    usd = _stage(tmp_path / "maps.usda", 1.0, body)
+    scene = _import(tmp_path / "a", usd)
     by = {o["material"]: o for o in scene["objects"]}
     assert "metallic" not in by["Mapped"] and by["Mapped"]["roughness"] == 0.3  # its map weighs 0
     assert by["Over"]["metallic"] == 1.0
     assert "material 'Over' authors metallic 1.5, outside 0..1" in scene["_log"]
+    # the specular workflow reads no metallic; its roughness stands
+    assert "metallic" not in by["Specular"] and by["Specular"]["roughness"] == 0.6
+    # a value stated for the material replaces the held one, which the summary then leaves out
+    stated = _import(tmp_path / "b", usd, "--material-pbr", "Over=0.5,0.5")
+    assert "material 'Over' authors" not in stated["_log"]
 
 
 def test_a_material_pbr_that_is_no_number_is_refused_by_the_option(tmp_path):
