@@ -66,6 +66,7 @@ from PIL import Image
 
 from .. import exit_status
 from . import fingerprint as fp
+from . import islands
 from .analysis import Analysis
 from .compose import rasterize
 from .export import separate_sheets
@@ -613,6 +614,19 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
                 m[k] = np.where(side[..., None], b, m[k])
             m["normal"] = np.where(side[..., None], 1.0 - m["normal"], m["normal"])
             m["flip"] = flip
+        # A face holding no baked texel (narrower than one) takes its neighbours' (islands.py).
+        normal_map = np.asarray(_load(passes, name, "normal"), np.float32)
+        m["uv"], lent_by = islands.borrow_texels(
+            m["uv"], ent.pos, ent.geom, normal_map, np.asarray(ent.nrm, float).mean(1)
+        )
+        lends = lent_by >= 0
+        m["flip"] = np.asarray(m["flip"]).copy()
+        m["flip"][lends] = m["flip"][lent_by[lends]]
+        # A layout taken over already lays its borrowers on their lenders' texels, where they now
+        # stand: the earlier bake's count is theirs, and any newly borrowing face adds to it.
+        done = json.loads((passes / f"{name}.done.json").read_text())
+        earlier = int(done.get("faces_borrowing", 0)) if done.get("uv_reused") else 0
+        m["borrowing"] = int(lends.sum()) + earlier
         raw[name] = m
     exposure = exposure_of(raw)
     files, entries = {}, {}
@@ -631,6 +645,7 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
         entry.update(_layout_terms(analysis, m["class"]))
         entry["class"] = m["class"]
         entry["faces_turned"] = int(m["flip"].sum())
+        entry["faces_borrowing"] = m["borrowing"]
         files.update(f)
         entries[name] = entry
     return files, entries, {"exposure": exposure}
@@ -742,6 +757,8 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         carried.update(
             {k: times[k] for k in ("texels_per_m", "capped", "faces_overlapping") if k in times}
         )
+        if "faces_borrowing" in entry:  # their texels are their lenders' in the layout taken over
+            carried["faces_borrowing"] = int(entry["faces_borrowing"])
         (into / f"{name}.layout.json").write_text(json.dumps(carried))
         reused.append(name)
     return reused
@@ -772,6 +789,19 @@ def bake(
     times = {"analyse_s": round(getattr(plugin, "analysis_seconds", 0.0), 2)}
     if not analysis.export.entities:
         raise BakeRunError("the world has no static, drawn geometry to bake")
+    # Refused before anything is path-traced: a light map Blender bakes, and the search for its
+    # faces' lenders (islands.py) could not then take.
+    vast = [
+        n
+        for n, e in analysis.export.entities.items()
+        if not islands.lenders_searchable(e.pos.mean(1))
+    ]
+    if vast:
+        raise BakeRunError(
+            f"light map(s) {', '.join(sorted(vast))} span more than the search for a narrow face's "
+            f"lender keys at {islands.BORROW_REACH[0] * 1000:g} mm cells (about 1.6 km across): "
+            "bake the world in parts, leaving the far geoms out (exclude:)"
+        )
     # Cycles spreads a pass over a process's threads, and the passes are most of a bake: a few
     # processes of several threads each keep every core busy without one large light map waiting on
     # a single thread.
@@ -920,6 +950,17 @@ def bake(
             else " (shrink_unseen: false)"
         )
     )
+    borrowing = sum(e.get("faces_borrowing", 0) for e in entries.values())
+    log(
+        f"roqsim bake: {borrowing} face(s) narrower than a texel held none of their own and took "
+        "their neighbours' texels"
+    )
+    # And the texels the bake filled from their neighbours: their sample point lay under a covering.
+    filled = {n: int(per_entity.get(n, {}).get("texels_buried_filled", 0)) for n in entries}
+    log(
+        f"roqsim bake: {sum(filled.values())} texel(s) lay under a covering (a print, a part resting on "
+        "a surface) and took their neighbours' light"
+    )
     meta = bake_meta(
         analysis,
         entries,
@@ -932,6 +973,7 @@ def bake(
             "times": times,
             "runs": state["runs"],
             "faces_shrunk": shrunk,
+            "texels_buried_filled": filled,
         },
     )
     write_bake(root, meta, files)
@@ -948,6 +990,7 @@ def bake(
         "runs": len(state["runs"]),
         "uv_reused": reused,
         "faces_shrunk": shrunk,
+        "texels_buried_filled": filled,
         "digest": meta["digest"],
     }
 

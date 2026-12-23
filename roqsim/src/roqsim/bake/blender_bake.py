@@ -34,8 +34,10 @@ panel), the lights -- and, per entity of ``--entities``:
 2. bakes, at the entity's size: Cycles' DIFFUSE pass with DIRECT and INDIRECT and without COLOR (the
    light alone); the DIRECT pass alone (no bounces: cheap), from which the indirect light is the
    difference; AO (1 m); NORMAL (world space). A two-sided entity (a prop) is baked again from the
-   other side of every face. Every light pass is denoised by Open Image Denoise (Blender's own),
-   guided by the normal pass, unless the manifest says not to;
+   other side of every face. A texel whose sample point lies under a covering (a print, a part
+   resting on a surface: a short AO pass of half a texel's reach, at least 0.5 mm, closed to within a
+   tenth) takes its valid neighbours' light. Every light pass is then denoised by Open Image Denoise
+   (Blender's own), guided by the normal pass, unless the manifest says not to;
 3. writes ``OUT/<e>.<pass>.npy`` (float16, rows bottom first), ``OUT/<e>.uv2.npy`` (per triangle
    corner, in the export's order) and, last, ``OUT/<e>.done.json`` (its times, the device, Blender's
    version): an entity without it is not whole, whatever passes of it are there. An entity that
@@ -99,6 +101,12 @@ SETTLE_ROUNDS = 3
 ANGLE_DEG = 66.0
 #: The distance ambient occlusion looks, in metres.
 AO_DISTANCE = 1.0
+#: A texel is buried where, within half a texel (at least this, in metres), no more than
+#: BURIED_OPEN of its hemisphere is open: it lies under a covering (a print, a sticker, a part resting
+#: on it), and its light is the darkness there, which none of the surface it stands for shows.
+BURIED_MIN_REACH, BURIED_OPEN = 0.5e-3, 0.1
+#: How many texels a buried texel may lie from a valid one to take its light.
+BURIED_ROUNDS = 8
 #: A face of an emitter whose normal meets a surface this near emits nothing.
 EMITTER_BACKING = 0.02
 
@@ -743,7 +751,10 @@ def flip_normals(ob):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def passes(name, ob, size, suffix=""):
+def passes(name, ob, size, suffix="", texels_per_m=0.0):
+    """Bake *ob*'s passes into OUT; returns their times. The texels buried under a covering take
+    their valid neighbours' light (:func:`islands.fill_buried`), before denoising so that their
+    darkness does not spread; ``t["buried_filled"]`` says how many."""
     t = {}
     out = {}
     t0 = time.time()
@@ -764,6 +775,20 @@ def passes(name, ob, size, suffix=""):
     t0 = time.time()
     out["ao"] = bake_pass(ob, size, "ao", type="AO")
     t["ao" + suffix] = round(time.time() - t0, 2)
+    t0 = time.time()
+    reach = max(BURIED_MIN_REACH, 0.5 / texels_per_m) if texels_per_m > 0 else BURIED_MIN_REACH
+    world.light_settings.distance = reach
+    try:
+        near = bake_pass(ob, size, "ao_near", type="AO")
+    finally:  # the next pass and entity look the full distance, whatever happened here
+        world.light_settings.distance = AO_DISTANCE
+    # A texel the bake wrote (its normal is never zero): the empty space between islands is not
+    # buried, only unused.
+    buried = (near.mean(2) < BURIED_OPEN) & (out["normal"].sum(2) > 0)
+    t["buried_filled" + suffix] = islands.fill_buried(
+        [out["light"], out["direct"], out["ao"]], buried, BURIED_ROUNDS, out["normal"]
+    )
+    t["buried" + suffix] = round(time.time() - t0, 2)
     if SET["denoise"]:
         t0 = time.time()
         for k in ("light", "direct", "ao"):
@@ -805,13 +830,15 @@ def bake_entity(ename):
     size = info["size"]
     t_uv = round(time.time() - t0, 2)
     np.save(OUT / f"{ename}.uv2.npy", uv)
-    t = passes(ename, ob, size)
+    tpm = info.get("texels_per_m") or float(SET["texels_per_m"][spec["class"]])
+    t = passes(ename, ob, size, texels_per_m=tpm)
     if spec["two_sided"]:
         flip_normals(ob)
         flipped = ob
-        t.update(passes(ename, ob, size, "_back"))
+        t.update(passes(ename, ob, size, "_back", texels_per_m=tpm))
         flip_normals(ob)
         flipped = None
+    info["texels_buried_filled"] = t.pop("buried_filled", 0) + t.pop("buried_filled_back", 0)
     timing["entities"][ename] = {
         "size": size,
         "uv_s": t_uv,

@@ -273,6 +273,18 @@ Limits
 - A static geom in a body without a name cannot be found again by the bake (it finds a geom's body by
   name), and a world with baked lighting refuses it, saying to name its body; so are two static geoms
   the bake would name alike.
+- A texel is baked at one point. Where that point lies under a covering -- a print 0.1 mm in front of
+  a panel, a sticker, a part resting on a surface -- its light is the darkness there, which none of
+  the surface it stands for shows (the middle of a printed 0). Such a texel is found by a short
+  ambient-occlusion pass (half a texel's reach, at least 0.5 mm: closed to within a tenth) and takes
+  its valid neighbours' light, up to eight texels in. Each bake says how many, in its output and in
+  ``bake.json`` (``texels_buried_filled``).
+- Cycles writes a texel whose centre lies in a face. A face narrower than a texel (a sliver round a
+  hole, a thread's flank, the edge of a print) may hold none, and stand on another surface's texel
+  or on none baked. The bake's normal pass says whose surface a texel is; a face whose middle's
+  texel does not carry its own normal takes the light of the nearest face of its part that does and
+  faces its way, the distance taken between the faces' middles (within 32 mm). ``bake.json`` records
+  how many faces of each light map do (``faces_borrowing``).
 - No two faces share a light-map texel: a hollow part's front and its inside, facing the same way,
   are laid out apart, or the front would be drawn with the inside's darkness. ``bake.json`` records
   how many faces were laid out apart (``faces_overlapping``). Two faces share a texel when its centre,

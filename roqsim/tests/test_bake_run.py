@@ -262,6 +262,65 @@ def test_a_layout_taken_over_carries_the_faces_it_laid_out_apart(fake_blender, t
     assert json.loads(carried.read_text())["faces_overlapping"] == 3
 
 
+def test_a_layout_taken_over_still_counts_the_faces_that_borrow(fake_blender, tmp_path):
+    """The layout a rebake takes over lays the borrowing faces on their lenders' texels, where they
+    stand: the earlier count goes with the layout, and the rebake counts them again."""
+    world = write_world(tmp_path)
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender())
+    finally:
+        engine.shutdown()
+    path = tmp_path / "room.bake" / "bake.json"
+    meta = json.loads(path.read_text())
+    meta["entities"]["P"]["faces_borrowing"] = 5  # as the earlier bake counted
+    path.write_text(json.dumps(meta))
+    work = tmp_path / "work"
+    engine, plugin = _plugin(world)
+    try:
+        run.bake(plugin, blender=fake_blender(), work=work, keep_work=True)
+        carried = json.loads((work / "uv_from" / "P.layout.json").read_text())
+        assert carried["faces_borrowing"] == 5
+        # Blender writes what the layout carried into the light map's record, as it does the
+        # density it reached; the bake then counts the earlier borrowers with the new ones.
+        passes = work / "passes"
+        _, now, _ = run.finish(plugin.analysis, passes)
+        done = json.loads((passes / "P.done.json").read_text())
+        done.update(uv_reused=True, faces_borrowing=5)
+        (passes / "P.done.json").write_text(json.dumps(done))
+        _, again, _ = run.finish(plugin.analysis, passes)
+    finally:
+        engine.shutdown()
+    assert again["P"]["faces_borrowing"] == now["P"]["faces_borrowing"] + 5
+
+
+def test_a_light_map_too_large_to_search_for_lenders_is_refused_before_blender(
+    fake_blender, tmp_path
+):
+    """Its faces' middles span more cells of 1 mm than one search key holds: refused naming it,
+    with nothing baked."""
+    from test_bake_export import room
+
+    xml = room().replace(
+        "<worldbody>",
+        '<worldbody><geom name="far" type="box" size="0.2 0.2 0.2" pos="1800 1800 1800"/>',
+        1,
+    )
+    world = write_world(tmp_path, xml=xml)
+    engine, plugin = _plugin(world)
+    try:
+        held = [
+            n
+            for n, e in plugin.analysis.export.entities.items()
+            if any(plugin.analysis.export.geoms[int(g)].name == "far" for g in set(e.geom.tolist()))
+        ]
+        with pytest.raises(BakeRunError, match=rf"light map\(s\) {held[0]}\b.*1\.6 km"):
+            run.bake(plugin, blender=fake_blender(), work=tmp_path / "work")
+    finally:
+        engine.shutdown()
+    assert not list((tmp_path / "work").glob("passes/*.npy"))  # Blender baked nothing
+
+
 def test_a_bake_over_max_mb_is_refused_naming_its_largest_maps(fake_blender, tmp_path, monkeypatch):
     """Over once encoded (noise does not compress), above what its sizes alone say: refused after
     Blender, the passes kept, and a second run with max_mb raised only encodes them."""
@@ -528,7 +587,7 @@ def test_an_entity_blender_cannot_bake_is_named_after_the_rest_are_baked(
 def test_blender_names_an_entity_it_cannot_bake_and_bakes_the_rest(tmp_path, monkeypatch):
     """The real Blender, the real script, an error raised while one entity's passes are baked."""
     script = Path(run.blender_script()).read_text()
-    marker = "    t = passes(ename, ob, size)\n"
+    marker = "    t = passes(ename, ob, size, texels_per_m=tpm)\n"
     assert marker in script
     faulty = tmp_path / "faulty_bake.py"
     faulty.write_text(
@@ -988,6 +1047,68 @@ def test_faces_that_share_lightmap_texels_are_given_their_own(tmp_path):
     assert got["after"] == 0, got
 
 
+#: A print: a square 0.1 mm in front of the west wall's inside, drawn, colliding with nothing.
+_PRINT = """
+    <mesh name="print" inertia="shell" vertex="0 -0.15 -0.15  0 0.15 -0.15  0 0.15 0.15  0 -0.15 0.15"
+          face="0 1 2  0 2 3"/>
+"""
+
+
+def _light_at(light, uv, pos, sel, point):
+    """The light map's value where *point* lies on one of the triangles *sel*."""
+    for t in np.flatnonzero(sel):
+        a, b, c = pos[t]
+        v0, v1, v2 = b - a, c - a, point - a
+        d00, d01, d11 = v0 @ v0, v0 @ v1, v1 @ v1
+        d20, d21 = v2 @ v0, v2 @ v1
+        den = d00 * d11 - d01 * d01
+        if den == 0:
+            continue
+        w1 = (d11 * d20 - d01 * d21) / den
+        w2 = (d00 * d21 - d01 * d20) / den
+        if w1 < 0 or w2 < 0 or w1 + w2 > 1 or abs(np.cross(v0, v1) @ v2) > 1e-6:
+            continue
+        u = (1 - w1 - w2) * uv[t, 0] + w1 * uv[t, 1] + w2 * uv[t, 2]
+        n = light.shape[0]
+        return float(light[int(u[1] * n), int(u[0] * n)].mean())
+    raise AssertionError(f"no triangle holds {point}")
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_surface_under_a_thin_print_takes_its_neighbours_light(tmp_path):
+    """Its texel's sample point lies under the print, whose shadow is not what the surface shows
+    around it: the texel takes the light of the wall next to it, and the bake says how many did."""
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _PRINT, 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="print" type="mesh" mesh="print" pos="-1.9499 0 1.2" '
+        'contype="0" conaffinity="0" rgba="0 0 0 1"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 16, "floor": 16, "props": 60}, samples=16
+    )
+    engine, plugin = _plugin(world)
+    try:
+        summary = run.bake(plugin, device="cpu", jobs=1, work=tmp_path / "work", keep_work=True)
+        export = plugin.analysis.export
+    finally:
+        engine.shutdown()
+    out = tmp_path / "work" / "passes"
+    uv = np.load(out / "shell.uv2.npy").reshape(-1, 3, 2).astype(np.float64)
+    light = np.load(out / "shell.light.npy").astype(np.float32)
+    z = np.load(tmp_path / "work" / "entities" / "shell.npz")
+    pos = z["pos"].reshape(-1, 3, 3).astype(np.float64)
+    wall = z["geom"] == [i for i, r in enumerate(export.geoms) if r.name == "wall_w"][0]
+    inside = wall & (np.abs(pos[..., 0] + 1.95).max(1) < 1e-6)
+    under = _light_at(light, uv, pos, inside, np.array([-1.95, 0.0, 1.2]))
+    beside = _light_at(light, uv, pos, inside, np.array([-1.95, 0.4, 1.2]))
+    assert summary["texels_buried_filled"]["shell"] > 0
+    assert under > 0.5 * beside
+
+
 def _sharing_script(tmp_path, monkeypatch, body: str) -> None:
     """The real bake script with its texel-sharing check replaced by *body* for the prop ``P``."""
     script = Path(run.blender_script()).read_text()
@@ -1035,6 +1156,42 @@ def test_faces_sharing_for_two_rounds_are_settled_by_the_third(tmp_path, monkeyp
     world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
     summary = _bake(world, device="cpu", jobs=1)
     assert summary["entities"] == 3
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_a_failed_covering_pass_leaves_the_next_light_map_its_full_ao_distance(
+    tmp_path, monkeypatch
+):
+    """The covering pass shortens the AO distance; failing inside it, it gives the distance back."""
+    script = Path(run.blender_script()).read_text()
+    marker = "def bake_pass(ob, size, kind, **kw):\n"
+    entry = "def bake_entity(ename):\n"
+    assert marker in script and entry in script
+    patched = script.replace(
+        marker,
+        marker + '    if kind == "ao_near" and ob.name == ENTITIES[0]:\n'
+        '        raise RuntimeError("injected fault")\n',
+        1,
+    ).replace(
+        entry,
+        entry + '    print("AO_DISTANCE", ename, world.light_settings.distance, flush=True)\n',
+        1,
+    )
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(patched)
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    shutil.copy(_ISLANDS, faulty.parent)
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1)
+    work = tmp_path / "work"
+    with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\)"):
+        _bake(world, device="cpu", jobs=1, work=work)
+    said = [
+        ln.split()
+        for log in work.glob("*.log")
+        for ln in log.read_text().splitlines()
+        if ln.startswith("AO_DISTANCE")
+    ]
+    assert len(said) == 3 and all(float(w[2]) == 1.0 for w in said)
 
 
 @pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
