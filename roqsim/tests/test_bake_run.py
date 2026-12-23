@@ -483,6 +483,37 @@ def test_an_entity_failing_in_its_direct_pass_leaves_the_others_their_bounced_li
         assert not np.array_equal(light, direct), name
 
 
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_an_entity_whose_layout_fails_in_edit_mode_stays_in_the_scene(tmp_path, monkeypatch):
+    """A layout raising in edit mode fails its light map alone: the entity keeps its exact mesh in
+    the scene, so the light maps the process bakes after it are lit with it there."""
+    script = Path(run.blender_script()).read_text()
+    marker = "    # No margin here: Smart UV Project spends it per island; Pack Islands keeps it.\n"
+    # ^ in layout, in edit mode
+    end = "os._exit(0)\n"
+    assert script.count(marker) == 1 and script.endswith(end)
+    fault = (
+        "    if not globals().get('faulted'):  # the first entity laid out\n"
+        "        globals()['faulted'] = name\n"
+        '        raise RuntimeError("injected fault")\n'
+    )
+    dump = (
+        "(OUT / 'scene.json').write_text(json.dumps({o.name: len(o.data.polygons) for o in "
+        "bpy.data.objects if o.type == 'MESH'}))\n"
+    )
+    faulty = tmp_path / "faulty_bake.py"
+    faulty.write_text(script.replace(marker, fault + marker)[: -len(end)] + dump + end)
+    monkeypatch.setattr(run, "blender_script", lambda: str(faulty))
+    world = write_world(tmp_path, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=4)
+    work = tmp_path / "work"
+    with pytest.raises(BakeRunError, match=r"could not bake 1 light map\(s\): \w+: RuntimeError"):
+        _bake(world, device="cpu", jobs=1, work=work)
+    failed = [f.name[: -len(".failed.json")] for f in (work / "passes").glob("*.failed.json")]
+    assert len(failed) == 1 and len(list((work / "passes").glob("*.done.json"))) == 2
+    scene = json.loads((work / "passes" / "scene.json").read_text())
+    assert scene.get(failed[0]), f"{failed[0]} left the scene: {sorted(scene)}"
+
+
 def test_bake_json_times_every_run_that_made_it(fake_blender, tmp_path, monkeypatch):
     world = write_world(tmp_path)
     work = tmp_path / "work"
@@ -557,3 +588,123 @@ def test_a_default_work_of_another_bake_is_baked_afresh(fake_blender, tmp_path, 
     _bake(world, blender=fake_blender(), jobs=1, log=said.append)
     assert any("of another bake" in s and "samples" in s and "baking afresh" in s for s in said)
     assert not any("going on from" in s for s in said)
+
+
+#: Runs blender_bake.py and, as it exits, writes each mesh object's vertices to $BAKE_DUMP.
+_DUMP_AT_EXIT = r"""
+import json, os, runpy
+import bpy
+real_exit = os._exit
+def _exit(code):
+    objs = {o.name: [list(v.co) for v in o.data.vertices] for o in bpy.data.objects if o.type == "MESH"}
+    with open(os.environ["BAKE_DUMP"], "w") as fh:
+        json.dump(objs, fh)
+    real_exit(code)
+os._exit = _exit
+runpy.run_path(os.environ["BAKE_SCRIPT"], run_name="__main__")
+"""
+
+#: A static tetrahedron with a fifth corner 5 um from its first, placed (below) so both lie in one
+#: 10 um cell of the layout's weld.
+_FINE = """
+    <mesh name="fine" vertex="0 0 0  0.2 0 0  0 0.2 0  0 0 0.2  0.000004 0.000003 0  0.1 0.05 0.15"
+          face="0 2 1  0 1 3  0 3 2  1 2 3  4 5 3"/>
+"""
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_the_light_is_baked_on_every_corner_where_it_is(tmp_path):
+    """The layout welds corners to 10 um so a part is islands; the bake itself must not move one."""
+    import os
+    import subprocess
+
+    from test_bake_export import room
+
+    xml = room().replace("<asset>", "<asset>" + _FINE, 1)
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="fine" type="mesh" mesh="fine" pos="-0.000002 -1.0000015 0.5"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        work = tmp_path / "work"
+        run.write_work(plugin.analysis, work)
+    finally:
+        engine.shutdown()
+    (tmp_path / "driver.py").write_text(_DUMP_AT_EXIT)
+    exe, _version = find_blender()
+    env = dict(os.environ, BAKE_SCRIPT=run.blender_script(), BAKE_DUMP=str(tmp_path / "dump.json"))
+    cmd = [exe, "-b", "--factory-startup", "--python", str(tmp_path / "driver.py"), "--"]
+    cmd += ["--work", str(work), "--out", str(tmp_path / "out"), "--entities", "shell"]
+    proc = subprocess.run(cmd + ["--threads", "2"], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    baked = np.array(json.loads((tmp_path / "dump.json").read_text())["shell"], np.float32)
+    corners = np.load(work / "entities" / "shell.npz")["pos"].reshape(-1, 3).astype(np.float32)
+    distinct = np.unique(corners, axis=0)
+    # The world holds two corners the layout's weld makes one (else this proves nothing) ...
+    assert len(np.unique(np.round(distinct.astype(np.float64), 5), axis=0)) < len(distinct)
+    # ... and the baked mesh has every corner where it is.
+    assert {tuple(c) for c in distinct} <= {tuple(v) for v in baked}
+
+
+@pytest.mark.skipif(bool(_NO_BLENDER), reason=_NO_BLENDER or "Blender runs here")
+def test_every_entity_occluder_and_emitter_is_in_the_scene_where_it_is(tmp_path):
+    """Baking the floor alone, the shell around it, an occluder and an emitter cast and bounce its
+    light: each holds its corners where they are, the two 5 um apart among them."""
+    import os
+    import subprocess
+
+    from test_bake_export import room
+
+    fine = _FINE.replace('name="fine"', 'name="{n}"')
+    xml = room().replace(
+        "<asset>",
+        "<asset>"
+        + fine.format(n="fine")
+        + fine.format(n="fine_occ")
+        + fine.format(n="fine_glow")
+        + '<material name="fine_lamp" emission="1" rgba="1 1 1 1"/>',
+        1,
+    )
+    xml = xml.replace(
+        "<worldbody>",
+        '<worldbody><geom name="fine" type="mesh" mesh="fine" pos="-0.000002 -1.0000015 0.5"/>'
+        '<body name="fine_arm" pos="0.5 0.5 0.5"><joint name="fine_hinge" type="hinge"/>'
+        '<geom name="fine_occ" type="mesh" mesh="fine_occ" pos="-0.000002 -0.0000015 0"/></body>'
+        '<geom name="fine_glow" type="mesh" mesh="fine_glow" material="fine_lamp" '
+        'pos="-0.500002 0.4999985 2.0"/>',
+        1,
+    )
+    world = write_world(
+        tmp_path, xml=xml, texels_per_m={"shell": 8, "floor": 16, "props": 60}, samples=1
+    )
+    engine, plugin = _plugin(world)
+    try:
+        work = tmp_path / "work"
+        run.write_work(plugin.analysis, work)
+    finally:
+        engine.shutdown()
+    (tmp_path / "driver.py").write_text(_DUMP_AT_EXIT)
+    exe, _version = find_blender()
+    env = dict(os.environ, BAKE_SCRIPT=run.blender_script(), BAKE_DUMP=str(tmp_path / "dump.json"))
+    cmd = [exe, "-b", "--factory-startup", "--python", str(tmp_path / "driver.py"), "--"]
+    cmd += ["--work", str(work), "--out", str(tmp_path / "out"), "--entities", "floor"]
+    proc = subprocess.run(cmd + ["--threads", "2"], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    dumped = json.loads((tmp_path / "dump.json").read_text())
+    sources = {
+        "shell": work / "entities" / "shell.npz",
+        "occluders": work / "occluders.npz",
+        "emitters": work / "emitters.npz",
+    }
+    for name, path in sources.items():
+        corners = np.load(path)["pos"].reshape(-1, 3).astype(np.float32)
+        distinct = np.unique(corners, axis=0)
+        welded = np.unique(np.round(distinct.astype(np.float64), 5), axis=0)
+        assert len(welded) < len(distinct), f"{name}: no two corners the weld makes one"
+        held = {tuple(v) for v in np.array(dumped[name], np.float32)}
+        assert {tuple(c) for c in distinct} <= held, f"{name}: a corner moved"
