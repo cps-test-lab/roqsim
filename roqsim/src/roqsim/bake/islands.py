@@ -12,6 +12,8 @@ thousands of them.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 #: The room a packed layout takes over its islands' area (the export sizes a light map with it).
@@ -20,6 +22,16 @@ PACKING_LOSS = 1.4
 #: on a larger map, up to its class's cap (``prop_cap``, else ``map_cap``), where it keeps what it
 #: reaches and the bake says so.
 MIN_REACHED = 0.75
+#: The least fraction of the asked texels per metre a map at its cap may keep: under it the bake
+#: fails, naming the cap to raise or the density to ask for instead.
+MIN_KEPT = 0.5
+
+
+def density_held(kept: float) -> float:
+    """The most texels per metre a map whose faces reach *kept* at its cap may be asked and pass
+    :data:`MIN_KEPT`: what the islands reach does not depend on what is asked. Rounded down to a
+    thousandth, so the value said holds."""
+    return math.floor(kept / MIN_KEPT * 1000) / 1000
 
 
 def uv_islands(vid: np.ndarray, uv: np.ndarray) -> np.ndarray:

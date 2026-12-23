@@ -38,6 +38,11 @@ FORMAT_VERSION = 1
 
 #: Where a surface's class decides its resolution.
 CLASSES = ("shell", "floor", "props")
+#: The largest texture a bake draws with (texels across): within what every OpenGL 4 device draws.
+#: A light map is composed into a texture at least its size (:mod:`.compose`), so no cap is larger.
+MAX_TEXTURE = 4096
+#: A light map's cap, in texels across: a multiple of the smallest map, at most :data:`MAX_TEXTURE`.
+CAP_MIN, CAP_MAX = 64, MAX_TEXTURE
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,8 @@ def settings_for(
     samples=None,
     denoise=None,
     shrink_unseen=None,
+    prop_cap=None,
+    map_cap=None,
 ) -> BakeSettings:
     """The preset *quality* with any of the overrides a world sets."""
     if quality not in PRESETS:
@@ -104,6 +111,14 @@ def settings_for(
         s = replace(s, denoise=bool(denoise))
     if shrink_unseen is not None:
         s = replace(s, shrink_unseen=bool(shrink_unseen))
+    for key, value in (("prop_cap", prop_cap), ("map_cap", map_cap)):
+        if value is None:
+            continue
+        if int(value) != value or not CAP_MIN <= value <= CAP_MAX or value % CAP_MIN:
+            raise ValueError(
+                f"{key}: a multiple of {CAP_MIN} from {CAP_MIN} to {CAP_MAX} texels, not {value!r}"
+            )
+        s = replace(s, **{key: int(value)})
     return s
 
 

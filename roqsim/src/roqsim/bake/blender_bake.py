@@ -22,7 +22,9 @@ panel), the lights -- and, per entity of ``--entities``:
    reach less than three quarters of the asked texels per metre (many small islands, whose least
    sizes and margins take more than their area), it is laid out again on a larger map, up to its
    class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
-   reached, and the bake says so, naming the map; it does not fail. Corners of one geom at
+   reached, and the bake says so, naming the map; under half of what it could hold (the asked
+   density, or less where the cap holds less of its area) the bake fails instead, naming the cap
+   to raise and the density it holds. Corners of one geom at
    one place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
    triangles, the layout carried back corner by corner; the scene itself, every entity, the
    occluders and the emitters, holds every corner at its exact position, welded only where corners
@@ -677,6 +679,12 @@ def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
             break
         if size >= cap:
             info["capped"] = cap
+            # What the cap holds of the map's seen area with no island's margin: under the density
+            # asked for a large prop, whatever its islands.
+            seen = float(area[~skip].sum())
+            info["texels_per_m_at_cap"] = (
+                round(cap / math.sqrt(seen * islands.PACKING_LOSS), 1) if seen > 0 else None
+            )
             print(
                 f"roqsim-bake: {name}: its {info['islands_before_packing']} UV islands reach "
                 f"{reached:.0f} texels/m of the {texels_per_m:g} asked on its largest light map "
@@ -816,7 +824,8 @@ def bake_entity(ename):
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
-    cap = SET["prop_cap"] if spec["class"] == "props" else SET["map_cap"]
+    cap_key = "prop_cap" if spec["class"] == "props" else "map_cap"
+    cap = SET[cap_key]
     info, uv = laid_out_welded(
         ename,
         ob,
@@ -830,6 +839,26 @@ def bake_entity(ename):
         ),
     )
     size = info["size"]
+    asked = float(SET["texels_per_m"][spec["class"]])
+    kept = info.get("texels_per_m")
+    # A map at its cap is measured against what the cap holds of its area, where that is less than
+    # asked (a large prop): it fails only for what its islands' margins and least sizes take.
+    holdable = min(asked, info.get("texels_per_m_at_cap") or asked)
+    if info.get("capped") and kept is not None and kept < islands.MIN_KEPT * holdable:
+        holds = islands.density_held(kept)
+        of = (
+            f"{asked:g} asked"
+            if holdable >= asked
+            else f"{holdable:g} the cap holds of its area ({asked:g} asked)"
+        )
+        count = info.get("islands_before_packing")
+        raise EntityError(
+            f"its light map is at its cap ({cap_key} {info['capped']} px) and its "
+            f"{f'{count} UV islands' if count is not None else 'faces'} reach "
+            f"{kept:g} texels/m of the {of}, under {islands.MIN_KEPT:g} of it: raise "
+            f"baked_lighting's {cap_key}, or ask texels_per_m.{spec['class']} for no more than "
+            f"{holds:g}"
+        )
     t_uv = round(time.time() - t0, 2)
     np.save(OUT / f"{ename}.uv2.npy", uv)
     tpm = info.get("texels_per_m") or float(SET["texels_per_m"][spec["class"]])
