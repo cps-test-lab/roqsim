@@ -25,10 +25,12 @@ grouped by what reads them::
       goals:                  # the route, world metres
         - [4.0, 3.0]          #   [x, y] or [x, y, yaw]
         - [0.0, 3.0]
-      dwell: 0.0              # seconds to stand still on reaching a goal: one number, `[lo, hi]`
+      dwell: 0.0              # seconds to stand still at a route point: one number, `[lo, hi]`
                               #   for a random pause, or a list of either -- one per route point,
-                              #   the mover's own start included, so it lines up with `goals`
-                              #   preceded by where the mover began
+                              #   the mover's own start first, so it lines up with `goals`
+                              #   preceded by where the mover began. The start's entry is a wait
+                              #   before it sets off, once a run, and on a loop also the dwell on
+                              #   coming back to the start
       route_mode: plan        # plan -> A* between the points; exact -> the points ARE the path,
                               #   and no `avoidance.steer` model may push the mover off it
       tracker: waypoint       # waypoint -> steer at the goal, advance within `arrival_radius`
@@ -550,7 +552,7 @@ class NavigatorPlugin(Plugin):
             object,
             default=0.0,
             unit="s",
-            doc="pause on reaching a point: s, [lo, hi], or one per route point, start included",
+            doc="pause at a point: s, [lo, hi], or one per route point; the start's waits first",
         ),
         "route_mode": Field(str, default="plan", choices=ROUTE_MODES, doc="exact: no planner"),
         "tracker": Field(str, default="waypoint", choices=TRACKERS),
@@ -1139,6 +1141,8 @@ class NavigatorPlugin(Plugin):
         # at one point would otherwise leave the first goal skipped.
         self._core.reset()
         self._core.exact = False
+        # The run starts from the configured route's start: its dwell there comes first.
+        self._core.wait_at_start()
         # What `status()` and the handle's `pose` answer before the first tick.
         self._core.observe(ctx.sim_time, (x, y), None)
         self._seq.apply(0)

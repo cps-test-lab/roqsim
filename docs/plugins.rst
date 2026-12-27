@@ -515,6 +515,14 @@ the mover at its first point until something starts it, so a world can own the t
 identical in every repetition, visible in a campaign's config diff -- while a scenario owns only its
 timing (``entity_navigate_start``).
 
+**Dwell.** ``dwell`` is how long a mover stands at a route point: one number for every point,
+``[lo, hi]`` for a random pause drawn from the run's seed, or one entry per route point, the
+mover's start first (``[3, 0, 0]`` on a route of two goals). The start's entry is a wait before the
+mover sets off, once a run, counted from its route's first tick (after ``start_route`` with
+``autostart: false``), in every route mode and tracker, on its route or steered by a model. On a
+looping route it is also the dwell on coming back to the start. A route sent to the mover, and the
+configured one it resumes afterwards, start with no wait.
+
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
 driven along a straight leg through the wall the planner could not get round. A goal given up on
 after ``recovery.max_recovery`` attempts is skipped, and the route reports that when it ends. Either
