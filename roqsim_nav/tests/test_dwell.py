@@ -303,3 +303,34 @@ def test_a_random_dwell_at_the_start_is_drawn_from_the_seed(tmp_path):
     assert a != b, "another seed must draw another wait"
     for t in (a, b):
         assert 1.0 - TICK <= t <= 4.0 + TICK, t
+
+
+@pytest.mark.parametrize("start_dwell", [0.0, 3.0])
+def test_a_held_route_waits_its_start_dwell_from_start_route(tmp_path, start_dwell):
+    """With ``autostart: false`` the wait at the start is counted from ``start_route``: the mover
+    stands through the hold and the wait, then sets off along its route, never backing off first
+    as if the hold had left it stuck."""
+    engine = _started(
+        tmp_path, loop=False, autostart=False, dwell=[[start_dwell] * 2, [0.0, 0.0]]
+    )
+    nav = next(p for p in engine.plugins if type(p).__name__ == "NavigatorPlugin")
+    core = _core(engine)
+    start = np.asarray(core.st.waypoints[0], dtype=float)
+    try:
+        for _ in range(int(2.0 / engine.ctx.dt)):
+            engine.step()
+        assert float(np.linalg.norm(np.asarray(core.st.pos) - start)) < 1e-9, "moved while held"
+        released = engine.ctx.sim_time
+        nav.start_route()
+        set_off, behind = None, 0.0
+        for _ in range(int((start_dwell + 2.0) / engine.ctx.dt)):
+            engine.step()
+            pos = np.asarray(core.st.pos, dtype=float)
+            behind = max(behind, float(start[0] - pos[0]))  # the goal lies in +x
+            if set_off is None and float(np.linalg.norm(pos - start)) > AWAY:
+                set_off = engine.ctx.sim_time
+    finally:
+        engine.shutdown()
+    assert behind < 0.01, f"backed off {behind:.2f} m on release"
+    assert set_off is not None, "the mover never set off"
+    assert set_off - released == pytest.approx(start_dwell + 0.1, abs=TICK + 0.05)

@@ -32,7 +32,8 @@ class NavStateLike(Protocol):
     loop: bool
     #: How close to a goal counts as arrived (m).
     arrival_radius: float
-    #: Per-waypoint ``(lo, hi)`` seconds to stand still on arrival, or ``None``.
+    #: Per-waypoint ``(lo, hi)`` seconds to stand still on arrival -- the start's before setting
+    #: off -- or ``None``.
     dwell: list | None
     #: Index of the waypoint currently targeted.
     goal_idx: int

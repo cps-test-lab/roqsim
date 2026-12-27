@@ -171,6 +171,9 @@ class NavCore:
         st = self.st
         if self._start_pending:
             self._start_pending = False
+            # What was seen before the route's first tick is no progress to judge: a route held
+            # until `start_route` would read its hold as stuck and back off on release.
+            self.forget_progress()
             lo, hi = st.dwell[0] if st.dwell else (0.0, 0.0)
             if hi > 0.0:
                 self._leave_at = self._t + self._uniform(lo, hi)
@@ -229,10 +232,12 @@ class NavCore:
             st.done
             or self._t < self._recover_until
             or self._t < self._dwell_until
+            or self._start_pending
             or self._leave_at > 0.0
         ):
-            # Not stuck -- deliberately dwelling at a goal, or at its start until the follower
-            # releases it, which also clears the history the wait filled.
+            # Not stuck -- deliberately dwelling at a goal, or at its start: before the route's
+            # first tick has drawn its wait, and during it until the follower releases it, which
+            # also clears the history the wait filled.
             return False
         if len(self._hist) < 2 or (self._t - self._hist[0][0]) < self.p.stuck_time:
             return False  # not enough history yet
