@@ -256,7 +256,7 @@ def test_a_dwell_at_the_start_delays_the_set_off_by_it(tmp_path, route_mode):
     assert late_x[0] - now_x[0] == pytest.approx(3.0, abs=TICK)
 
 
-def test_the_studies_list_delays_the_first_set_off_and_nothing_else(tmp_path):
+def test_a_per_point_list_with_the_start_first_shifts_the_whole_run_by_the_start_dwell(tmp_path):
     """`[dwell, 0, 0]`, one entry per route point with the start's first, on a route out and back:
     every moment of the run is the dwell later, and nothing else of it changes."""
     route = {"goals": [list(GOAL), [-1.0, GOAL[1]]], "loop": False}
@@ -334,3 +334,34 @@ def test_a_held_route_waits_its_start_dwell_from_start_route(tmp_path, start_dwe
     assert behind < 0.01, f"backed off {behind:.2f} m on release"
     assert set_off is not None, "the mover never set off"
     assert set_off - released == pytest.approx(start_dwell + 0.1, abs=TICK + 0.05)
+
+
+def test_the_wait_at_the_start_ends_on_the_tick_it_is_due(tmp_path):
+    """A wait of a whole number of ticks ends on the tick it is due, not a tick later: sim time
+    summed step by step lands a hair short of that instant, which must not hold the mover for
+    another tick."""
+
+    def set_off(start_dwell):
+        engine = _started(tmp_path, loop=False, dwell=[[start_dwell] * 2, [0.0, 0.0]])
+        try:
+            return _times(engine, start_dwell + 1.0)[0]
+        finally:
+            engine.shutdown()
+
+    assert set_off(3.0) - set_off(0.0) == pytest.approx(3.0, abs=0.025)
+
+
+def test_a_route_with_no_goals_dwells_at_its_start_once(tmp_path):
+    """With no goals the start is the route's only goal, dwelt at on arrival, as before the start
+    had a wait of its own: the mover is held one dwell, not one at its start and one on arrival."""
+    engine = _started(tmp_path, goals=[], loop=False, dwell=2.0)
+    core = _core(engine)
+    held = 0.0
+    try:
+        for _ in range(int(6.0 / engine.ctx.dt)):
+            engine.step()
+            dwelling = engine.ctx.sim_time < core._dwell_until or core._leave_at > 0.0
+            held += engine.ctx.dt * dwelling
+    finally:
+        engine.shutdown()
+    assert held == pytest.approx(2.0, abs=TICK), f"held {held:.2f} s for a dwell of 2 s"

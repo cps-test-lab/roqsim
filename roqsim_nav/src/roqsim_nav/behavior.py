@@ -157,10 +157,11 @@ class NavCore:
     def wait_at_start(self) -> None:
         """Stand at the start for its dwell before setting off, once: the dwell's first entry.
 
-        Called for a route a run starts from. The wait is drawn on the route's first tick, through
-        the same ``uniform`` as every other dwell, so a random one is a function of the moment the
-        route started; a looping route's dwell on coming back to its start is that entry again, read
-        on arrival like any goal's.
+        Called for a route a run starts from; a route with no goal past its start has none, the
+        start being its one goal, dwelt at on arrival. The wait is drawn on the route's first tick,
+        through the same ``uniform`` as every other dwell, so a random one is a function of the
+        moment the route started; a looping route's dwell on coming back to its start is that entry
+        again, read on arrival like any goal's.
         """
         self._start_pending = True
         self._leave_at = 0.0
@@ -174,7 +175,9 @@ class NavCore:
             # What was seen before the route's first tick is no progress to judge: a route held
             # until `start_route` would read its hold as stuck and back off on release.
             self.forget_progress()
-            lo, hi = st.dwell[0] if st.dwell else (0.0, 0.0)
+            # A route with no goal past its start has the start as its only goal, whose dwell is
+            # read on arriving there, as any goal's: waiting here too would wait it twice.
+            lo, hi = st.dwell[0] if st.dwell and len(st.waypoints) > 1 else (0.0, 0.0)
             if hi > 0.0:
                 self._leave_at = self._t + self._uniform(lo, hi)
         if self._leave_at <= 0.0:
