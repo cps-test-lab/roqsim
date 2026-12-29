@@ -352,8 +352,8 @@ def test_the_wait_at_the_start_ends_on_the_tick_it_is_due(tmp_path):
 
 
 def test_a_route_with_no_goals_dwells_at_its_start_once(tmp_path):
-    """With no goals the start is the route's only goal, dwelt at on arrival, as before the start
-    had a wait of its own: the mover is held one dwell, not one at its start and one on arrival."""
+    """With no goals the start is the route's only goal, dwelt at on arrival: the mover is held one
+    dwell, not one at its start and one on arrival."""
     engine = _started(tmp_path, goals=[], loop=False, dwell=2.0)
     core = _core(engine)
     held = 0.0
