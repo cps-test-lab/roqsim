@@ -174,9 +174,7 @@ def _dwelling_core(dwell, lookahead, speed=1.0):
     st = NavState(
         name="mover", waypoints=route, speed=speed, dwell=[(0.0, 0.0), (dwell, dwell), (0.0, 0.0)]
     )
-    core = NavCore(
-        st, None, NavParams(stuck_time=1.5, stuck_eps=0.10), uniform=lambda lo, hi: lo
-    )
+    core = NavCore(st, None, NavParams(stuck_time=1.5, stuck_eps=0.10), uniform=lambda lo, hi: lo)
     return core, build_tree(core, lookahead=lookahead)
 
 
