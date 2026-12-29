@@ -523,9 +523,10 @@ two bare numbers are read as ``[lo, hi]`` for every point, so its per-point list
 from its route's first tick (after ``start_route`` with ``autostart: false``), in every route mode
 and tracker, on its route or steered by a model. On a looping route it is also the dwell on coming
 back to the start, so a ``0`` there removes both; to set off at once and still pause on coming
-back, end the route at the start and dwell there: ``goals: [A, start]``, ``dwell: [0, 2, 2]``.
-With no goals the start is the route's one goal and its dwell is stood once. A route sent to the
-mover, and the configured one it resumes afterwards, start with no wait.
+back, end the route at the start and dwell there: ``goals: [A, start]``, ``dwell: [0, 2, 2]``. That
+is for ``tracker: waypoint``: ``pure_pursuit`` slows to a stop short of a goal the next leg starts
+from, and may never pass it. With no goals the start is the route's one goal and its dwell is stood
+once. A route sent to the mover, and the configured one it resumes afterwards, start with no wait.
 
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
 driven along a straight leg through the wall the planner could not get round. A goal given up on

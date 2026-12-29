@@ -232,14 +232,22 @@ def _started(tmp_path, seed=0, **nav):
 TICK = 0.06  # s: a navigator ticks at 20 Hz, so a set-off is known to within a tick or so
 
 
-@pytest.mark.parametrize("route_mode", ["exact", "plan"])
-def test_a_dwell_at_the_start_delays_the_set_off_by_it(tmp_path, route_mode):
+@pytest.mark.parametrize(
+    "route_mode, tracker",
+    [("exact", "waypoint"), ("plan", "waypoint"), ("plan", "pure_pursuit")],
+    ids=["exact", "plan", "plan, pure pursuit"],
+)
+def test_a_dwell_at_the_start_delays_the_set_off_by_it(tmp_path, route_mode, tracker):
     """A per-point dwell whose start's entry is 3 s: the mover stands at its start for 3 s, then
     walks its route as one with none does, each moment 3 s later."""
 
     def times(start_dwell):
         engine = _started(
-            tmp_path, loop=False, route_mode=route_mode, dwell=[[start_dwell] * 2, [0.0, 0.0]]
+            tmp_path,
+            loop=False,
+            route_mode=route_mode,
+            tracker=tracker,
+            dwell=[[start_dwell] * 2, [0.0, 0.0]],
         )
         try:
             return _times(engine, 12.0)
