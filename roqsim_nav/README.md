@@ -208,19 +208,19 @@ going round where it happened to be.
 `recovery` is separate again, for a mover that is wedged rather than merely blocked: after
 `stuck_time` without progress it backs away from the blocker and re-plans. Progress is `stuck_eps`,
 or for a mover whose speed covers less than that in `stuck_time`, half what it does cover: a slow
-mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one waiting for
-traffic: held by its probe, held back by its model for another agent (`AvoidanceModel.holds`; `orca`
-tells), or slowed or held by its probe to let a crosser go first (`margin`). One rule for all of
-them: without `reroute` a mover that waits never recovers, however long it waits; with `reroute`
-the wait does not count for `yield_time`, after which what it waits for may stand there for good
-and recovery is how it gets round (`docs/plugins.rst`). **Nothing in the
-navigator's path is random** — give_way, the probe, recovery and the planner are all deterministic
-functions of the world, and the only draw anywhere here is a walker's dwell at a waypoint. Two runs
-of the same world are identical to the bit. What an opponent's path is *not* independent of is the
-robot under test: a mover that stops will stop for it, and one that steers will steer around it.
-That coupling is the point of having opponents at all, and
-`avoidance: {stop: false, steer: none}` + `route_mode: exact` is the configuration for a mover that
-must ignore the subject entirely.
+mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one standing out
+its dwell. Nor is one waiting for traffic: held by its probe, held back by its model for another
+agent (`AvoidanceModel.holds`; `orca` tells), or slowed or held by its probe to let a crosser go
+first (`margin`). One rule for all of them: without `reroute` a mover that waits never recovers,
+however long it waits; with `reroute` the wait does not count for `yield_time`, after which what it
+waits for may stand there for good and recovery is how it gets round (`docs/plugins.rst`). **Nothing
+in the navigator's path is random** — give_way, the probe, recovery and the planner are all
+deterministic functions of the world, and the only draw anywhere here is a walker's dwell at a
+waypoint. Two runs of the same world are identical to the bit. What an opponent's path is *not*
+independent of is the robot under test: a mover that stops will stop for it, and one that steers
+will steer around it. That coupling is the point of having opponents at all, and `avoidance: {stop:
+false, steer: none}` + `route_mode: exact` is the configuration for a mover that must ignore the
+subject entirely.
 
 `tracker: pure_pursuit` follows the path rather than chasing goal endpoints. It is **not** an
 improvement for a pose-written body and the numbers say so — round a right-angle corner it cuts by

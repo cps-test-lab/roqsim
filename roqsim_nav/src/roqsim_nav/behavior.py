@@ -192,6 +192,13 @@ class NavCore:
             return False  # not stuck -- deliberately dwelling at a goal
         if len(self._hist) < 2 or (self._t - self._hist[0][0]) < self.p.stuck_time:
             return False  # not enough history yet
+        if self._dwell_until > 0.0 and self._hist[0][0] < self._dwell_until:
+            # A dwell that is over but not yet released: the recovery branch is ticked before the
+            # follower that releases it and clears the history it filled, so it sees the dwell end
+            # first. Standing through it is no wedge; only what came after it is judged.
+            self._hist = [h for h in self._hist if h[0] >= self._dwell_until]
+            if len(self._hist) < 2 or (self._t - self._hist[0][0]) < self.p.stuck_time:
+                return False
         xs = np.array([[x, y] for _, x, y in self._hist])
         travelled = float(np.linalg.norm(xs - self._pos, axis=1).max())
         return travelled < self.stuck_eps()
