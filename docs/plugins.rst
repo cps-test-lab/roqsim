@@ -515,6 +515,20 @@ the mover at its first point until something starts it, so a world can own the t
 identical in every repetition, visible in a campaign's config diff -- while a scenario owns only its
 timing (``entity_navigate_start``).
 
+**Dwell.** ``dwell`` is how long a mover stands at a route point: one number for every point,
+``[lo, hi]`` for a random pause at every point drawn from the run's seed, or one entry per route
+point, the mover's start first (``[3, 0, 0]`` on a route of two goals). On a route of one goal,
+two bare numbers are read as ``[lo, hi]`` for every point, so its per-point list is nested:
+``[[3, 3], [0, 0]]``. The start's entry is a wait before the mover sets off, once a run, counted
+from its route's first tick (after ``start_route`` with ``autostart: false``), in every route mode
+and tracker, on its route or steered by a model. On a looping route it is also the dwell on coming
+back to the start, so a ``0`` there removes both; to set off at once and still pause on coming
+back, end the route at the start and dwell there: ``goals: [A, start]``, ``dwell: [0, 2, 2]``. That
+is for ``tracker: waypoint``: ``pure_pursuit`` slows to a stop short of a goal the next leg starts
+from, and may never pass it. A route that gives the start again as its first goal has two entries
+for it, and stands out both. With no goals the start is the route's one goal and its dwell is stood
+once. A route sent to the mover, and the configured one it resumes afterwards, start with no wait.
+
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
 driven along a straight leg through the wall the planner could not get round. A goal given up on
 after ``recovery.max_recovery`` attempts is skipped, and the route reports that when it ends. Either

@@ -39,6 +39,10 @@ _MAX_GOALS_PER_TICK = 16
 #: A centimetre is far below any sensible ``arrival_radius`` and far above float noise.
 _PROGRESS_EPS = 0.01
 
+#: How early a tick may end the wait at the start (s): sim time summed step by step lands a hair
+#: short of the instant the wait ends, which would otherwise hold the mover a whole tick longer.
+_START_EPS = 1e-6
+
 #: A route sent ``exact``: how near its last point the mover stops (m), not ``arrival_radius``;
 #: how far ahead on the leg it steers (m), never past the leg's end; and from how far off its last
 #: point it slows, to no less than a tenth of its speed, so it stops there rather than past it.
@@ -135,6 +139,10 @@ class NavCore:
         self._backup_vel = np.zeros(2)
         self._recover_from = None  # where the last recovery started, for the progress reset
         self._dwell_until = 0.0  # standing-idle-at-goal until this sim time
+        #: Whether the start's dwell is still to be drawn, on the first tick of the route; set by
+        #: :meth:`wait_at_start` for a route the mover starts from, not for one it resumes.
+        self._start_pending = False
+        self._leave_at = 0.0  # standing at the start until this sim time
         self._hist = []  # list[(t, x, y)] for stuck detection
         self.pref_vel = np.zeros(2)
         self._blocker = None
@@ -145,6 +153,41 @@ class NavCore:
         if self.planner is not None:
             # A run plans against the world as built, never against what the last one ran into.
             self.planner.forget_blockages()
+
+    def wait_at_start(self) -> None:
+        """Stand at the start for its dwell before setting off, once: the dwell's first entry.
+
+        Called for a route a run starts from; a route with no goal past its start has none, the
+        start being its one goal, dwelt at on arrival. The wait is drawn on the route's first tick,
+        through the same ``uniform`` as every other dwell, so a random one is a function of the
+        moment the route started; a looping route's dwell on coming back to its start is that entry
+        again, read on arrival like any goal's.
+        """
+        self._start_pending = True
+        self._leave_at = 0.0
+
+    def at_start(self) -> bool:
+        """Whether the mover is still standing at its start for the start's dwell; while it is,
+        its preferred velocity is zero."""
+        st = self.st
+        if self._start_pending:
+            self._start_pending = False
+            # What was seen before the route's first tick is no progress to judge: a route held
+            # until `start_route` would read its hold as stuck and back off on release.
+            self.forget_progress()
+            # A route with no goal past its start has the start as its only goal, whose dwell is
+            # read on arriving there, as any goal's: waiting here too would wait it twice.
+            lo, hi = st.dwell[0] if st.dwell and len(st.waypoints) > 1 else (0.0, 0.0)
+            if hi > 0.0:
+                self._leave_at = self._t + self._uniform(lo, hi)
+        if self._leave_at <= 0.0:
+            return False
+        if self._t < self._leave_at - _START_EPS:
+            self.pref_vel = np.zeros(2)
+            return True
+        self._leave_at = 0.0
+        self._hist = []  # don't read the wait as "stuck"
+        return False
 
     def observe(self, t, pos, blocker) -> None:
         """Feed the current sim time, world position and nearest blocker (xy or None) before
@@ -188,8 +231,17 @@ class NavCore:
     # -- shared leaf logic ---------------------------------------------------------------------
     def is_stuck(self) -> bool:
         st = self.st
-        if st.done or self._t < self._recover_until or self._t < self._dwell_until:
-            return False  # not stuck -- deliberately dwelling at a goal
+        if (
+            st.done
+            or self._t < self._recover_until
+            or self._t < self._dwell_until
+            or self._start_pending
+            or self._leave_at > 0.0
+        ):
+            # Not stuck -- deliberately dwelling at a goal, or at its start: before the route's
+            # first tick has drawn its wait, and during it until the follower releases it, which
+            # also clears the history the wait filled.
+            return False
         if len(self._hist) < 2 or (self._t - self._hist[0][0]) < self.p.stuck_time:
             return False  # not enough history yet
         if self._dwell_until > 0.0 and self._hist[0][0] < self._dwell_until:
@@ -664,6 +716,8 @@ class _EnsurePath(_Leaf):
 class _FollowPath(_Leaf):
     def update(self):
         s = py_trees.common.Status
+        if self.core.at_start():
+            return s.SUCCESS
         follow = self.core.follow_exact if self.core.exact else self.core.follow_path
         return s.SUCCESS if follow() else s.FAILURE
 
@@ -675,6 +729,8 @@ class _FollowPathPurePursuit(_Leaf):
 
     def update(self):
         s = py_trees.common.Status
+        if self.core.at_start():
+            return s.SUCCESS
         if self.core.exact:
             return s.SUCCESS if self.core.follow_exact() else s.FAILURE
         return s.SUCCESS if self.core.follow_path_pure_pursuit(self.lookahead) else s.FAILURE
