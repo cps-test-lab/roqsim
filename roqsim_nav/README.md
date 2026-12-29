@@ -208,8 +208,8 @@ going round where it happened to be.
 `recovery` is separate again, for a mover that is wedged rather than merely blocked: after
 `stuck_time` without progress it backs away from the blocker and re-plans. Progress is `stuck_eps`,
 or for a mover whose speed covers less than that in `stuck_time`, half what it does cover: a slow
-mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one waiting for
-traffic: held by its probe, held back by its model for another agent (`AvoidanceModel.holds`; `orca`
+mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one standing out
+its dwell at a goal, or one waiting for traffic: held by its probe, held back by its model for another agent (`AvoidanceModel.holds`; `orca`
 tells), or slowed or held by its probe to let a crosser go first (`margin`). One rule for all of
 them: without `reroute` a mover that waits never recovers, however long it waits; with `reroute`
 the wait does not count for `yield_time`, after which what it waits for may stand there for good

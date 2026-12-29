@@ -169,10 +169,10 @@ def _drive(core, tree, seconds, start=(0.0, 0.0)):
     return xs
 
 
-def _dwelling_core(dwell, lookahead):
+def _dwelling_core(dwell, lookahead, speed=1.0):
     route = [(0.0, 0.0), (2.0, 0.0), (4.0, 0.0)]
     st = NavState(
-        name="mover", waypoints=route, speed=1.0, dwell=[(0.0, 0.0), (dwell, dwell), (0.0, 0.0)]
+        name="mover", waypoints=route, speed=speed, dwell=[(0.0, 0.0), (dwell, dwell), (0.0, 0.0)]
     )
     core = NavCore(
         st, None, NavParams(stuck_time=1.5, stuck_eps=0.10), uniform=lambda lo, hi: lo
@@ -181,10 +181,16 @@ def _dwelling_core(dwell, lookahead):
 
 
 @pytest.mark.parametrize("lookahead", [None, 0.6], ids=["waypoint", "pure_pursuit"])
-@pytest.mark.parametrize("dwell", [1.0, 1.5, 3.0])
-def test_a_mover_leaving_a_dwell_goes_on_and_never_backs_off(dwell, lookahead):
-    core, tree = _dwelling_core(dwell, lookahead)
-    xs = _drive(core, tree, dwell + 6.0)
+@pytest.mark.parametrize(
+    "dwell, speed",
+    [(1.0, 1.0), (1.5, 1.0), (3.0, 1.0), (1.4, 0.5)],
+    ids=["1 s", "1.5 s", "3 s", "1.4 s, slow"],
+)
+def test_a_mover_leaving_a_dwell_goes_on_and_never_backs_off(dwell, speed, lookahead):
+    """Also after one shorter than ``stuck_time``: with a slow approach, what the window holds from
+    before the dwell is less travel than ``stuck_eps``."""
+    core, tree = _dwelling_core(dwell, lookahead, speed)
+    xs = _drive(core, tree, dwell + 6.0 / speed)
     arrived = next(i for i, x in enumerate(xs) if x >= 2.0 - 0.3)
     furthest, backed = xs[arrived], 0.0
     for x in xs[arrived:]:
