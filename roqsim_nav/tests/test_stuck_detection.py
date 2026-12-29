@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from roqsim_nav.behavior import NavCore, NavParams
+from roqsim_nav.behavior import NavCore, NavParams, build_tree
 from roqsim_nav.state import NavState
 
 _PERIOD = 0.05  # a navigator's default 20 Hz tick
@@ -149,3 +149,65 @@ def test_at_usual_speeds_stuck_eps_is_the_threshold(travelled, stuck):
         t += _PERIOD
         core.observe(t, (t / 1.6 * travelled, 0.0), None)
     assert core.is_stuck() is stuck
+
+
+# -- a dwell at a goal -------------------------------------------------------------------------
+# Standing through a dwell is no wedge: when it ends the mover goes on along its route. The
+# recovery branch is ticked before the follower, so it is the first to see the dwell over.
+
+
+def _drive(core, tree, seconds, start=(0.0, 0.0)):
+    """Tick the tree at 20 Hz, moving the mover by its preferred velocity; its x every tick."""
+    pos, xs, t = np.asarray(start, dtype=float), [], 0.0
+    while t < seconds:
+        t += _PERIOD
+        core.st.pos = pos
+        core.observe(t, pos, None)
+        tree.tick()
+        pos = pos + np.asarray(core.pref_vel, dtype=float) * _PERIOD
+        xs.append(float(pos[0]))
+    return xs
+
+
+def _dwelling_core(dwell, lookahead, speed=1.0):
+    route = [(0.0, 0.0), (2.0, 0.0), (4.0, 0.0)]
+    st = NavState(
+        name="mover", waypoints=route, speed=speed, dwell=[(0.0, 0.0), (dwell, dwell), (0.0, 0.0)]
+    )
+    core = NavCore(st, None, NavParams(stuck_time=1.5, stuck_eps=0.10), uniform=lambda lo, hi: lo)
+    return core, build_tree(core, lookahead=lookahead)
+
+
+@pytest.mark.parametrize("lookahead", [None, 0.6], ids=["waypoint", "pure_pursuit"])
+@pytest.mark.parametrize(
+    "dwell, speed",
+    [(1.0, 1.0), (1.5, 1.0), (3.0, 1.0), (1.4, 0.5)],
+    ids=["1 s", "1.5 s", "3 s", "1.4 s, slow"],
+)
+def test_a_mover_leaving_a_dwell_goes_on_and_never_backs_off(dwell, speed, lookahead):
+    """Also after one shorter than ``stuck_time``: with a slow approach, what the window holds from
+    before the dwell is less travel than ``stuck_eps``."""
+    core, tree = _dwelling_core(dwell, lookahead, speed)
+    xs = _drive(core, tree, dwell + 6.0 / speed)
+    arrived = next(i for i, x in enumerate(xs) if x >= 2.0 - 0.3)
+    furthest, backed = xs[arrived], 0.0
+    for x in xs[arrived:]:
+        furthest = max(furthest, x)
+        backed = max(backed, furthest - x)
+    assert backed < 0.01, f"backed off {backed:.2f} m after a {dwell} s dwell"
+    assert xs[-1] == pytest.approx(4.0, abs=0.3), "it did not go on to its last goal"
+
+
+def test_a_mover_still_held_after_its_dwell_becomes_stuck():
+    """The dwell is not counted as being stuck, and nor does it hide a wedge after it: a mover that
+    stands on for ``stuck_time`` once its dwell is over is stuck."""
+    core, tree = _dwelling_core(3.0, None)
+    _drive(core, tree, 2.5)  # at its goal before 2.5 s, dwelling 3 s from there
+    end = core._dwell_until
+    assert end > 2.5, "the mover is not dwelling"
+    t, at = 2.5, tuple(core.st.pos)
+    while t < end + 1.5 + 2 * _PERIOD:
+        t += _PERIOD
+        core.observe(t, at, None)
+        assert not (t < end + 1.5 - _PERIOD and core.is_stuck()), f"stuck {t - end:.2f} s after it"
+    assert core.is_stuck(), "standing on for stuck_time after its dwell is a wedge"

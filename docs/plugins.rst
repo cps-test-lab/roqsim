@@ -906,7 +906,7 @@ merely re-planned would return the same path and drive into the same obstacle fo
 deliberately not a costmap: a handful of discs, stamped onto a copy of the raster at plan time and
 nowhere else. A thing crossing its way is not remembered: it is passing, and the mover waits for it
 rather than going round where it happened to be. ``recovery`` is separate again, for a mover that
-is wedged rather than merely blocked.
+is wedged rather than merely blocked. Standing out a dwell is not being wedged.
 Waiting for traffic is not being wedged: the probe holding a mover, its model holding it back for
 another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it wants,
 not only a wall), the probe slowing or holding it to let a crosser go first (``margin``), and a
