@@ -318,9 +318,7 @@ def test_a_held_route_waits_its_start_dwell_from_start_route(tmp_path, start_dwe
     """With ``autostart: false`` the wait at the start is counted from ``start_route``: the mover
     stands through the hold and the wait, then sets off along its route, never backing off first
     as if the hold had left it stuck."""
-    engine = _started(
-        tmp_path, loop=False, autostart=False, dwell=[[start_dwell] * 2, [0.0, 0.0]]
-    )
+    engine = _started(tmp_path, loop=False, autostart=False, dwell=[[start_dwell] * 2, [0.0, 0.0]])
     nav = next(p for p in engine.plugins if type(p).__name__ == "NavigatorPlugin")
     core = _core(engine)
     start = np.asarray(core.st.waypoints[0], dtype=float)

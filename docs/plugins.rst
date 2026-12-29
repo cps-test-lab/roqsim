@@ -525,7 +525,8 @@ and tracker, on its route or steered by a model. On a looping route it is also t
 back to the start, so a ``0`` there removes both; to set off at once and still pause on coming
 back, end the route at the start and dwell there: ``goals: [A, start]``, ``dwell: [0, 2, 2]``. That
 is for ``tracker: waypoint``: ``pure_pursuit`` slows to a stop short of a goal the next leg starts
-from, and may never pass it. With no goals the start is the route's one goal and its dwell is stood
+from, and may never pass it. A route that gives the start again as its first goal has two entries
+for it, and stands out both. With no goals the start is the route's one goal and its dwell is stood
 once. A route sent to the mover, and the configured one it resumes afterwards, start with no wait.
 
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
