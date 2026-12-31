@@ -97,9 +97,11 @@ def convert(checkpoint: Path, out: Path, tol: float) -> float:
     worst = float(
         np.abs(torchscript_actions(scripted, observations) - onnx_actions(tmp, observations)).max()
     )
-    if worst > tol:
+    if not worst <= tol:  # a NaN is refused too
         tmp.unlink()
-        raise SystemExit(f"refusing to write {out}: max |torchscript - onnx| = {worst:g} > {tol:g}")
+        raise SystemExit(
+            f"refusing to write {out}: max |torchscript - onnx| = {worst:g}, allowed {tol:g}"
+        )
     tmp.replace(out)
     return worst
 

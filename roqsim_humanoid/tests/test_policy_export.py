@@ -104,6 +104,17 @@ def test_export_refuses_to_write_when_verification_fails(tmp_path):
     assert not out.exists()
 
 
+def test_a_nan_in_the_export_is_refused(tmp_path):
+    """A NaN compares false with any tolerance, so the check must not read it as agreement."""
+    layers = _layers(np.random.default_rng(4))
+    broken = [(w.copy(), b) for w, b in layers]
+    broken[0][0][0, 0] = np.nan
+    out = tmp_path / "nan.onnx"
+    with pytest.raises(RuntimeError, match="export mismatch"):
+        export(broken, out, NUM_OBS, reference=_numpy_mlp(layers, "tanh"), activation="tanh")
+    assert not out.exists()
+
+
 def test_the_verification_imports_neither_torch_nor_onnx():
     """verify_export runs in the sim venv on what roqsim_humanoid requires: onnxruntime and numpy."""
     code = (

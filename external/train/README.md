@@ -49,6 +49,8 @@ Two things that silently invalidate a run, both learned the hard way here:
    (`roqsim.policy.PolicySpec`) is what the runtime uses to assemble the observation, so trainer and
    runtime cannot disagree about the layout — an observation mismatch does not error, it just makes the
    robot twitch. `export_policy.py` writes the checkpoint as ONNX, built from the weights with no
-   torch, and feeds the same 200 random observations through the JAX policy and the ONNX one on
-   onnxruntime, refusing to write unless they agree to <1e-5; a subtly wrong export is
-   indistinguishable from a badly trained policy, and that confusion is expensive.
+   torch. Call its `export(..., reference=<the JAX policy>)` from the training process: it feeds the
+   same 200 random observations through the JAX policy and the ONNX one on onnxruntime, and refuses to
+   write unless they agree to <1e-5. Run as a script it has only the weights, so it writes the model
+   **unverified** and says so. A subtly wrong export is indistinguishable from a badly trained policy,
+   and that confusion is expensive.

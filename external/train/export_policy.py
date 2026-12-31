@@ -104,10 +104,11 @@ def verify_export(
         obs = rng.normal(size=(1, num_obs)).astype(np.float32)
         want = np.asarray(reference(obs), dtype=np.float32).reshape(-1)
         got = session.run(None, {name: obs})[0].reshape(-1)
-        worst = max(worst, float(np.abs(want - got).max()))
-    if worst > tol:
+        # np.maximum keeps a NaN, which max() would drop, and `not <=` refuses it.
+        worst = float(np.maximum(worst, np.abs(want - got).max()))
+    if not worst <= tol:
         raise RuntimeError(
-            f"export mismatch: max |reference - onnx| = {worst:g} > {tol:g}. The weights were not "
+            f"export mismatch: max |reference - onnx| = {worst:g}, allowed {tol:g}. The weights were not "
             f"copied faithfully (a transposed kernel is the usual cause). Refusing to write a "
             f"checkpoint that does not reproduce the trained policy."
         )
