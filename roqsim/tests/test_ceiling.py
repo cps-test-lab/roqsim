@@ -1,11 +1,30 @@
-"""The ceiling's measuring compile leaves the world's spec as it was for the plugins built after it."""
+"""Opening a roof: what the ``ceiling`` plugin removes, what it leaves, and what that costs.
+
+The removal is held to the one it replaced, kept below as :class:`ReferenceCeiling`: the same geoms,
+bodies, materials, textures and meshes by name and in order, every entity on its body at the same
+pose. A world here is a room whose roof is a box and a mesh, lamps attached per copy with their own
+mesh and texture (the duplicates the engine merges), and fields of ceiling geometry: plugins that
+place a body under the soffit, register an entity by it, and leave it empty once the roof is gone.
+"""
 
 from __future__ import annotations
 
-import mujoco
+import itertools
+import math
+import struct
+import zlib
 
-from roqsim.context import SimContext
+import mujoco
+import numpy as np
+
+from roqsim.config import load_config_from_dict
+from roqsim.context import Entity, SimContext
+from roqsim.engine import Engine
+from roqsim.plugin import Plugin
 from roqsim.plugins.ceiling import CeilingPlugin
+
+T = mujoco.mjtObj
+CUT = 2.5
 
 
 def test_names_added_after_the_ceiling_is_built_are_found():
@@ -23,3 +42,277 @@ def test_names_added_after_the_ceiling_is_built_are_found():
     assert spec.body("box") is not None
     assert spec.site("box/grip") is not None and spec.site("box/grip").parent.name == "box"
     assert {g.name for g in spec.geoms} >= {"floor"} and "roof" not in {g.name for g in spec.geoms}
+
+
+# --- the world --------------------------------------------------------------------------------
+
+
+def _files(tmp_path):
+    """A tetrahedron mesh and a 1x1 PNG on disk, for the roof, the lamps and the fields' shades."""
+    obj = tmp_path / "shape.obj"
+    obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 1 3 4\nf 2 3 4\n")
+    png = tmp_path / "tex.png"
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+
+    png.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00\xff"))
+        + chunk(b"IEND", b"")
+    )
+    return str(obj), str(png)
+
+
+class Room(Plugin):
+    """Floor, walls, a roof of a box and a mesh, and ``lamps`` attached copies of a textured lamp:
+    a mesh shade hung above the cut on a rod that reaches below it."""
+
+    def build(self, spec, ctx):
+        obj, png = self.config["obj"], self.config["png"]
+        spec.add_mesh(name="roof_mesh", file=obj, scale=[4.0, 4.0, 0.1])
+        room = spec.worldbody.add_body(name="room")
+        box = mujoco.mjtGeom.mjGEOM_BOX
+        room.add_geom(name="room_floor", type=box, size=[5.0, 5.0, 0.05])
+        room.add_geom(name="room_wall", type=box, size=[5.0, 0.1, 1.5], pos=[0.0, 5.0, 1.5])
+        room.add_geom(name="roof", type=box, size=[5.0, 5.0, 0.05], pos=[0.0, 0.0, 3.05])
+        room.add_geom(
+            name="roof_shell",
+            type=mujoco.mjtGeom.mjGEOM_MESH,
+            meshname="roof_mesh",
+            pos=[0, 0, 3.2],
+        )
+        for i in range(self.config.get("lamps", 0)):
+            lamp = mujoco.MjSpec.from_string(
+                "<mujoco><asset>"
+                f'<mesh name="shade" file="{obj}" scale="0.2 0.2 0.2"/>'
+                f'<texture name="t" type="2d" file="{png}"/>'
+                '<material name="m" texture="t"/>'
+                '</asset><worldbody><body name="lamp">'
+                '<geom name="shade" type="mesh" mesh="shade" material="m" pos="0 0 2.7"/>'
+                '<geom name="rod" type="cylinder" size="0.01 0.4" pos="0 0 2.6"/>'
+                "</body></worldbody></mujoco>"
+            )
+            spec.attach(lamp, prefix=f"lamp{i}/", frame=spec.worldbody.add_frame(pos=[i, 1, 0]))
+
+
+class Field(Plugin):
+    """Ceiling geometry as a fitting places it: a child spec with one root body, attached on a frame
+    on the worldbody, and an entity registered by that body.
+
+    ``panels`` boxes hang just under the soffit at ``z``, with a mesh shade among them; ``drop``
+    adds a pendant reaching below the cut, so the body is left with one geom. The frame is turned by
+    ``yaw`` and ``roll`` (degrees, given as Euler angles with ``euler: true``): rolled a quarter
+    turn, a geom that is long along the field's y hangs down through the cut.
+    """
+
+    provides_entity = True
+
+    def build(self, spec, ctx):
+        c = self.config
+        child = mujoco.MjSpec()
+        child.add_material(name="panel", rgba=[1, 1, 1, 1])
+        child.add_mesh(name="shade", file=c["obj"], scale=[0.1, 0.1, 0.1])
+        body = child.worldbody.add_body(name="field")
+        box = mujoco.mjtGeom.mjGEOM_BOX
+        for i in range(c.get("panels", 3)):
+            body.add_geom(
+                name=f"panel_{i:02d}",
+                type=box,
+                size=[0.2, 0.2, 0.02],
+                pos=[0.5 * i, 0.0, -0.05],
+                material="panel",
+                contype=0,
+                conaffinity=0,
+            )
+        body.add_geom(
+            name="shade", type=mujoco.mjtGeom.mjGEOM_MESH, meshname="shade", pos=[0, 0.4, -0.2]
+        )
+        body.add_geom(name="slat", type=box, size=[0.02, 0.6, 0.02], pos=[0, -0.8, -0.1])
+        if c.get("drop"):
+            body.add_geom(
+                name="pendant",
+                type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                size=[0.02, 0.5, 0],
+                pos=[0, 0, -0.5],
+            )
+        frame = spec.worldbody.add_frame(pos=c["at"])
+        yaw, roll = math.radians(c.get("yaw", 0.0)), math.radians(c.get("roll", 0.0))
+        if c.get("euler"):
+            frame.alt.type = mujoco.mjtOrientation.mjORIENTATION_EULER
+            frame.alt.euler = [c.get("roll", 0.0), 0.0, c.get("yaw", 0.0)]
+        else:
+            qz = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
+            qx = [math.cos(roll / 2), math.sin(roll / 2), 0, 0]
+            q = np.zeros(4)
+            mujoco.mju_mulQuat(q, np.array(qz), np.array(qx))
+            frame.quat = q
+        self.place(child, frame, ctx)
+        spec.attach(child, prefix=c["prefix"], frame=frame)
+
+    def place(self, child, frame, ctx):
+        """What a fitting does with its child before attaching it; nothing, for this one."""
+
+    def configure(self, ctx):
+        ctx.entities.add(
+            Entity(name=self.address, kind="prop", body=self.config["prefix"] + "field")
+        )
+
+
+class ReferenceCeiling(Plugin):
+    """The ``ceiling`` plugin's removal as it was first written: the oracle for what is removed.
+
+    A copy of the world compiled, every geom whose posed AABB lies wholly above ``above_z`` deleted
+    one ``spec.delete`` at a time, then every mesh only those geoms used.
+    """
+
+    def build(self, spec, ctx):
+        above_z = self.config["above_z"]
+        model = spec.copy().compile()
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        corners = np.array(list(itertools.product((-1.0, 1.0), repeat=3)))
+        names = set()
+        for g in range(model.ngeom):
+            local = model.geom_aabb[g][:3] + corners * model.geom_aabb[g][3:]
+            world_z = data.geom_xpos[g][2] + local @ data.geom_xmat[g].reshape(3, 3)[2]
+            if world_z.min() > above_z:
+                nm = mujoco.mj_id2name(model, T.mjOBJ_GEOM, g)
+                if nm:
+                    names.add(nm)
+        orphans = set()
+        for geom in list(spec.geoms):
+            if geom.name in names:
+                if geom.meshname:
+                    orphans.add(geom.meshname)
+                spec.delete(geom)
+        used = {geom.meshname for geom in spec.geoms if geom.meshname}
+        for mesh in list(spec.meshes):
+            if mesh.name in orphans and mesh.name not in used:
+                spec.delete(mesh)
+
+
+#: Fields as a fitting lays them out, each a different case of the cut.
+FIELDS = [
+    {"at": [0.0, 0.0, 3.0]},  # wholly above: the body is emptied
+    {"at": [2.0, 0.0, 3.0], "yaw": 30.0, "drop": True},  # a pendant through the cut stays
+    {"at": [0.0, 2.0, 3.0], "roll": 90.0},  # rolled: the slat hangs down through the cut
+    {"at": [2.0, 2.0, 3.0], "roll": 90.0, "yaw": 45.0, "euler": True},  # the same, as Euler angles
+    {"at": [4.0, 0.0, 2.4]},  # wholly below the cut: nothing goes
+]
+
+
+def _world(tmp_path, ceiling, fields=FIELDS, lamps=3, field_cls=Field, ceiling_first=False):
+    obj, png = _files(tmp_path)
+    components = [{f"{__name__}:Room": {"obj": obj, "png": png, "lamps": lamps}, "name": "room"}]
+    for i, f in enumerate(fields):
+        cfg = {"obj": obj, "prefix": f"f{i}/", **f}
+        components.append({f"{__name__}:{field_cls.__name__}": cfg, "name": f"field_{i}"})
+    if ceiling is not None:
+        components.insert(1 if ceiling_first else len(components), ceiling)
+    engine = Engine(load_config_from_dict({"sim": {}, "components": components}, base_dir=tmp_path))
+    engine.ctx.seed = 1
+    engine.setup()
+    engine.reset()
+    return engine
+
+
+def _opened(tmp_path, **kw):
+    return _world(tmp_path, {"ceiling": {"keep": False, "above_z": CUT}, "name": "ceiling"}, **kw)
+
+
+def _reference(tmp_path, **kw):
+    return _world(tmp_path, {f"{__name__}:ReferenceCeiling": {"above_z": CUT}, "name": "ref"}, **kw)
+
+
+def _names(model, kind, n):
+    return [mujoco.mj_id2name(model, kind, i) for i in range(n)]
+
+
+def _contents(model):
+    return {
+        "geoms": _names(model, T.mjOBJ_GEOM, model.ngeom),
+        "bodies": _names(model, T.mjOBJ_BODY, model.nbody),
+        "materials": _names(model, T.mjOBJ_MATERIAL, model.nmat),
+        "textures": _names(model, T.mjOBJ_TEXTURE, model.ntex),
+        "meshes": _names(model, T.mjOBJ_MESH, model.nmesh),
+    }
+
+
+def _poses(engine):
+    """Every entity's body, by id, with its world position and orientation after reset."""
+    m, d = engine.ctx.model, engine.ctx.data
+    out = {}
+    for name in engine.ctx.entities.names():
+        body = engine.ctx.entities.get(name).body
+        if body is None:
+            continue
+        b = m.body(body).id
+        out[name] = (body, b, np.round(d.xpos[b], 12).tolist(), np.round(d.xquat[b], 12).tolist())
+    return out
+
+
+# --- the same removal as before ---------------------------------------------------------------
+
+
+def test_the_same_geoms_materials_textures_and_meshes_go_as_before(tmp_path):
+    opened, reference = _opened(tmp_path), _reference(tmp_path)
+    try:
+        got, want = _contents(opened.ctx.model), _contents(reference.ctx.model)
+        assert got == want
+        # The cases above are all there: some of every kind goes, and some stays.
+        geoms = set(got["geoms"])
+        assert {"roof", "roof_shell", "lamp0/shade", "f0/panel_00", "f2/panel_00"}.isdisjoint(geoms)
+        assert {
+            "room_floor",
+            "room_wall",
+            "lamp0/rod",
+            "f1/pendant",
+            "f2/slat",
+            "f3/slat",
+            "f4/panel_00",
+        } <= geoms
+        assert "roof_mesh" not in got["meshes"]
+    finally:
+        opened.shutdown()
+        reference.shutdown()
+
+
+def test_every_entity_resolves_at_its_pose_with_the_roof_open(tmp_path):
+    """An entity registered by a body the removal empties still names that body, which sits where
+    it sat with the roof on."""
+    opened = _opened(tmp_path)
+    kept = _world(tmp_path, None)
+    reference = _reference(tmp_path)
+    try:
+        poses = _poses(opened)
+        assert set(poses) >= {f"field_{i}" for i in range(len(FIELDS))}
+        assert poses == _poses(reference)
+        m = opened.ctx.model
+        assert m.body_geomnum[m.body("f0/field").id] == 0  # emptied, still there
+        k = {n: (p[0], p[2], p[3]) for n, p in _poses(kept).items()}
+        assert {n: (p[0], p[2], p[3]) for n, p in poses.items()} == k
+    finally:
+        for e in (opened, kept, reference):
+            e.shutdown()
+
+
+def test_a_field_listed_after_the_ceiling_keeps_its_geometry(tmp_path):
+    """Build order is list order: the ceiling removes what was built before it, as it always has."""
+    opened = _opened(tmp_path, ceiling_first=True)
+    try:
+        geoms = set(_names(opened.ctx.model, T.mjOBJ_GEOM, opened.ctx.model.ngeom))
+        assert "roof" not in geoms and "f0/panel_00" in geoms
+    finally:
+        opened.shutdown()
+
+
+def test_keeping_the_ceiling_removes_nothing(tmp_path):
+    opened = _world(tmp_path, {"ceiling": {"keep": True}, "name": "ceiling"})
+    kept = _world(tmp_path, None)
+    try:
+        assert _contents(opened.ctx.model) == _contents(kept.ctx.model)
+    finally:
+        opened.shutdown()
+        kept.shutdown()
