@@ -64,7 +64,9 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
     plugin would remove after the attach -- the same test on the same compiled bounds, the geoms
     with a name -- and then each mesh only those geoms used. Bodies, materials and textures stay,
     as the ceiling leaves them, so an entity registered by a body that is emptied still names it,
-    at the pose the frame gives it. Each delete is a pass over the child, not over the world.
+    at the pose the frame gives it. Each delete is a pass over the child, not over the world, and a
+    body that would be left empty -- a panel field's -- is emptied in one: it is deleted and added
+    back, empty, in its place, so a field of a thousand panels costs no thousand passes over itself.
 
     *frame* must be a frame on the worldbody of ``ctx.spec``, not nested in another frame: its pose
     is then the child's pose in the world. Anything else is refused, since a body's pose is not
@@ -99,14 +101,58 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
     } - {None, ""}
     if not names:
         return 0
-    orphans: set[str] = set()
+    orphans = {g.meshname for g in child.geoms if g.name in names and g.meshname}
+    for body in list(child.bodies):
+        if _holds_only(body, names):
+            _empty(child, body)
     for geom in list(child.geoms):
         if geom.name in names:
-            if geom.meshname:
-                orphans.add(geom.meshname)
             child.delete(geom)
     used = {geom.meshname for geom in child.geoms if geom.meshname}
     for mesh in list(child.meshes):
         if mesh.name in orphans and mesh.name not in used:
             child.delete(mesh)
     return len(names)
+
+
+#: What an empty body is, besides its name: the attributes it is added back with.
+_BODY_ATTRS = (
+    "pos", "quat", "mocap", "gravcomp", "explicitinertial", "mass", "ipos", "iquat", "inertia",
+    "fullinertia", "userdata", "sleep", "childclass",
+)  # fmt: skip
+_ORIENTATION_ATTRS = ("type", "axisangle", "euler", "xyaxes", "zaxis")
+
+
+def _holds_only(body, names: set[str]) -> bool:
+    """Whether *body* holds nothing but geoms in *names*, so that removing them empties it, and is
+    the last body of its parent, so that adding it back keeps every body where it was."""
+    if body.parent is None or body.frame is not None or body.plugin.active:
+        return False
+    if body.bodies or body.frames or body.sites or body.joints or body.cameras or body.lights:
+        return False
+    if not body.geoms or any(g.name not in names for g in body.geoms):
+        return False
+    siblings = body.parent.bodies
+    return bool(siblings) and siblings[-1].name == body.name
+
+
+def _empty(spec: mujoco.MjSpec, body) -> None:
+    """Replace *body* by an empty body of the same name and attributes, at the same place."""
+    parent = body.parent
+    kept = {attr: _plain(getattr(body, attr)) for attr in _BODY_ATTRS}
+    alts = {
+        which: {a: _plain(getattr(getattr(body, which), a)) for a in _ORIENTATION_ATTRS}
+        for which in ("alt", "ialt")
+    }
+    name = body.name
+    spec.delete(body)
+    new = parent.add_body(name=name)
+    for attr, value in kept.items():
+        setattr(new, attr, value)
+    for which, values in alts.items():
+        for attr, value in values.items():
+            setattr(getattr(new, which), attr, value)
+
+
+def _plain(value):
+    return list(value) if hasattr(value, "__len__") and not isinstance(value, str) else value

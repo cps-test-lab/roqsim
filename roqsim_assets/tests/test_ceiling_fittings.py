@@ -279,4 +279,5 @@ def test_the_fittings_trim_themselves_to_the_world_the_ceiling_would_leave(tmp_p
         return [n for n in names if n.startswith(("p_", "d_", "s_"))]
 
     assert from_world(deletes) and not from_world(trimmed_deletes)
-    assert len(trimmed_deletes) == len(deletes)
+    # The panel field is emptied in one delete, not one per panel.
+    assert trimmed_deletes.count("ceiling_panels") == 1 and "panel_001" not in trimmed_deletes

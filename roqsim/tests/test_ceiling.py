@@ -369,8 +369,11 @@ def test_fields_that_trim_themselves_leave_the_same_world(tmp_path):
     try:
         assert _contents(opened.ctx.model) == _contents(reference.ctx.model)
         assert _poses(opened) == _poses(reference)
-        m = opened.ctx.model
+        m, r = opened.ctx.model, reference.ctx.model
         assert m.body_geomnum[m.body("f0/field").id] == 0
+        # An emptied body is added back as it was: every compiled body value is the same.
+        for attr in (a for a in dir(m) if a.startswith("body_")):
+            assert np.array_equal(getattr(m, attr), getattr(r, attr)), attr
     finally:
         opened.shutdown()
         reference.shutdown()
@@ -475,3 +478,24 @@ def test_trimming_refuses_a_frame_whose_pose_is_not_known_yet():
     for frame in (on_body, nested):
         with pytest.raises(ValueError, match="worldbody"):
             trim_above_cut(child, frame, ctx)
+
+
+def test_a_large_field_is_emptied_in_one_delete(tmp_path, monkeypatch):
+    """A field wholly above the cut is emptied in one delete however many panels it has, so a field
+    of a whole hall costs no pass over itself per panel."""
+    delete = mujoco.MjSpec.delete
+
+    def run(panels):
+        calls = []
+
+        def counting(self, element):
+            calls.append(type(element).__name__)
+            return delete(self, element)
+
+        monkeypatch.setattr(mujoco.MjSpec, "delete", counting)
+        field = {"at": [0.0, 0.0, 3.0], "panels": panels}
+        _opened(tmp_path, fields=[field], field_cls=TrimField, lamps=0).shutdown()
+        monkeypatch.setattr(mujoco.MjSpec, "delete", delete)
+        return calls
+
+    assert run(10) == run(80)
