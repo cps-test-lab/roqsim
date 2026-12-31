@@ -13,7 +13,7 @@ batten -- removes it from its own small child spec before attaching it, with
 What is told is decided by the plugins, never by a name: a plugin that removes what was built before
 it declares the height (:meth:`roqsim.plugin.Plugin.removes_above`), and while each plugin builds the
 engine sets ``ctx.cut_above`` to the lowest such height among the plugins listed *after* it. A plugin
-listed after the ceiling is told nothing and keeps its geometry, as it would have.
+listed after the ceiling is told nothing and keeps its geometry.
 """
 
 from __future__ import annotations
@@ -67,13 +67,15 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
     at the pose the frame gives it. Each delete is a pass over the child, not over the world, and a
     body that would be left empty -- a panel field's -- is emptied in one: it is deleted and added
     back, empty, in its place, so a field of a thousand panels costs no thousand passes over itself.
+    A child with elements that can refer to a body (an exclude, a sensor, an equality) is trimmed
+    geom by geom instead, since deleting a body deletes what refers to it.
 
     *frame* must be a frame on the worldbody of ``ctx.spec``, not nested in another frame: its pose
     is then the child's pose in the world. Anything else is refused, since a body's pose is not
     known before the world compiles. Without a cut (``ctx.cut_above`` is ``None``) nothing is
     touched. Returns the number of geoms removed.
     """
-    z = getattr(ctx, "cut_above", None)
+    z = ctx.cut_above
     if z is None:
         return 0
     spec = ctx.spec
@@ -102,9 +104,10 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
     if not names:
         return 0
     orphans = {g.meshname for g in child.geoms if g.name in names and g.meshname}
-    for body in list(child.bodies):
-        if _holds_only(body, names):
-            _empty(child, body)
+    if not any(getattr(child, kind) for kind in _REFERRING):
+        for body in list(child.bodies):
+            if _holds_only(body, names):
+                _empty(child, body)
     for geom in list(child.geoms):
         if geom.name in names:
             child.delete(geom)
@@ -114,6 +117,11 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
             child.delete(mesh)
     return len(names)
 
+
+#: The kinds of element that can name a body or go with one: deleting the body would delete them.
+_REFERRING = (
+    "excludes", "sensors", "equalities", "tuples", "actuators", "tendons", "flexes", "skins",
+)  # fmt: skip
 
 #: What an empty body is, besides its name: the attributes it is added back with.
 _BODY_ATTRS = (

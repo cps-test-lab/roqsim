@@ -1,8 +1,8 @@
 """Opening a roof: what the ``ceiling`` plugin removes, what it leaves, and what that costs.
 
-The removal is held to the one it replaced, kept below as :class:`ReferenceCeiling`: the same geoms,
-bodies, materials, textures and meshes by name and in order, every entity on its body at the same
-pose. A world here is a room whose roof is a box and a mesh, lamps attached per copy with their own
+The removal is held to a plain one, :class:`ReferenceCeiling` below, one delete per geom: the same
+geoms, bodies, materials, textures and meshes by name and in order, every entity on its body at the
+same pose. A world here is a room whose roof is a box and a mesh, lamps attached per copy with their own
 mesh and texture (the duplicates the engine merges), and fields of ceiling geometry: plugins that
 place a body under the soffit, register an entity by it, and leave it empty once the roof is gone.
 """
@@ -163,7 +163,7 @@ class Field(Plugin):
 
 
 class ReferenceCeiling(Plugin):
-    """The ``ceiling`` plugin's removal as it was first written: the oracle for what is removed.
+    """The ceiling's removal in its plainest form: the oracle for what is removed.
 
     A copy of the world compiled, every geom whose posed AABB lies wholly above ``above_z`` deleted
     one ``spec.delete`` at a time, then every mesh only those geoms used.
@@ -259,10 +259,10 @@ def _poses(engine):
     return out
 
 
-# --- the same removal as before ---------------------------------------------------------------
+# --- the same removal as the reference --------------------------------------------------------
 
 
-def test_the_same_geoms_materials_textures_and_meshes_go_as_before(tmp_path):
+def test_the_same_geoms_materials_textures_and_meshes_go_as_in_the_reference(tmp_path):
     opened, reference = _opened(tmp_path), _reference(tmp_path)
     try:
         got, want = _contents(opened.ctx.model), _contents(reference.ctx.model)
@@ -305,7 +305,7 @@ def test_every_entity_resolves_at_its_pose_with_the_roof_open(tmp_path):
 
 
 def test_a_field_listed_after_the_ceiling_keeps_its_geometry(tmp_path):
-    """Build order is list order: the ceiling removes what was built before it, as it always has."""
+    """Build order is list order: the ceiling removes only what was built before it."""
     opened = _opened(tmp_path, ceiling_first=True)
     try:
         geoms = set(_names(opened.ctx.model, T.mjOBJ_GEOM, opened.ctx.model.ngeom))
@@ -499,3 +499,34 @@ def test_a_large_field_is_emptied_in_one_delete(tmp_path, monkeypatch):
         return calls
 
     assert run(10) == run(80)
+
+
+@pytest.mark.parametrize(
+    ("referring", "count"),
+    [
+        ('<contact><exclude name="r" body1="low" body2="high"/></contact>', "nexclude"),
+        ('<sensor><framepos name="r" objtype="body" objname="high"/></sensor>', "nsensor"),
+        ('<equality><weld name="r" body1="low" body2="high"/></equality>', "neq"),
+        (
+            '<custom><tuple name="r"><element objtype="body" objname="high"/></tuple></custom>',
+            "ntuple",
+        ),
+    ],
+)
+def test_what_refers_to_an_emptied_body_stays(referring, count):
+    """Deleting a body deletes what names it; a trim removes geoms only, as the ceiling does."""
+    child = mujoco.MjSpec.from_string(
+        f"<mujoco>{referring}<worldbody>"
+        '<body name="low" pos="0 0 -5"><geom name="l" size="0.1"/></body>'
+        '<body name="high"><geom name="h" size="0.1"/></body>'
+        "</worldbody></mujoco>"
+    )
+    spec = mujoco.MjSpec()
+    ctx = SimContext(config={})
+    ctx.spec, ctx.cut_above = spec, 2.0
+    frame = spec.worldbody.add_frame(pos=[0, 0, 3])
+    assert trim_above_cut(child, frame, ctx) == 1
+    spec.attach(child, prefix="c/", frame=frame)
+    model = spec.compile()
+    assert getattr(model, count) == 1
+    assert model.body_geomnum[model.body("c/high").id] == 0
