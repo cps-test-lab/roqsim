@@ -88,8 +88,8 @@ def test_the_build_time_check_refuses_a_package_left_out(packages, monkeypatch, 
 
 def test_the_lean_image_leaves_out_the_quadruped_for_its_spot_policy(packages):
     """Not for a torch requirement -- the package has none -- but for what its Spot policy is: it
-    needs torch, which the lean image lacks, so the robot would only raise there, and it is an NVIDIA
-    asset no image may redistribute."""
+    needs torch, which the lean image lacks, so the robot would only raise there, and its licence
+    forbids redistributing it."""
     lean = packages.EXCLUDE["lean"]
     assert lean["roqsim_quadruped"] == packages.SPOT
     assert "needs torch" in packages.SPOT and "may not redistribute" in packages.SPOT

@@ -8,8 +8,8 @@ package — `roqsim_humanoid/src/roqsim_humanoid/policy/<name>/`.
 **Nothing under `roqsim_*` imports this**, and nothing here is installed into the sim venv. That is not
 tidiness, it is a hard requirement: `make venv` installs every `roqsim_*` package editable, so declaring
 `jax[cuda]`/`brax` in one would drag multi-GB CUDA wheels into a venv that is deliberately CPU-only.
-Training gets its own disposable venv, `.venv-train`,
-mirroring how `external/.venv-tools` isolates the mesh-conversion toolchain.
+Training gets its own disposable venv, `.venv-train`, mirroring how `external/.venv-tools` isolates the
+mesh-conversion toolchain.
 
 Training is **explicitly invoked** and never wired into `external_assets.yaml`: that manifest is driven
 by `make venv` and is fail-soft for *network* errors, whereas a training run is a long GPU job that must
