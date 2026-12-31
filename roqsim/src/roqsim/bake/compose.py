@@ -64,6 +64,11 @@ from .store import (
     srgb_to_linear,
 )
 
+#: The version of what :func:`compose_entity` makes of its inputs, kept with a bake's composed
+#: textures (:mod:`.store`). Raised by every change that changes a composed texel: a bake composed by
+#: another version is composed again at load, not read. A test holds the composition of a fixed
+#: entity to this version's.
+COMPOSE_VERSION = 1
 #: Entities composed at once, and bands of a large entity's texture composed at once.
 COMPOSE_THREADS = 8
 #: Texels in a band: an entity's texture larger than this is composed in bands of rows, side by side.
@@ -511,6 +516,108 @@ def _mesh_arrays(pos, nrm, uv, flip):
     return pos, nrm, uv
 
 
+def match(analysis: Analysis, root: Path, meta: dict, missing: list | None = None) -> list:
+    """What each entity of the bake at *root* (its ``bake.json`` *meta*) draws, matched to the world as
+    it loads (*analysis*): per entity with a geom in the world, ``(name, its export entity, its layout
+    cut to the triangles of the geoms there, those triangles' indices in the export entity, which of
+    the layout's triangles are kept, [(geom index, record, its layout triangles)])``. The keys of the
+    baked geoms the world does not have are appended to *missing*.
+
+    Only the layouts are read; a bake whose triangles do not fit the world raises
+    :class:`ComposeError`."""
+    export = analysis.export
+    by_key = {g.key: g for g in export.geoms}
+    position = {g.key: i for i, g in enumerate(export.geoms)}
+    stored = meta["geoms"]
+    missing = [] if missing is None else missing
+    jobs = []
+    # Only the layout is read here; the light maps of an entity are decoded with its composition,
+    # and not at all for an entity none of whose geoms is in the world.
+    for ename in meta["entities"]:
+        try:
+            layout = read_layout(root, ename)
+        except (BakeError, OSError) as err:
+            raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
+        cur = export.entities.get(ename)
+        n = len(layout.uv)
+        idx = np.full(n, -1, np.int64)
+        present_geoms = []
+        for gi in np.unique(layout.geom):
+            key = stored[int(gi)]["key"]
+            rec = by_key.get(key)
+            mine = np.nonzero(layout.geom == gi)[0]
+            if rec is None or cur is None or rec.kind != "baked":
+                missing.append(key)
+                continue
+            cur_tris = np.nonzero(cur.geom == position[key])[0]
+            if len(cur_tris) != len(mine):
+                raise ComposeError(
+                    f"{key}: the bake has {len(mine)} triangles in {ename}, the world "
+                    f"{len(cur_tris)}; the world changed since the bake"
+                )
+            idx[mine] = cur_tris
+            present_geoms.append((int(gi), rec, mine))
+        if not present_geoms:
+            continue
+        keep = idx >= 0
+        sub = Layout(layout.uv[keep], layout.geom[keep], layout.flip[keep])
+        jobs.append((ename, cur, sub, idx[keep], keep, present_geoms))
+    return jobs
+
+
+def compose_tiles(jobs: list, root: Path, meta: dict, export, progress=None) -> dict:
+    """The composed texture of each of *jobs* (:func:`match`), from the bake at *root*:
+    ``{name: (texture, emission, what it cost)}`` (:func:`compose_entity`). *progress*, when given, is
+    called with the number composed and their total as each one is done."""
+    exposure = float(meta["exposure"])
+    # Composed side by side: the work is numpy's, which runs outside the interpreter's lock. The
+    # entities share one pool and the bands of a large entity another, so an entity waiting for its
+    # bands never holds a thread a band needs.
+    threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
+    with (
+        ThreadPoolExecutor(max_workers=threads) as pool,
+        ThreadPoolExecutor(max_workers=threads) as band_pool,
+    ):
+
+        def one(job):
+            ename, cur, sub, ci, _, _ = job
+            try:
+                light = read_light(root, ename, meta["entities"][ename])
+            except (BakeError, OSError) as err:
+                raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
+            return compose_entity(
+                EntityMaps(*light, sub.uv, sub.geom, sub.flip),
+                cur.pos[ci],
+                cur.nrm[ci],
+                cur.uv1[ci],
+                cur.mat[ci],
+                export.materials,
+                export.textures,
+                exposure,
+                map_bands=band_pool.map,
+            )
+
+        order = sorted(range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"]))
+        results = {}
+        for i, result in zip(order, pool.map(one, [jobs[i] for i in order]), strict=True):
+            results[i] = result
+            if progress is not None:
+                progress(len(results), len(jobs))
+    return {jobs[i][0]: results[i] for i in range(len(jobs))}
+
+
+def _atlas(tiles: dict):
+    """*tiles* (``{name: (texture, emission, info)}``) as tiles of the atlas pages: ``(places, page
+    sizes, pages)``, as :func:`pack` places them."""
+    places, page_dims = pack({e: int(t[0].shape[0]) for e, t in tiles.items()})
+    atlases = [np.zeros((h, w, 3), np.uint8) for w, h in page_dims]
+    for ename, (img, _, _) in tiles.items():
+        pi, x, y = places[ename]
+        C = img.shape[0]
+        atlases[pi][y : y + C, x : x + C] = img
+    return places, page_dims, atlases
+
+
 def compose(
     spec: mujoco.MjSpec,
     analysis: Analysis,
@@ -532,46 +639,11 @@ def compose(
     t0 = time.perf_counter()
     export = analysis.export
     by_key = {g.key: g for g in export.geoms}
-    position = {g.key: i for i, g in enumerate(export.geoms)}
-    stored = meta["geoms"]
-    exposure = float(meta["exposure"])
     stats = {"entities": {}, "geoms": 0, "missing": []}
     drawn_for: dict[str, list] = {}
     merged_from: dict[str, list] = {}
     replaced: dict[str, mujoco.MjsGeom] = {}
-    # What each entity draws, matched to the world as it loads.
-    jobs = []
-    # Only the layout is read here; the light maps of an entity are decoded with its composition,
-    # and not at all for an entity none of whose geoms is in the world.
-    for ename in meta["entities"]:
-        try:
-            layout = read_layout(root, ename)
-        except (BakeError, OSError) as err:
-            raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
-        cur = export.entities.get(ename)
-        n = len(layout.uv)
-        idx = np.full(n, -1, np.int64)
-        present_geoms = []
-        for gi in np.unique(layout.geom):
-            key = stored[int(gi)]["key"]
-            rec = by_key.get(key)
-            mine = np.nonzero(layout.geom == gi)[0]
-            if rec is None or cur is None or rec.kind != "baked":
-                stats["missing"].append(key)
-                continue
-            cur_tris = np.nonzero(cur.geom == position[key])[0]
-            if len(cur_tris) != len(mine):
-                raise ComposeError(
-                    f"{key}: the bake has {len(mine)} triangles in {ename}, the world "
-                    f"{len(cur_tris)}; the world changed since the bake"
-                )
-            idx[mine] = cur_tris
-            present_geoms.append((int(gi), rec, mine))
-        if not present_geoms:
-            continue
-        keep = idx >= 0
-        sub = Layout(layout.uv[keep], layout.geom[keep], layout.flip[keep])
-        jobs.append((ename, cur, sub, idx[keep], keep, present_geoms))
+    jobs = match(analysis, root, meta, stats["missing"])
     # Every geom it changes, found before the spec is changed: a bake that does not fit fails here,
     # with the world as it was, never half composed.
     # Every name it adds, checked before the spec is changed: a world that already has one would
@@ -649,53 +721,11 @@ def compose(
         composed = {e: (v["size"], v["emission"], v["info"]) for e, v in saved["entities"].items()}
         stats["cache"] = "hit"
     else:
-        # Composed side by side: the work is numpy's, which runs outside the interpreter's lock. The
-        # entities share one pool and the bands of a large entity another, so an entity waiting for its
-        # bands never holds a thread a band needs.
-        threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
-        with (
-            ThreadPoolExecutor(max_workers=threads) as pool,
-            ThreadPoolExecutor(max_workers=threads) as band_pool,
-        ):
-
-            def one(job):
-                ename, cur, sub, ci, _, _ = job
-                try:
-                    light = read_light(root, ename, meta["entities"][ename])
-                except (BakeError, OSError) as err:
-                    raise ComposeError(f"{ename}'s maps cannot be read: {err}") from None
-                return compose_entity(
-                    EntityMaps(*light, sub.uv, sub.geom, sub.flip),
-                    cur.pos[ci],
-                    cur.nrm[ci],
-                    cur.uv1[ci],
-                    cur.mat[ci],
-                    export.materials,
-                    export.textures,
-                    exposure,
-                    map_bands=band_pool.map,
-                )
-
-            order = sorted(
-                range(len(jobs)), key=lambda i: -int(meta["entities"][jobs[i][0]]["size"])
-            )
-            results = {}
-            for i, result in zip(order, pool.map(one, [jobs[i] for i in order]), strict=True):
-                results[i] = result
-                if progress is not None:
-                    progress(len(results), len(jobs))
-        composed = {
-            jobs[i][0]: (int(results[i][0].shape[0]), results[i][1], results[i][2])
-            for i in range(len(jobs))
-        }
+        tiles = compose_tiles(jobs, root, meta, export, progress)
+        composed = {e: (int(t[0].shape[0]), t[1], t[2]) for e, t in tiles.items()}
         # The composed textures as tiles of the atlas pages.
-        places, page_dims = pack({e: size for e, (size, _, _) in composed.items()})
-        atlases = [np.zeros((h, w, 3), np.uint8) for w, h in page_dims]
-        for i, (ename, *_) in enumerate(jobs):
-            pi, x, y = places[ename]
-            C = composed[ename][0]
-            atlases[pi][y : y + C, x : x + C] = results[i][0]
-        del results
+        places, page_dims, atlases = _atlas(tiles)
+        del tiles
         stats["cache"] = "off" if cache_dir is None else "miss"
         if cache_dir is not None:
             compose_cache.save(

@@ -102,6 +102,39 @@ def key(root: Path, constants: dict, jobs, materials, textures) -> str:
     return h.hexdigest()
 
 
+def texture_digests(textures):
+    """A function giving texture *i*'s digest, each texture hashed once however many entities read it."""
+
+    @functools.cache
+    def digest(i: int) -> str:
+        h = _Hash()
+        h.array(textures[i])
+        return h.hexdigest()
+
+    return digest
+
+
+def entity_digest(job, root: Path, meta: dict, materials, texture_digest) -> str:
+    """A digest of everything the composition of one entity reads: its light map's files and scale,
+    the bake's exposure, its layout cut to the triangles in the world, the world's triangles,
+    normals, albedo UVs and materials for them, and each of those materials' colour and texture
+    (*texture_digest*, :func:`texture_digests`). *job* is one of :func:`roqsim.bake.compose.match`'s.
+    Two compositions of the same digest make the same texture, texel for texel."""
+    ename, cur, sub, ci, _keep, _present = job
+    entry = meta["entities"][ename]
+    h = _Hash()
+    h.text([ename, float(meta["exposure"]), entry.get("light_scale"), entry.get("size")])
+    for kind in ("light", "chroma"):
+        h.bytes((Path(root) / f"{ename}.{kind}.png").read_bytes())
+    for a in (sub.uv, sub.geom, sub.flip, cur.pos[ci], cur.nrm[ci], cur.uv1[ci], cur.mat[ci]):
+        h.array(a)
+    for m in sorted(int(m) for m in np.unique(cur.mat[ci])):
+        mat = materials[m]
+        tex = int(mat["texture"])
+        h.text([m, list(map(float, mat["rgba"])), tex, texture_digest(tex) if tex >= 0 else None])
+    return h.hexdigest()
+
+
 def load(directory: Path, entry_key: str):
     """The entry *entry_key* under *directory*, as ``(pages, meta)``: the pages ``(h, w, 3)`` uint8
     and ``composed.json``; ``None`` where there is none or it cannot be read (said with a warning)."""

@@ -11,6 +11,7 @@ import json
 import math
 import re
 import textwrap
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -1140,3 +1141,113 @@ def test_on_a_shell_map_only_the_double_sided_geom_may_take_its_back(tmp_path):
     back = np.ones((size, size, 3), np.float32)
     flip, _ = run.choose_sides(front, back, uv, size, run.keeps_front(analysis, ent))
     assert flip[ent.geom == sheet].all() and not flip[ent.geom != sheet].any()
+
+
+def _fixed_entity():
+    """One entity of fixed inputs: a 32-texel light map over 18 triangles, every second one textured
+    with a smooth 16-texel texture, so its composed texture is finer than its light map."""
+    n, s = 18, 32
+    rng = np.random.default_rng(11)
+    uv = grid_uv(n)
+    corner = np.array([[0.0, 0.0, 0.0], [0.4, 0.0, 0.0], [0.0, 0.4, 0.0]], np.float32)
+    pos = (corner[None] + rng.uniform(-1, 1, (n, 1, 3))).astype(np.float32)
+    nrm = np.repeat(rng.normal(size=(n, 1, 3)), 3, 1).astype(np.float32)
+    uv1 = (uv * 16.0).astype(np.float32)
+    mat = (np.arange(n) % 2).astype(np.int32)
+    y, x = np.mgrid[0:16, 0:16] / 16.0
+    tex = (np.stack([x, y, 0.5 + 0.5 * x * y], -1) * 255).astype(np.uint8)
+    materials = [
+        {"rgba": [0.8, 0.6, 0.4, 1.0], "texture": -1},
+        {"rgba": [1.0, 1.0, 1.0, 1.0], "texture": 0},
+    ]
+    y, x = (np.mgrid[0:s, 0:s] + 0.5) / s
+    light = np.stack([0.3 + 0.6 * x, 0.4 + 0.5 * y, 0.5 + 0.4 * x * y], -1).astype(np.float32)
+    maps = EntityMaps(
+        light=light,
+        indirect=np.zeros((s // 4, s // 4), np.float32),
+        ao=np.ones((s // 4, s // 4), np.float32),
+        uv=uv,
+        geom=np.zeros(n, np.int32),
+        flip=np.arange(n) % 7 == 0,
+    )
+    return maps, pos, nrm, uv1, mat, materials, [tex]
+
+
+#: The composition of :func:`_fixed_entity` by :data:`roqsim.bake.compose.COMPOSE_VERSION`.
+COMPOSED_REFERENCE = Path(__file__).parent / "data" / "composed_reference.png"
+#: How the reference is composed again, from ``roqsim/tests``.
+WRITE_REFERENCE = 'python -c "from test_bake_compose import write_composed_reference as w; w()"'
+
+
+def write_composed_reference() -> None:
+    """Compose :func:`_fixed_entity` and keep it as the reference of this ``COMPOSE_VERSION``."""
+    from PIL import Image
+
+    from roqsim.bake.compose import COMPOSE_VERSION, compose_entity
+
+    img, emission, _ = compose_entity(*_fixed_entity(), exposure=1.3)
+    Image.fromarray(img).save(COMPOSED_REFERENCE, optimize=True)
+    COMPOSED_REFERENCE.with_suffix(".json").write_text(
+        json.dumps({"version": COMPOSE_VERSION, "emission": emission}) + "\n"
+    )
+
+
+def test_the_composition_is_its_version_s():
+    """A bake's composed textures are read only where this version composed them: the composition of
+    a fixed entity is the one recorded with this version, so a change that moves a texel fails here
+    until :data:`~roqsim.bake.compose.COMPOSE_VERSION` is raised and the reference composed again
+    (:data:`WRITE_REFERENCE`). Another CPU's float rounding may move a texel by one level; at most
+    0.1 % of them may."""
+    from PIL import Image
+
+    from roqsim.bake.compose import COMPOSE_VERSION, compose_entity
+
+    img, emission, info = compose_entity(*_fixed_entity(), exposure=1.3)
+    assert info["upscale"] > 1  # the texture's detail is in it
+    want = json.loads(COMPOSED_REFERENCE.with_suffix(".json").read_text())
+    assert want["version"] == COMPOSE_VERSION, (
+        f"COMPOSE_VERSION was raised: compose the reference again ({WRITE_REFERENCE})"
+    )
+    ref = np.asarray(Image.open(COMPOSED_REFERENCE))
+    assert img.shape == ref.shape and emission == want["emission"], (
+        f"the composition changed: raise COMPOSE_VERSION and compose the reference again "
+        f"({WRITE_REFERENCE})"
+    )
+    off = np.abs(img.astype(int) - ref.astype(int)).max(-1)
+    assert off.max() <= 1 and (off > 0).mean() <= 0.001, (
+        f"the composition changed ({(off > 0).mean():.2%} of texels, by up to {off.max()} levels): "
+        f"raise COMPOSE_VERSION and compose the reference again ({WRITE_REFERENCE})"
+    )
+
+
+def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path):
+    """The digest a composed texture is kept with covers what its composition reads -- the world's
+    normals among them, which the fingerprint does not -- and nothing else."""
+    from roqsim.bake.compose import match
+    from roqsim.bake.compose_cache import entity_digest, texture_digests
+
+    world = write_world(tmp_path)
+    root = _uneven_bake(world)
+    spec = mujoco.MjSpec.from_file(str(world.parent / "room.xml"))
+    analysis, _ = analyse_spec(spec, PRESETS["default"])
+    meta = read_meta(root)
+    export = analysis.export
+
+    def digests(meta=meta):
+        jobs = match(analysis, root, meta)
+        tex = texture_digests(export.textures)
+        return {j[0]: entity_digest(j, root, meta, export.materials, tex) for j in jobs}
+
+    base = digests()
+    assert digests() == base
+    assert len(set(base.values())) == len(base)
+    ent = export.entities["P"]
+    ent.nrm[0] = -ent.nrm[0]
+    turned = digests()
+    assert turned["P"] != base["P"] and {k: v for k, v in turned.items() if k != "P"} == {
+        k: v for k, v in base.items() if k != "P"
+    }
+    ent.nrm[0] = -ent.nrm[0]
+    assert digests() == base
+    brighter = digests({**meta, "exposure": 1.31})
+    assert all(brighter[k] != base[k] for k in base)
