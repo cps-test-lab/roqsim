@@ -540,6 +540,11 @@ class SimContext:
         self.spec: mujoco.MjSpec | None = None
         self.model: mujoco.MjModel | None = None
         self.data: mujoco.MjData | None = None
+        #: While a plugin builds: the height above which a plugin listed after it removes every geom
+        #: (:meth:`roqsim.plugin.Plugin.removes_above`), or ``None``. Set by the engine before each
+        #: ``build`` and ``None`` outside them; what a plugin does with it is
+        #: :func:`roqsim.cut.trim_above_cut`.
+        self.cut_above: float | None = None
 
         # Shared cooperation surfaces.
         self.blackboard = Blackboard()

@@ -7,7 +7,9 @@ centre.
 
 The light is added to the **worldbody**, not to the fixture: the core ``ceiling`` plugin deletes
 ceiling *geoms* by height, so opening the roof for a top-down view takes the batten out of the
-picture but leaves the room lit -- which is what a top-down view wants.
+picture but leaves the room lit -- which is what a top-down view wants. With ``ceiling`` listed after
+it, the fixture is left out before it is attached (:func:`roqsim.cut.trim_above_cut`) rather than
+deleted from the whole world; its body stays, empty, so its entity still resolves.
 
 Geometry (all metres). ``pose`` places the fixture: its position is the fixture's centre, its yaw
 runs it along a direction, ``length`` is along that direction and ``width`` across it. A batten hangs
@@ -40,6 +42,7 @@ import math
 import mujoco
 
 from roqsim.context import Entity, SimContext
+from roqsim.cut import trim_above_cut
 from roqsim.plugin import Plugin
 from roqsim.pose import config_pose, config_pose_errors, yaw_of
 
@@ -151,6 +154,9 @@ class StripLightPlugin(Plugin):
         frame = spec.worldbody.add_frame()
         frame.pos = self.pos
         frame.quat = [math.cos(self.yaw / 2), 0.0, 0.0, math.sin(self.yaw / 2)]
+        # Leave out what an opened ceiling after this one would delete, one pass over the world
+        # each; the body stays, empty, so the entity still names it.
+        trim_above_cut(child, frame, ctx)
         spec.attach(child, prefix=self.prefix, frame=frame)
 
         if self.emit:
