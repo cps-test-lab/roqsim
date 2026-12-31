@@ -52,11 +52,11 @@ roqsim_humanoid = [
     "models/LICENSE.*",
     # `roqsim catalog` reports the `<model>.thumb.png` beside each MJCF (`make thumbnails`).
     "models/*.thumb.png",
-    "policy/*.pt",
+    "policy/*.onnx",
     "policy/*.yaml",
     "policy/LICENSE.*",
     "policy/oli/*.onnx",
-    "policy/g1_stand/*.pt",
+    "policy/g1_stand/*.onnx",
     "policy/g1_stand/*.yaml",
     "policy/oli/*.yaml",
     "worlds/*.yaml",

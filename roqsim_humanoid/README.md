@@ -68,7 +68,8 @@ driven exactly like the other robots (`spawn_robot`, `cmd_vel`/`odom`/`joint_sta
   The base body/joint are renamed `base_link`/`base_free`, to match the framework's spawn/odom
   conventions. The manifest mounts the Livox Mid-360 device (`roqsim_sensors:mid360`) in the head at
   Unitree's `mid360_joint`, publishing a `PointCloud2`; the head mesh carries the opening for it. Meshes under `models/meshes/` (decimated — see below).
-- `policy/motion.pt` — pretrained TorchScript walking policy (unitree_rl_gym `deploy/pre_train/g1`).
+- `policy/motion.onnx` — pretrained walking policy (unitree_rl_gym `deploy/pre_train/g1`), converted
+  from its TorchScript checkpoint to ONNX (`external/convert/convert_g1_policy.py`).
 - `policy/g1.yaml` — the deploy config it was trained with (PD gains, default angles, obs/action
   scales, 50 Hz policy / 500 Hz PD timing). Vendored verbatim.
 - `plugins/g1_locomotion.py` — the controller: builds the 47-dim observation, runs the policy at
@@ -76,13 +77,11 @@ driven exactly like the other robots (`spawn_robot`, `cmd_vel`/`odom`/`joint_sta
 
 ## Requirements
 
-Needs `torch` for policy inference (declared in `pyproject.toml`). CPU torch is enough — the policy
-is a small 47→12 network (an LSTM with a 64-wide memory) evaluated at 50 Hz. The world must set `sim.timestep: 0.002` — the policy's PD
+Runs its policy on `onnxruntime` (declared in `pyproject.toml`), on one CPU thread: the policy is a
+small 47→12 network (an LSTM with a 64-wide memory) evaluated at 50 Hz. ONNX has no mutable state,
+so the memory is the model's second and third input and output, and the plugin carries it and clears
+it on a reset (`roqsim_humanoid.onnx_policy`). The world must set `sim.timestep: 0.002` — the policy's PD
 loop is tuned for a 500 Hz step (see `worlds/*g1*.yaml`), and the plugin refuses any other step.
-
-**Optional follow-up:** convert `policy/motion.pt` to ONNX and switch `g1_locomotion` to
-`onnxruntime` to drop the `torch` dependency. The observation/action math is unchanged; only the
-inference call swaps.
 
 ## Decimated meshes
 

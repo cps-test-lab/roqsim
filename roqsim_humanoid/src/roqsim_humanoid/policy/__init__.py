@@ -1,15 +1,16 @@
 """Bundled locomotion policies + their deploy configs.
 
-**G1** -- ``motion.pt`` is the pretrained TorchScript G1 walking policy and ``g1.yaml`` its deploy
-config (PD gains, default joint angles, observation/action scales, timing) -- both vendored verbatim
-from unitree_rl_gym (BSD-3-Clause). The ``g1_locomotion`` plugin loads them from :data:`POLICY_DIR`.
+**G1** -- ``motion.onnx`` is the pretrained G1 walking policy, converted to ONNX from unitree_rl_gym's
+TorchScript checkpoint (``external/convert/convert_g1_policy.py``), and ``g1.yaml`` its deploy config
+(PD gains, default joint angles, observation/action scales, timing), vendored verbatim; both BSD-3-Clause.
+The ``g1_locomotion`` plugin loads them from :data:`POLICY_DIR`.
 
 **Oli** -- ``oli/policy.onnx`` is the pretrained ONNX whole-body walk policy for the LimX Oli
 (HU_D04_01) and ``oli/walk_param.yaml`` its deploy config, vendored verbatim from
 humanoid-rl-deploy-python (Apache-2.0). The ``oli_locomotion`` plugin loads them from
 :data:`OLI_POLICY` / :data:`OLI_CONFIG`.
 
-Both run on exactly the conventions their policies were trained on; see the family THIRD_PARTY.md.
+Both run on onnxruntime (:mod:`roqsim_humanoid.onnx_policy`), on exactly the conventions their policies were trained on; see the family THIRD_PARTY.md.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 POLICY_DIR = Path(__file__).parent
-DEFAULT_POLICY = POLICY_DIR / "motion.pt"
+DEFAULT_POLICY = POLICY_DIR / "motion.onnx"
 DEFAULT_CONFIG = POLICY_DIR / "g1.yaml"
 
 OLI_POLICY = POLICY_DIR / "oli" / "policy.onnx"

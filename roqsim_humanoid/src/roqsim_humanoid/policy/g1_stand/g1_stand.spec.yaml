@@ -2,7 +2,7 @@
 #
 # Use with:  g1_locomotion: {policy: g1_stand, station_keeping: true}, nested under the spawn
 #
-# Why this policy exists, in one line: the bundled walk policy (`motion.pt`) cannot stand still. Its
+# Why this policy exists, in one line: the bundled walk policy (`motion.onnx`) cannot stand still. Its
 # observation carries a cycling gait phase, so a zero command means "walk at zero speed" -- measured at
 # 27 foot-lifts / 10 s, exactly the 0.8 s gait period. Freezing that phase makes it fall (89 lifts,
 # pelvis at 0.155 m); so does a pure PD hold on the default stance (pelvis 0.171 m). A real stand needs
@@ -11,7 +11,7 @@
 # Trained with MuJoCo Playground (Apache-2.0); the weights are ours, not vendored. Reproduce with
 # `make train-g1-stand` -- see external/train/README.md for the pinned commit and the reward settings.
 name: g1_stand
-checkpoint: stand.pt
+checkpoint: stand.onnx
 
 joints:
   # Exactly the twelve leg motors, in the same policy order as the walk policy. This plugin owns these
