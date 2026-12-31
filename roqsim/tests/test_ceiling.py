@@ -18,6 +18,7 @@ import mujoco
 import numpy as np
 import pytest
 
+from roqsim import cut
 from roqsim.config import load_config_from_dict
 from roqsim.context import Entity, SimContext
 from roqsim.cut import trim_above_cut
@@ -530,3 +531,69 @@ def test_what_refers_to_an_emptied_body_stays(referring, count):
     model = spec.compile()
     assert getattr(model, count) == 1
     assert model.body_geomnum[model.body("c/high").id] == 0
+
+
+def _attached(child_xml, trim, at=(0.0, 0.0, 3.0), above=2.0):
+    """The world of *child_xml* attached at *at*, its geoms above *above* trimmed before the attach or
+    deleted one by one after it."""
+    spec, child = mujoco.MjSpec(), mujoco.MjSpec.from_string(child_xml)
+    ctx = SimContext(config={})
+    ctx.spec, ctx.cut_above = spec, above
+    frame = spec.worldbody.add_frame(pos=at)
+    if trim:
+        trim_above_cut(child, frame, ctx)
+    spec.attach(child, prefix="c/", frame=frame)
+    if not trim:
+        CeilingPlugin({"above_z": above, "keep": False}).build(spec, ctx)
+    return spec.compile()
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        # Two unnamed bodies, the first emptied: it is not the last, whatever its name says.
+        '<worldbody><body pos="1 0 0"><geom name="a" size="0.1"/></body>'
+        '<body pos="2 0 -5"><geom name="b" size="0.1"/></body></worldbody>',
+        '<worldbody><body name="a" simple="false"><geom name="a" size="0.1"/></body></worldbody>',
+        '<worldbody><body name="a" mocap="true"><geom name="a" size="0.1"/></body></worldbody>'
+        '<keyframe><key name="k" mpos="1 2 3"/></keyframe>',
+    ],
+    ids=["unnamed-siblings", "not-simple", "keyframe"],
+)
+def test_a_trimmed_child_compiles_to_what_the_ceiling_would_leave(child):
+    child = f"<mujoco>{child}</mujoco>"
+    trimmed, deleted = _attached(child, trim=True), _attached(child, trim=False)
+    for attr in (a for a in dir(deleted) if a.startswith(("body_", "geom_", "key_"))):
+        assert np.array_equal(getattr(trimmed, attr), getattr(deleted, attr)), attr
+
+
+def test_every_body_attribute_and_element_kind_is_accounted_for():
+    """An attribute or an element kind a MuJoCo release adds fails here, not in a trimmed world."""
+    spec = mujoco.MjSpec()
+    body = spec.worldbody.add_body()
+    contents = {"bodies", "cameras", "frames", "geoms", "joints", "lights", "sites"}
+    place = {"compiler", "frame", "id", "name", "parent", "plugin", "signature", "classname"}
+    known = {*cut._BODY_ATTRS, "alt", "ialt"} | contents | place
+    assert {
+        a for a in dir(body) if not a.startswith("_") and not callable(getattr(body, a))
+    } == known
+    kinds = {
+        a
+        for a in dir(mujoco.MjSpec)
+        if not a.startswith("_")
+        and a != "copy_during_attach"  # write-only
+        and isinstance(getattr(spec, a), type(spec.geoms))
+    }
+    # What a body holds, the assets, and the free-standing data name no body.
+    harmless = contents | {"hfields", "materials", "meshes", "textures", "numerics", "texts"}
+    assert kinds - harmless == set(cut._REFERRING)
+
+
+def test_trimming_refuses_a_scaled_frame():
+    spec = mujoco.MjSpec()
+    ctx = SimContext(config={})
+    ctx.spec, ctx.cut_above = spec, 2.0
+    frame = spec.worldbody.add_frame(pos=[0, 0, 3])
+    frame.scale = [2.0, 2.0, 2.0]
+    with pytest.raises(ValueError, match="scale"):
+        trim_above_cut(mujoco.MjSpec(), frame, ctx)

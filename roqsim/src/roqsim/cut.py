@@ -26,6 +26,10 @@ import numpy as np
 #: The eight corners of the unit cube, scaled by a geom's half-extents.
 _CORNERS = np.array(list(itertools.product((-1.0, 1.0), repeat=3)))
 
+#: How far above the cut (m) a geom must clear it to be trimmed. A child posed by its frame and the
+#: compiled world differ by rounding, so a geom resting on the cut is left for the ceiling to judge.
+_CLEARANCE = 1e-6
+
 
 def geoms_above(model: mujoco.MjModel, data: mujoco.MjData, z: float, pose=None) -> list[int]:
     """The ids of the geoms of *model* whose posed bounding box lies wholly above *z*.
@@ -62,18 +66,19 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
 
     Call it right before ``spec.attach(child, frame=frame)``. It removes what the ``ceiling``
     plugin would remove after the attach -- the same test on the same compiled bounds, the geoms
-    with a name -- and then each mesh only those geoms used. Bodies, materials and textures stay,
+    with a name -- and then each mesh only those geoms used. A geom within a micrometre of the cut is
+    left for the ceiling, which judges it on the compiled world. Bodies, materials and textures stay,
     as the ceiling leaves them, so an entity registered by a body that is emptied still names it,
     at the pose the frame gives it. Each delete is a pass over the child, not over the world, and a
     body that would be left empty -- a panel field's -- is emptied in one: it is deleted and added
     back, empty, in its place, so a field of a thousand panels costs no thousand passes over itself.
-    A child with elements that can refer to a body (an exclude, a sensor, an equality) is trimmed
+    A child with elements that can refer to a body (an exclude, a sensor, a keyframe) is trimmed
     geom by geom instead, since deleting a body deletes what refers to it.
 
-    *frame* must be a frame on the worldbody of ``ctx.spec``, not nested in another frame: its pose
-    is then the child's pose in the world. Anything else is refused, since a body's pose is not
-    known before the world compiles. Without a cut (``ctx.cut_above`` is ``None``) nothing is
-    touched. Returns the number of geoms removed.
+    *frame* must be a frame on the worldbody of ``ctx.spec``, not nested in another frame and with no
+    scale: its pose is then the child's pose in the world. Anything else is refused, since a body's
+    pose is not known before the world compiles. Without a cut (``ctx.cut_above`` is ``None``)
+    nothing is touched. Returns the number of geoms removed.
     """
     z = ctx.cut_above
     if z is None:
@@ -83,6 +88,10 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
         raise ValueError(
             "trim_above_cut needs a frame on the worldbody of the spec being built, not nested in "
             "another frame: only that frame's pose is the child's pose in the world before compile"
+        )
+    if not np.all(np.asarray(frame.scale) == 1.0):
+        raise ValueError(
+            "trim_above_cut needs a frame without a scale: it places the child, unscaled"
         )
     if frame.alt.type == mujoco.mjtOrientation.mjORIENTATION_QUAT:
         quat = np.asarray(frame.quat, dtype=float)
@@ -99,7 +108,7 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
     mujoco.mj_forward(model, data)
     names = {
         mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)
-        for g in geoms_above(model, data, z, pose=(frame.pos, quat))
+        for g in geoms_above(model, data, z + _CLEARANCE, pose=(frame.pos, quat))
     } - {None, ""}
     if not names:
         return 0
@@ -121,12 +130,13 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
 #: The kinds of element that can name a body or go with one: deleting the body would delete them.
 _REFERRING = (
     "excludes", "sensors", "equalities", "tuples", "actuators", "tendons", "flexes", "skins",
+    "pairs", "keys", "plugins",
 )  # fmt: skip
 
 #: What an empty body is, besides its name: the attributes it is added back with.
 _BODY_ATTRS = (
     "pos", "quat", "mocap", "gravcomp", "explicitinertial", "mass", "ipos", "iquat", "inertia",
-    "fullinertia", "userdata", "sleep", "childclass",
+    "fullinertia", "userdata", "sleep", "childclass", "simple", "fuse", "info",
 )  # fmt: skip
 _ORIENTATION_ATTRS = ("type", "axisangle", "euler", "xyaxes", "zaxis")
 
@@ -141,7 +151,7 @@ def _holds_only(body, names: set[str]) -> bool:
     if not body.geoms or any(g.name not in names for g in body.geoms):
         return False
     siblings = body.parent.bodies
-    return bool(siblings) and siblings[-1].name == body.name
+    return siblings[-1] == body
 
 
 def _empty(spec: mujoco.MjSpec, body) -> None:

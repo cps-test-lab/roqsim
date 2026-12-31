@@ -281,3 +281,16 @@ def test_the_fittings_trim_themselves_to_the_world_the_ceiling_would_leave(tmp_p
     assert from_world(deletes) and not from_world(trimmed_deletes)
     # The panel field is emptied in one delete, not one per panel.
     assert trimmed_deletes.count("ceiling_panels") == 1 and "panel_001" not in trimmed_deletes
+
+
+def test_a_drop_resting_on_the_cut_stays(tmp_path):
+    """The drop's lower end is at the cut to within rounding: whether it is above is the ceiling's
+    to say, on the compiled world, so the duct leaves the drop to it."""
+    engine = _built(
+        tmp_path,
+        [
+            {"duct": {"prefix": "d_", "start": [0, 0], "end": [3, 0], "z": 2.7, "branches": [1.0]}},
+            {"ceiling": {"keep": False, "above_z": 2.3}},
+        ],
+    )
+    assert _geoms(engine, "d_drop")
