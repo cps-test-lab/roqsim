@@ -30,13 +30,13 @@ uses; the materials and textures the removed geoms used stay in the model.
 
 from __future__ import annotations
 
-import itertools
 import logging
 
 import mujoco
 import numpy as np
 
 from ..context import SimContext
+from ..cut import geoms_above
 from ..plugin import Plugin
 from ..schema import Field
 
@@ -89,20 +89,11 @@ class CeilingPlugin(Plugin):
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
 
-        corners = np.array(list(itertools.product((-1.0, 1.0), repeat=3)))  # 8 unit-cube corners
         ceiling_names: set[str] = set()
-        for g in range(model.ngeom):
-            center = model.geom_aabb[g][:3]
-            half = model.geom_aabb[g][3:]
-            # AABB corners in the geom frame -> world z (handles the inertia-frame recentre + rotation
-            # MuJoCo gives mesh geoms). world = xpos + R @ local, so world_z = xpos_z + R[2,:] . local;
-            # R = geom_xmat (row-major), so R[2,:] is row 2 -> geom_xmat.reshape(3,3)[2].
-            local = center + corners * half
-            world_z = data.geom_xpos[g][2] + local @ data.geom_xmat[g].reshape(3, 3)[2]
-            if world_z.min() > above_z:
-                nm = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)
-                if nm:  # unnamed geoms can't be addressed on the spec; scene geoms are all named
-                    ceiling_names.add(nm)
+        for g in geoms_above(model, data, above_z):
+            nm = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)
+            if nm:  # unnamed geoms can't be addressed on the spec; scene geoms are all named
+                ceiling_names.add(nm)
 
         if not ceiling_names:
             _log.info("ceiling: nothing above z=%.2f m to remove", above_z)
