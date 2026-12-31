@@ -6,6 +6,8 @@ ships its own semantic materials (glass, timber, concrete, terrazzo) and lightin
 We keep that look verbatim and only layer on what a runnable world needs and the source shell lacks:
 
 - an invisible **ground-plane collider** (``friction=2``, group 3, name ``floor``) sized to the scene,
+- the **backdrop** of the world's sky (:mod:`roqsim.sky`), a grey of its ambient, unless the source
+  declares a skybox of its own,
 - optional **props** dropped in on the floor (e.g. the office table the UR10e mounts on), as
   ``--prop PATH,X,Y[,YAW]``: footprint centre at X,Y, YAW in radians about it,
 - a self-contained ``assets/`` dir (every referenced mesh copied next to the XML, relative paths).
@@ -31,6 +33,8 @@ import sys
 
 import mujoco
 import numpy as np
+
+from roqsim.sky import add_backdrop
 
 from .scene_to_mjcf import _add_ground_plane, _add_prop, _relocate_assets
 
@@ -129,6 +133,8 @@ def main(argv: list | None = None) -> None:
             )
         for light in spec.lights:
             light.castshadow = light.name in keep
+    # The world's sky behind it: a grey of its ambient (roqsim.sky); a source skybox is kept.
+    add_backdrop(spec)
     lo, hi = _scene_bounds(spec)
     manifest = {"bounds_min": lo, "bounds_max": hi}
     config = {"ground_plane": not args.no_ground_plane}

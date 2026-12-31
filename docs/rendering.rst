@@ -124,6 +124,61 @@ decorations or the moving bodies alone, and a camera asking for either is refuse
   own, given back for the next world on its thread when it closes, and never destroyed: destroying
   one ends MuJoCo's own renderer in the same process (:doc:`architecture` §8).
 
+A world's sky
+-------------
+
+A world's sky is one number, read from its ambient (:mod:`roqsim.sky`): the headlight's ``ambient``
+and ``diffuse`` (when the headlight is on) and every active light's ``ambient``, each the mean of its
+red, green and blue::
+
+   sky = mean(headlight.ambient) + mean(headlight.diffuse) + sum of mean(light.ambient)
+
+No key of the world sets it: a world changes its sky by changing its ambient -- ``<headlight>`` and
+``<light ambient=...>`` in its MJCF, ``light.fill`` in a ``scene-to-mjcf`` scene, ``--headlight-ambient``
+of ``mjcf-to-world``. The empty room's sky is 0.67, and MuJoCo's default headlight alone is 0.5.
+
+**MuJoCo's classic renderer lights with the ambient as it is.** The ambient is not a light that
+anything occludes: it brightens every face alike, the inside of a box as much as its outside, and it
+throws no shadow. Only the lamps throw shadows. A renderer that traces light occludes the sky as
+daylight is occluded, so an open face is lit by it and a closed one is not.
+
+**Its backdrop is the sky's grey.** What MuJoCo draws where no geometry is, is a skybox of
+``min(sky, 1)`` in each channel: a white face open to a uniform sky has the sky's own radiance, so
+the backdrop is as bright as a white card lit by the sky alone. The worlds roqsim makes carry it --
+the empty room, the floorplan and height-field worlds, and those ``scene-to-mjcf`` and
+``mjcf-to-world`` write. A world whose MJCF declares a skybox keeps its own, so a world that wants a
+black backdrop declares a black one:
+
+.. code-block:: xml
+
+   <asset>
+     <texture name="night" type="skybox" builtin="flat" rgb1="0 0 0" rgb2="0 0 0" width="8" height="48"/>
+   </asset>
+
+An MJCF written by hand with no skybox draws MuJoCo's black, as any MuJoCo tool draws it.
+
+**One ratio to a lamp, in every renderer.** What a face fully open to the sky receives from one unit
+of it, over what a face straight under a lamp of ``diffuse`` 1 receives:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Renderer
+     - The sky, per unit
+     - A lamp of ``diffuse`` 1
+     - Ratio
+   * - MuJoCo's classic renderer
+     - adds 1 times the colour, to every face
+     - adds 1 times the colour, straight under it
+     - 1
+   * - A physically based renderer behind the render socket
+     - a dome light of 1000 cd/m²: pi x 1000 lx on an open face
+     - 3000 lx
+     - pi / 3, about 1.05
+
+The two agree to within 5 %, so neither is corrected. The photometric scale and the ratio are
+:data:`roqsim.sky.LAMP_LUX`, :data:`roqsim.sky.DOME_NITS` and :data:`roqsim.sky.SKY_TO_LAMP`.
+
 What is installed, and what each takes
 --------------------------------------
 

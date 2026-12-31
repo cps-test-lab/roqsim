@@ -13,6 +13,8 @@ plugin. It bakes, once and offline:
   not,
 - a ground plane + hemispherical light (the plane is not drawn round a scene whose own floor
   follows its outline, ``"floor": "outline"`` in ``scene.json``; it still collides),
+- the backdrop of the world's sky (:mod:`roqsim.sky`): a grey of the ambient its ``light`` gives,
+  which a ``scene.yaml`` changes through ``light.fill``,
 - optional extra props dropped in with ``--prop PATH,X,Y[,YAW]`` (footprint centre at X,Y, YAW in
   radians about it).
 
@@ -48,6 +50,7 @@ import yaml
 from roqsim import double_sided, surfaces
 from roqsim.document import refuse_unknown_keys
 from roqsim.pose import parse_pose
+from roqsim.sky import add_backdrop
 from roqsim.textures import UVScaler, resolve_texture, texture_manifest
 from roqsim_scenes import scene_manifest as scene_manifest_format
 from roqsim_scenes import scene_mesh_io as mio
@@ -422,6 +425,8 @@ def _add_lights(spec: mujoco.MjSpec, manifest: dict, origin: list[float], config
     light.exponent = 0.0
     light.cutoff = float(cfg["cutoff"])
     light.castshadow = bool(cfg["castshadow"])
+    # The world's sky behind it: a grey of the ambient above (roqsim.sky), not MuJoCo's black.
+    add_backdrop(spec)
 
 
 def _obj_footprint(path: str) -> tuple[float, float, float]:

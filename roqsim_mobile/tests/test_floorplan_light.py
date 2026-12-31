@@ -49,3 +49,19 @@ def test_a_light_the_world_places_elsewhere_is_left_alone(caplog):
     with caplog.at_level(logging.WARNING, logger="roqsim_mobile.floorplan"):
         assert _light_z(height=6.0, light={"height": 5.85}) == pytest.approx(5.85)
     assert not any("cone edge" in r.getMessage() for r in caplog.records)
+
+
+def test_the_floorplan_world_has_the_backdrop_of_its_sky():
+    import mujoco
+
+    from roqsim.sky import sky
+
+    engine = Engine(
+        load_config_from_dict({"sim": {}, "components": [{"floorplan": {"lines": ROOM}}]})
+    )
+    engine.setup()
+    model = engine.ctx.model
+    (t,) = [t for t in range(model.ntex) if model.tex_type[t] == mujoco.mjtTexture.mjTEXTURE_SKYBOX]
+    adr = int(model.tex_adr[t])
+    texel = [float(v) / 255 for v in model.tex_data[adr : adr + 3]]
+    assert texel == pytest.approx([min(sky(model), 1.0)] * 3, abs=1 / 255)

@@ -7,8 +7,9 @@ scene plugins. It is chosen with the ``sim.world`` key in the world YAML::
       world: empty_room      # a named built-in world definition
 
 When ``sim.world`` is unset the engine builds :data:`DEFAULT_WORLD` (``empty_room``): a checker
-ground plane named ``floor``, a ceiling light, a gradient sky and four perimeter walls -- a bounded
-room lit to daylight brightness, light enough that a robot in it reads without a lamp of its own.
+ground plane named ``floor``, a ceiling light, the grey backdrop of its sky (:mod:`roqsim.sky`) and
+four perimeter walls -- a bounded room lit to daylight brightness, light enough that a robot in it
+reads without a lamp of its own.
 
 ``sim.world`` may instead be a **path to an MJCF file** (see :func:`world_file`), loaded as the base
 scene -- e.g. a baked scene like ``depot/depot.xml`` -- or a **package-qualified reference**
@@ -65,29 +66,19 @@ _DEFAULT_GROUND_HALF_EXTENT = 5.0
 #: still covers their top edge (see :func:`_add_ground_and_light`).
 _LIGHT_HEIGHT = 5.0
 
-#: The room's palette: the two greys of the checker floor, and the sky gradient over it (horizon
-#: first). Public because a preview that stands a model on its own ground (a thumbnail) is meant to be
-#: the same picture as that model standing in this room.
+#: The room's palette: the two greys of the checker floor. Public because a preview that stands a
+#: model on its own ground (a thumbnail) is meant to be the same picture as that model standing in
+#: this room.
 FLOOR_RGB1 = [0.70, 0.71, 0.72]
 FLOOR_RGB2 = [0.60, 0.61, 0.63]
-SKY_RGB1 = [0.62, 0.74, 0.9]
-SKY_RGB2 = [0.95, 0.96, 0.98]
 
 
 def _add_ground_and_light(spec: mujoco.MjSpec, size: float) -> None:
-    """Add a checker ground plane named ``floor``, a bright sky, and a top-down ceiling light."""
+    """Add a checker ground plane named ``floor``, a top-down ceiling light, and the grey backdrop of
+    the room's sky."""
     import mujoco
 
-    # A gradient skybox, so what is above the walls is daylight rather than the black void a
-    # skybox-less model renders. It is backdrop only: MuJoCo's skybox lights nothing, so the room's
-    # brightness comes from the light and the global ambient below.
-    sky = spec.add_texture()
-    sky.name = "sky"
-    sky.type = mujoco.mjtTexture.mjTEXTURE_SKYBOX
-    sky.builtin = mujoco.mjtBuiltin.mjBUILTIN_GRADIENT
-    sky.width = sky.height = 512
-    sky.rgb1 = SKY_RGB1
-    sky.rgb2 = SKY_RGB2
+    from .sky import add_backdrop
 
     # A light floor in a light room: a dark ground absorbs the light and reads as dim however hard
     # it is lit, so the checker is a pale grey pair that keeps the scale cue without the darkness.
@@ -144,6 +135,11 @@ def _add_ground_and_light(spec: mujoco.MjSpec, size: float) -> None:
     light.ambient = [0.12, 0.12, 0.12]
     light.diffuse = [0.48, 0.48, 0.48]
     light.specular = [0.1, 0.1, 0.1]
+
+    # What is above the walls is the room's sky (roqsim.sky): a grey of the ambient above, 0.67, as
+    # bright as a white card lit by that ambient alone. It is backdrop only: MuJoCo's skybox lights
+    # nothing.
+    add_backdrop(spec)
 
 
 #: Wall thickness (m) and height (m; the y walls are _CORNER_INSET lower). Walls are tall enough to

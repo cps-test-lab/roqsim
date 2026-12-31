@@ -106,6 +106,7 @@ import numpy as np
 
 from roqsim.context import SimContext
 from roqsim.plugin import Plugin
+from roqsim.sky import add_backdrop
 from roqsim.surfaces import physical_size, surface_material
 from roqsim.textures import TextureError, UVScaler, resolve_texture
 
@@ -613,6 +614,8 @@ class FloorplanPlugin(Plugin):
         light.diffuse = [float(v) for v in cfg["diffuse"]]
         light.exponent = 0.0  # flat across the cone -> no hotspot
         light.cutoff = float(cfg["cutoff"])
+        # The world's sky behind it: a grey of the ambient above (roqsim.sky), not MuJoCo's black.
+        add_backdrop(spec)
 
     def _placement(self) -> tuple[list[float], list[float]]:
         """``mesh_scale`` as three factors, and ``mesh_pos``: how the mesh's frame sits in the world."""

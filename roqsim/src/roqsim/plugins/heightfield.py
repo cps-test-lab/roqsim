@@ -80,6 +80,7 @@ import numpy as np
 
 from roqsim.context import SimContext
 from roqsim.plugin import Plugin
+from roqsim.sky import add_backdrop
 
 _log = logging.getLogger(__name__)
 
@@ -223,6 +224,8 @@ class HeightfieldPlugin(Plugin):
             light.dir = [0.0, 0.0, -1.0]
             light.ambient = [0.35, 0.35, 0.35]
             light.diffuse = [0.8, 0.8, 0.8]
+        # The world's sky behind it: a grey of its ambient (roqsim.sky), not MuJoCo's black.
+        add_backdrop(spec)
 
         _log.info(
             "heightfield[%s]: %dx%d samples over %.1fx%.1f m, %.2f m of relief (%s)",
