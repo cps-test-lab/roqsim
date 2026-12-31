@@ -39,6 +39,12 @@ A bake is a directory (``<world>.bake/``) committed with the world:
 
 The triangles are those :mod:`.export` makes of each geom, in its order; a renderer re-derives them
 from the world it loads (the fingerprint says whether they still are the same).
+
+A bake may also hold MuJoCo's classic renderer's part:
+
+``<entity>.composed.webp``
+    The entity's texture as the classic renderer draws it (:mod:`.compose`): RGB, lossless WebP,
+    texel for texel what composing it at load gives.
 """
 
 from __future__ import annotations
@@ -83,6 +89,41 @@ class EntityMaps:
     uv: np.ndarray  # (n, 3, 2) float32
     geom: np.ndarray  # (n,) int32
     flip: np.ndarray  # (n,) bool
+
+
+#: The suffix of an entity's composed texture.
+COMPOSED_SUFFIX = ".composed.webp"
+
+
+def composed_file(name: str) -> str:
+    """The file of entity *name*'s composed texture."""
+    return name + COMPOSED_SUFFIX
+
+
+def encode_composed(img: np.ndarray) -> bytes:
+    """A composed texture ``(C, C, 3)`` uint8, rows bottom first, as lossless WebP."""
+    buf = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(img[::-1]), "RGB").save(
+        buf, "WEBP", lossless=True, quality=100, method=4
+    )
+    return buf.getvalue()
+
+
+def read_composed(root: Path, name: str, entry: dict) -> np.ndarray:
+    """Entity *name*'s composed texture, decoded: ``(size, size, 3)`` uint8, rows bottom first, as
+    *entry* (its ``composed`` record) gives its size; a :class:`BakeError` where it cannot be read."""
+    path = Path(root) / entry["file"]
+    if not path.is_file():
+        raise BakeError(f"{path}: missing from the bake")
+    try:
+        with Image.open(path) as img:
+            arr = np.asarray(img if img.mode == "RGB" else img.convert("RGB"), np.uint8)
+    except (OSError, ValueError) as err:
+        raise BakeError(f"{path}: not an image ({err})") from None
+    size = int(entry["size"])
+    if arr.shape != (size, size, 3):
+        raise BakeError(f"{path}: {arr.shape[1]}x{arr.shape[0]}, not {size}x{size}")
+    return np.ascontiguousarray(arr[::-1])
 
 
 def _png_bytes(arr: np.ndarray, mode: str) -> bytes:
@@ -159,17 +200,18 @@ def encode_entity(name: str, maps: EntityMaps) -> tuple[dict[str, bytes], dict]:
     return files, entry
 
 
+def _is_bake_file(path: Path) -> bool:
+    return path.suffix in (".png", ".npz") or path.name.endswith(COMPOSED_SUFFIX)
+
+
 def write(root: Path, meta: dict, files: dict[str, bytes]) -> int:
-    """Write a bake into *root* (replacing what was there); returns its size in bytes."""
+    """Write a bake into *root* (replacing what was there: a light map or composed texture it does not
+    list is removed); returns its size in bytes."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     keep = set(files) | {BAKE_JSON}
     for old in root.iterdir():
-        if (
-            old.is_file()
-            and old.name not in keep
-            and (old.suffix in (".png", ".npz") or old.name == BAKE_JSON)
-        ):
+        if old.is_file() and old.name not in keep and (_is_bake_file(old) or old.name == BAKE_JSON):
             old.unlink()
     total = 0
     for name, data in files.items():

@@ -244,6 +244,41 @@ def test_the_bake_is_kept_beside_the_mjcf_and_reads_back(tmp_path):
             assert (root / f).is_file()
 
 
+def test_a_composed_texture_reads_back_byte_for_byte(tmp_path):
+    from roqsim.bake.store import composed_file, encode_composed, read_composed
+
+    img = np.random.default_rng(3).integers(0, 256, (48, 48, 3), dtype=np.uint8)
+    img[:5] = 0  # the empty texels between islands
+    (tmp_path / composed_file("P")).write_bytes(encode_composed(img))
+    back = read_composed(tmp_path, "P", {"file": composed_file("P"), "size": 48})
+    assert back.tobytes() == img.tobytes()
+
+
+def test_a_composed_texture_of_another_size_or_none_is_said(tmp_path):
+    from roqsim.bake.store import BakeError, composed_file, encode_composed, read_composed
+
+    entry = {"file": composed_file("P"), "size": 32}
+    with pytest.raises(BakeError, match="missing from the bake"):
+        read_composed(tmp_path, "P", entry)
+    (tmp_path / composed_file("P")).write_bytes(encode_composed(np.zeros((16, 16, 3), np.uint8)))
+    with pytest.raises(BakeError, match="16x16, not 32x32"):
+        read_composed(tmp_path, "P", entry)
+    (tmp_path / composed_file("P")).write_bytes(b"not an image")
+    with pytest.raises(BakeError, match="not an image"):
+        read_composed(tmp_path, "P", entry)
+
+
+def test_a_rewritten_bake_keeps_only_the_composed_textures_it_lists(tmp_path):
+    root = tmp_path / "w.bake"
+    write(
+        root, {"format": 1}, {"a.light.png": b"a", "a.composed.webp": b"x", "b.composed.webp": b"y"}
+    )
+    write(root, {"format": 1}, {"a.light.png": b"a", "a.composed.webp": b"x"})
+    assert sorted(p.name for p in root.iterdir()) == ["a.composed.webp", "a.light.png", "bake.json"]
+    write(root, {"format": 1}, {"a.light.png": b"a"})
+    assert sorted(p.name for p in root.iterdir()) == ["a.light.png", "bake.json"]
+
+
 @pytest.mark.parametrize(
     "sky, says",
     [
