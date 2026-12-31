@@ -27,7 +27,7 @@ driven exactly like the other robots (`spawn_robot`, `cmd_vel`/`odom`/`joint_sta
   split per source material to recover colours: whites/greys/blacks + an orange accent) + 17 convex
   `.STL` collision hulls, all MPL-2.0 from the source repo.
 - **Controllers:** `diff_drive` (base) + `agibot_g2_controller` (torso/head/arms/grippers) + `lidar`,
-  wired in `models/agibot_g2.manifest.yaml`. No `torch` needed (analytic controllers).
+  wired in `models/agibot_g2.manifest.yaml`. Analytic controllers, no policy.
 
 > **Known limitation:** welding the swerve steer joints makes G2 a rigid 4-wheel skid-steer, so
 > **in-place rotation is scrub-limited** (~0.2–0.3 of commanded yaw); straight-line/arc driving is

@@ -59,8 +59,11 @@ def test_the_lean_image_leaves_out_exactly_the_packages_that_need_torch(packages
     lean = packages.EXCLUDE["lean"]
     excluded = {name for name, reason in lean.items() if reason in (packages.TORCH, packages.CUDA)}
     assert excluded == needs_torch
-    # The torch extra adds back the CPU-torch ones only; one that needs CUDA stays out of every image.
-    assert set(packages.torch_packages()) == {n for n in excluded if lean[n] == packages.TORCH}
+    # The torch extra adds back the CPU-torch ones and the quadruped; one that needs CUDA stays out of
+    # every image.
+    assert set(packages.torch_packages()) == {
+        n for n in lean if lean[n] in (packages.TORCH, packages.SPOT)
+    }
     for name in excluded - set(packages.torch_packages()):
         assert all(packages.EXCLUDE[image].get(name) == packages.CUDA for image in packages.EXCLUDE)
 
@@ -81,3 +84,18 @@ def test_the_build_time_check_refuses_a_package_left_out(packages, monkeypatch, 
     monkeypatch.setattr(packages.md, "distributions", lambda: installed)
     assert packages.check("ros") == 1
     assert carried[0] in capsys.readouterr().err.replace("-", "_")
+
+
+def test_the_lean_image_leaves_out_the_quadruped_for_its_spot_policy(packages):
+    """Not for a torch requirement -- the package has none -- but for what its Spot policy is: it
+    needs torch, which the lean image lacks, so the robot would only raise there, and it is an NVIDIA
+    asset no image may redistribute."""
+    lean = packages.EXCLUDE["lean"]
+    assert lean["roqsim_quadruped"] == packages.SPOT
+    assert "needs torch" in packages.SPOT and "may not redistribute" in packages.SPOT
+    project = packages.discover()["roqsim_quadruped"]
+    assert not packages.requires(project, "torch")
+    assert any(r.startswith("torch") for r in project["optional-dependencies"]["spot"])
+    # The ROS image carries torch, so it keeps the quadruped; the humanoids are in both.
+    assert "roqsim_quadruped" not in packages.EXCLUDE["ros"]
+    assert "roqsim_humanoid" not in lean

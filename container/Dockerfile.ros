@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # roqsim-ros (full) — ROS 2 Jazzy + nav2 + full MoveIt2 + rviz2, with every roqsim package except
-# those container/packages.py excludes for this image (incl. quadruped/humanoid + CPU-only torch), and
+# those container/packages.py excludes for this image (incl. quadruped/humanoid + CPU-only torch for
+# the Spot policy), and
 # a colcon-built ros2_ws (bridge, nav2 example, navigator actions).
 #
 # The roqsim_* pip packages are installed into the ROS *system* interpreter (via
@@ -84,10 +85,11 @@ ENV PIP_CONSTRAINT=/etc/pip-constraints.txt
 RUN pip install --no-cache-dir --break-system-packages --ignore-installed pip && \
     hash -r && pip --version
 
-# 2) Stable layer: CPU-only PyTorch (no multi-GB CUDA wheels), as the Makefile does before the
-#    torch-dependent editable installs.
+# 2) Stable layer: CPU-only PyTorch (no multi-GB CUDA wheels), as the Makefile does: roqsim_quadruped's
+#    `spot` extra, for the Spot policy, which is TorchScript (roqsim_quadruped/THIRD_PARTY.md). Below
+#    2.16, which has no torch.jit.load (the extra's own bound).
 RUN pip install --no-cache-dir --break-system-packages \
-        torch --index-url https://download.pytorch.org/whl/cpu
+        "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
 
 # 3) Stable layer: third-party runtime deps (mirrors the sub-package pyproject deps; scipy gives the
 #    walker its KD-tree fast path).

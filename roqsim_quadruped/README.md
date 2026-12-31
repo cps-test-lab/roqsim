@@ -75,8 +75,8 @@ reset. The handle's `drive(vx, vy, wz, until=t)` takes a velocity that ends at a
 
 The pretrained policy `spot_policy.pt` comes from NVIDIA's public Isaac asset server. It is
 **downloadable anonymously (no login) but NVIDIA-asset-licensed: local/internal R&D use only, and may
-not be modified or redistributed.** So — unlike the G1's BSD-3 `motion.pt`, which ships in-repo — it
-is **not committed** here. Fetch it once (also wired into `make venv`) with either of:
+not be modified or redistributed.** So — unlike the G1's BSD-3 walk policy, which ships in-repo as ONNX — it
+is **not committed** here, nor converted. Fetch it once (also wired into `make venv`) with either of:
 
 ```
 python -m roqsim_quadruped.policy.fetch_policy          # thin wrapper
@@ -89,8 +89,11 @@ var. If the policy is missing at load time, `spot_locomotion` raises an error po
 
 ## Requirements
 
-Needs `torch` for policy inference (declared in `pyproject.toml`). CPU torch is enough — the policy
-is a small 48→12 MLP evaluated at 50 Hz. The world must set `sim.timestep: 0.002` — Isaac trains Spot
+Running the Spot policy needs torch below 2.16, the optional `spot` extra
+(`pip install 'roqsim_quadruped[spot]'`; `make venv` installs it). CPU torch is enough — the policy is
+a small 48→12 MLP evaluated at 50 Hz. It stays TorchScript, where every other policy in roqsim runs on
+onnxruntime, because its licence forbids modifying it and a conversion is a modification. Without the
+extra the package installs and its models load; `spot_locomotion` fails naming the extra. The world must set `sim.timestep: 0.002` — Isaac trains Spot
 at a 500 Hz sim / 50 Hz policy (decimation 10), and the plugin refuses any other step; see
 `ros2_ws/src/roqsim_nav2_example/worlds/spot_nav2.yaml`.
 

@@ -7,7 +7,7 @@ images with no edit here. Leaving one out takes an entry in ``EXCLUDE`` with its
 Usage (from the repository root, or the directory the sources were copied to)::
 
     python3 container/packages.py lean|ros           # the package directories to install (./<dir>)
-    python3 container/packages.py torch              # the package directories that require torch
+    python3 container/packages.py torch              # the package directories INCLUDE_TORCH_PKGS=1 adds
     python3 container/packages.py lean|ros --check   # exit 1 unless exactly those are installed
 
 Standard library only: it runs in the image before anything of ours is installed.
@@ -28,6 +28,11 @@ PATTERNS = ("roqsim*/pyproject.toml", "scenario_execution_*/pyproject.toml")
 TORCH = "requires torch; the lean image adds it only with INCLUDE_TORCH_PKGS=1"
 GUI = "its tools are tkinter windows a person answers in; the images are headless"
 CUDA = "draws on a CUDA GPU through a CUDA build of torch and gsplat; these images carry CPU torch"
+SPOT = (
+    "its Spot policy needs torch (the `spot` extra), without which it only raises, and is an NVIDIA "
+    "asset the image may not redistribute (roqsim_quadruped/THIRD_PARTY.md); the lean image adds the "
+    "package with torch only with INCLUDE_TORCH_PKGS=1"
+)
 BOSDYN = (
     "depends on Boston Dynamics' proprietary Spot SDK (bosdyn-api); an image carrying it would "
     "redistribute the SDK, whose licence then has to travel with it (roqsim_spot_sdk/THIRD_PARTY.md)"
@@ -35,8 +40,7 @@ BOSDYN = (
 
 EXCLUDE: dict[str, dict[str, str]] = {
     "lean": {
-        "roqsim_humanoid": TORCH,
-        "roqsim_quadruped": TORCH,
+        "roqsim_quadruped": SPOT,
         "roqsim_render_splat": CUDA,
         "roqsim_scene_builder": GUI,
         "roqsim_spot_sdk": BOSDYN,
@@ -67,9 +71,11 @@ def requires(project: dict, dist: str) -> bool:
 
 def torch_packages(root: Path = ROOT) -> list[str]:
     """The packages ``INCLUDE_TORCH_PKGS=1`` adds: those that need torch, except the ones that need
-    a CUDA build of it, which no image carries."""
+    a CUDA build of it, which no image carries, and the quadruped, whose Spot policy needs it."""
     cuda = {name for excluded in EXCLUDE.values() for name, why in excluded.items() if why == CUDA}
-    return [n for n, p in discover(root).items() if requires(p, "torch") and n not in cuda]
+    spot = {name for name, why in EXCLUDE["lean"].items() if why == SPOT}
+    found = discover(root)
+    return [n for n, p in found.items() if (requires(p, "torch") and n not in cuda) or n in spot]
 
 
 def _normalize(dist: str) -> str:
