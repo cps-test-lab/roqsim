@@ -292,6 +292,19 @@ composed texture instead of composing it when all of these hold, and composes it
   world's triangles, normals, UVs, materials and textures, kept as a digest with each texture. So a
   read texture is, texel for texel, the one composing would make.
 
+A bake made before, or with the key off, gains its composed textures without Blender:
+
+.. code-block:: bash
+
+   roqsim bake worlds/building.yaml --compose-only
+
+loads the world as ``roqsim bake`` does, composes every light map from the bake's own maps and the
+world, checks ``max_mb``, and writes only the composed textures and their records in ``bake.json``;
+the light maps and the fingerprint stay byte for byte. It is refused for a world whose
+``store_composed`` is false (the next bake would drop them again), for a bake missing or stale, and
+for a world loaded without some of the bake's geoms: the textures are composed whole, so load the
+world as it was baked (a ``--set`` that keeps what a plugin removes).
+
 The load says once why it composed what it did: a log line (``composed 3 of 239 light maps (...)``)
 and ``composed`` in the ``bake_used`` record (how many were read, how many composed, each reason and
 how many). A texture that cannot be read is composed, with a warning. When nothing is left to

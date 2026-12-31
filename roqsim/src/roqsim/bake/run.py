@@ -5,11 +5,11 @@
 """Bake a world's lighting with Blender's Cycles, once, into the world's own files.
 
     roqsim bake <world.yaml|pkg:world> [--device cpu|cuda|optix|hip|metal] [--jobs N]
-                [--blender PATH] [--work DIR] [--dry-run] [--set key=value ...]
+                [--blender PATH] [--work DIR] [--dry-run] [--compose-only] [--set key=value ...]
 
 The world names how it is baked: its ``baked_lighting`` component (``quality``, ``texels_per_m``,
 ``samples``, ``shrink_unseen``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``,
-``max_mb``, ``path``).
+``max_mb``, ``store_composed``, ``path``).
 This command loads the world exactly as ``roqsim sim`` does, takes from that component the world as it
 loads (its export, lights and fingerprint, :mod:`roqsim.bake.analysis`), hands it to Blender
 (:mod:`roqsim.bake.blender_bake`, ``--jobs`` processes side by side, largest first) and writes the bake
@@ -26,7 +26,8 @@ and exactly once encoded, the passes then kept so that a second run with ``max_m
 encodes them. With the component's ``store_composed``, the bake also keeps each light map's composed
 texture (:func:`roqsim.bake.compose.compose_bake`), composed from the encoded light maps after
 Blender; they count in both judgements, and a bake going on from its passes composes them again,
-without Blender. An entity whose geometry and size are unchanged since the last bake reuses its
+without Blender. ``--compose-only`` gives a fresh bake made without them its composed textures, from
+its light maps and the world, without Blender (:func:`compose_only`). An entity whose geometry and size are unchanged since the last bake reuses its
 lightmap UVs (the slowest step), so a bake after a light or a setting changed path-traces again without laying out again.
 
 Blender's passes are made in a work directory: ``--work DIR``, kept, or without it one in the user's
@@ -85,6 +86,7 @@ from .store import (
     read_entity,
     read_meta,
     size_on_disk,
+    write_composed,
 )
 from .store import write as write_bake
 
@@ -1101,6 +1103,81 @@ def bake(
     }
 
 
+def compose_only(plugin, log=None) -> dict:
+    """Give the world's bake its composed textures (``store_composed``) from its light maps and the
+    world *plugin* (a set-up :class:`~roqsim.plugins.baked_lighting.BakedLightingPlugin`) was loaded
+    into, without Blender: its light maps and fingerprint stay as they are. Refused for a world whose
+    ``store_composed`` is false, for a bake missing, stale or partial (composed whole, as a bake is),
+    and over ``max_mb``; returns the summary ``roqsim bake --compose-only`` prints."""
+    from .compose import ComposeError, compose_bake
+
+    log = log or (lambda msg: print(msg, file=sys.stderr, flush=True))
+    analysis: Analysis = plugin.analysis
+    root: Path = plugin.root
+    if not plugin.config.get("store_composed", False):
+        raise BakeRunError(
+            "--compose-only writes the composed textures a world keeps with store_composed: true, "
+            "and this world's store_composed is false: set it in its baked_lighting component "
+            "(or the next bake drops them again)"
+        )
+    meta = read_meta(root) if root.is_dir() else None
+    if meta is None:
+        raise BakeRunError(f"no bake at {root}: roqsim bake without --compose-only makes one")
+    verdict = fp.compare(meta.get("fingerprint", {}), analysis.fingerprint)
+    if verdict["status"] == "stale":
+        raise BakeRunError(
+            f"the bake at {root} is stale ({'; '.join(verdict['reasons'])}): bake it again, "
+            "without --compose-only"
+        )
+    if verdict["status"] == "partial":
+        raise BakeRunError(
+            f"{len(verdict['missing'])} baked geom(s) are not in the world as it loads "
+            f"({_names(verdict['missing'])}): load it whole, as it was baked (a --set that keeps "
+            "what a plugin removes), to compose its textures"
+        )
+    t0 = time.perf_counter()
+    try:
+        files, records = compose_bake(analysis, root, meta)
+    except ComposeError as err:
+        raise BakeRunError(f"the composed textures cannot be made: {err}") from None
+    seconds = round(time.perf_counter() - t0, 2)
+    composed_bytes = sum(len(b) for b in files.values())
+    sizes = {
+        f: (root / f).stat().st_size for e in meta["entities"].values() for f in e.get("files", [])
+    }
+    total = sum(sizes.values()) + composed_bytes
+    cap = float(plugin.config.get("max_mb", 5.0)) * 1e6
+    if total > cap:
+        largest = sorted(
+            [(len(b), n) for n, b in files.items()] + [(b, n) for n, b in sizes.items()],
+            reverse=True,
+        )[:5]
+        raise BakeRunError(
+            f"the bake would take {total / 1e6:.1f} MB ({composed_bytes / 1e6:.1f} MB of it composed "
+            f"textures), over max_mb {cap / 1e6:g}: largest "
+            + ", ".join(f"{n} {b / 1e6:.2f} MB" for b, n in largest)
+            + ". Raise max_mb on purpose (every rebake adds its size to the history of the "
+            "repository the world is committed in), or keep the composed textures out of the bake "
+            "(store_composed: false)"
+        )
+    entities = {n: {**e, "composed": records[n]} for n, e in meta["entities"].items()}
+    times = {**meta.get("times", {}), "compose_s": seconds}
+    write_composed(
+        root, {**meta, "entities": entities, "times": times, "composed": compose_record()}, files
+    )
+    log(
+        f"roqsim bake: composed {len(records)} light maps into {root} in {_clock(seconds)}, without Blender"
+    )
+    return {
+        "path": str(root),
+        "bytes": size_on_disk(root),
+        "composed_bytes": composed_bytes,
+        "entities": len(records),
+        "times": {"compose_s": seconds},
+        "digest": meta.get("digest"),
+    }
+
+
 def main(argv=None) -> int:
     from ..config import load_config
     from ..engine import Engine
@@ -1148,6 +1225,12 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--dry-run", action="store_true", help="say what would be baked, bake nothing"
     )
+    parser.add_argument(
+        "--compose-only",
+        action="store_true",
+        help="give the world's fresh bake its composed textures (store_composed: true) from its "
+        "light maps and the world, without Blender; the light maps stay as they are",
+    )
     add_override_options(parser)
     args = parser.parse_args(argv)
     target = args.world
@@ -1185,6 +1268,9 @@ def main(argv=None) -> int:
                     }
                 )
             )
+            return 0
+        if args.compose_only:
+            print(json.dumps(compose_only(plugin)))
             return 0
         summary = bake(
             plugin,

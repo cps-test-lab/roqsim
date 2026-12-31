@@ -1652,3 +1652,59 @@ def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
         assert low == pytest.approx(light + rate / run.RATE_SLACK * texels, rel=1e-6)
     finally:
         engine.shutdown()
+
+
+def test_compose_only_adds_the_composed_textures_and_leaves_the_light_maps(
+    fake_blender, tmp_path, monkeypatch, capsys
+):
+    """A bake made without them gains its composed textures without Blender: its light maps and its
+    fingerprint stay byte for byte, and a load then reads what a bake with store_composed holds."""
+    world = write_world(tmp_path)
+    _bake(world, blender=fake_blender())
+    root = tmp_path / "room.bake"
+    before = {p.name: p.read_bytes() for p in root.iterdir() if p.name != "bake.json"}
+    old = json.loads((root / "bake.json").read_text())
+    world = write_world(tmp_path, store_composed=True)
+    monkeypatch.setenv("BLENDER", str(tmp_path / "no-blender"))
+    assert run.main([str(world), "--compose-only"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    after = {p.name: p.read_bytes() for p in root.iterdir() if p.name != "bake.json"}
+    assert {n: b for n, b in after.items() if not n.endswith(".composed.webp")} == before
+    meta = json.loads((root / "bake.json").read_text())
+    assert meta["fingerprint"] == old["fingerprint"] and meta["digest"] == old["digest"]
+    assert summary["composed_bytes"] == sum(
+        len(b) for n, b in after.items() if n.endswith(".composed.webp")
+    )
+    assert meta["bytes"] == sum(len(b) for b in after.values())
+    _, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"] == {"stored": 3, "composed": 0, "why": {}}
+    # And what it wrote is what the bake writes with the key on.
+    composed_only = {n: b for n, b in after.items() if n.endswith(".composed.webp")}
+    _bake(world, blender=fake_blender())
+    rebaked = {p.name: p.read_bytes() for p in root.glob("*.composed.webp")}
+    assert rebaked == composed_only
+
+
+@pytest.mark.parametrize("case", ["key off", "no bake", "stale", "partial"])
+def test_compose_only_refuses_a_world_it_cannot_compose_whole(fake_blender, tmp_path, capsys, case):
+    if case != "no bake":
+        _bake(write_world(tmp_path), blender=fake_blender())
+    world = write_world(tmp_path, store_composed=case != "key off")
+    if case == "stale":
+        xml = (tmp_path / "room.xml").read_text()
+        (tmp_path / "room.xml").write_text(
+            xml.replace(
+                '<body name="P/table" pos="0.5 0.5 0">', '<body name="P/table" pos="0.7 0.5 0">'
+            )
+        )
+    elif case == "partial":
+        world.write_text(world.read_text() + "  - ceiling: {keep: false, above_z: 2.495}\n")
+    says = {
+        "key off": "store_composed is false",
+        "no bake": "no bake at",
+        "stale": "is stale",
+        "partial": "not in the world as it loads",
+    }[case]
+    assert run.main([str(world), "--compose-only"]) == 1
+    assert says in capsys.readouterr().err
+    assert not list((tmp_path / "room.bake").glob("*.composed.webp"))

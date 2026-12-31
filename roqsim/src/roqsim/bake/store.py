@@ -231,6 +231,25 @@ def write(root: Path, meta: dict, files: dict[str, bytes]) -> int:
     return total + len(text.encode())
 
 
+def write_composed(root: Path, meta: dict, files: dict[str, bytes]) -> int:
+    """Write the composed textures *files* into the bake at *root*, and its ``bake.json`` *meta*,
+    leaving its light maps as they are (a composed texture it does not list is removed); returns the
+    bake's size in bytes."""
+    root = Path(root)
+    for old in root.iterdir():
+        if old.is_file() and old.name.endswith(COMPOSED_SUFFIX) and old.name not in files:
+            old.unlink()
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    light = sum(
+        (root / f).stat().st_size for e in meta["entities"].values() for f in e.get("files", [])
+    )
+    meta = {**meta, "bytes": light + sum(len(b) for b in files.values())}
+    text = json.dumps(meta, indent=1, sort_keys=True) + "\n"
+    (root / BAKE_JSON).write_text(text)
+    return size_on_disk(root)
+
+
 def size_on_disk(root: Path) -> int:
     root = Path(root)
     return sum(p.stat().st_size for p in root.iterdir() if p.is_file())
