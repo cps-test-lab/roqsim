@@ -59,8 +59,6 @@ schema)::
       map_cap: 0            # the most any other light map may be across, texels (0: the preset's)
       denoise: true         # Open Image Denoise over the passes
       lights: auto          # auto (fixtures, else MJCF lights, else the default) | a list of lights
-      sky: 20               # a uniform white sky's radiance, W/(m² sr), lighting every face open
-                            #   to it; left out: the rule's (0.0025 with the default light, else 0)
       emitters: []          # lamps no material declares: [{match: glob, strength_w_m2: 20.0}]
       exclude: []           # static geoms (glob on the name) left unbaked, lit live
       occluders: null       # the moving geoms (globs) whose shadow is baked; when not set, what
@@ -129,13 +127,6 @@ class BakedLightingPlugin(Plugin):
             "is split",
         ),
         "lights": Field((str, list), default="auto", doc="auto, or a list of lights"),
-        "sky": Field(
-            float,
-            default=None,
-            minimum=0.0,
-            unit="W/(m² sr)",
-            doc="a uniform white sky's radiance (left out: the rule's, 0.0025 with the default light, else 0)",
-        ),
         "emitters": Field(
             list, default=None, doc="lamps no material declares: [{match, strength_w_m2}]"
         ),
@@ -157,6 +148,12 @@ class BakedLightingPlugin(Plugin):
         from ..bake.settings import CAP_MAX, CAP_MIN, CLASSES
 
         errors = []
+        if "sky" in config:
+            errors.append(
+                "'sky' is not a baked_lighting setting: the bake's sky is the world's ambient "
+                "(roqsim.sky, docs/rendering.rst \"A world's sky\"); set the headlight's or a "
+                "light's ambient instead"
+            )
         for key in ("prop_cap", "map_cap"):
             value = config.get(key) or 0
             if isinstance(value, bool) or not isinstance(value, int):
@@ -229,7 +226,6 @@ class BakedLightingPlugin(Plugin):
                 spec,
                 settings,
                 lights=c.get("lights", "auto"),
-                sky=c.get("sky"),
                 emitters=c.get("emitters") or [],
                 exclude=tuple(c.get("exclude") or ()),
                 occluders=tuple(c["occluders"]) if c.get("occluders") is not None else None,

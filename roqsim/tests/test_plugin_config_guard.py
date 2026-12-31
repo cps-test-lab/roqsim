@@ -62,6 +62,7 @@ REFUSED = {
     ("spawn_model", "pos"): "the pose is stated under 'pose'",
     ("spawn_model", "yaw"): "the pose is stated under 'pose'",
     ("walker", "pos"): "the start is stated under 'pose'",
+    ("baked_lighting", "sky"): "the bake's sky is the world's ambient",
 }
 
 #: Keys a plugin writes into its own config at load and reads back, which no world writes.

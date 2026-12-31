@@ -139,8 +139,8 @@ of ``mjcf-to-world``. The empty room's sky is 0.67, and MuJoCo's default headlig
 
 **MuJoCo's classic renderer lights with the ambient as it is.** The ambient is not a light that
 anything occludes: it brightens every face alike, the inside of a box as much as its outside, and it
-throws no shadow. Only the lamps throw shadows. A renderer that traces light occludes the sky as
-daylight is occluded, so an open face is lit by it and a closed one is not.
+throws no shadow. Only the lamps throw shadows. The bake and a renderer that traces light occlude the
+sky as daylight is occluded, so an open face is lit by it and a closed one is not.
 
 **Its backdrop is the sky's grey.** What MuJoCo draws where no geometry is, is a skybox of
 ``min(sky, 1)`` in each channel: a white face open to a uniform sky has the sky's own radiance, so
@@ -175,6 +175,10 @@ of it, over what a face straight under a lamp of ``diffuse`` 1 receives:
      - a dome light of 1000 cd/m²: pi x 1000 lx on an open face
      - 3000 lx
      - pi / 3, about 1.05
+   * - The bake (:doc:`baked_lighting`)
+     - a white sky of 1 W/(m² sr): pi W/m² on an open face
+     - 3 W/m²
+     - pi / 3
 
 The two agree to within 5 %, so neither is corrected. The photometric scale and the ratio are
 :data:`roqsim.sky.LAMP_LUX`, :data:`roqsim.sky.DOME_NITS` and :data:`roqsim.sky.SKY_TO_LAMP`.

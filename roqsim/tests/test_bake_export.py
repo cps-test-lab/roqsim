@@ -14,7 +14,10 @@ import pytest
 
 from roqsim.bake import fingerprint as fp
 from roqsim.bake.analysis import analyse
+from roqsim.bake.lights import SUN_PER_DIFFUSE, lamp_power_w
 from roqsim.bake.settings import PRESETS, settings_for
+from roqsim.sky import SKY_RADIANCE
+from roqsim.sky import sky as world_sky
 
 PANEL = '<geom name="light_panel" type="box" size="0.3 0.3 0.01" pos="0 0 2.48" material="glow"/>'
 LAMP = '<light name="lamp" pos="0 0 2.4" dir="0 0 -1" diffuse="0.5 0.5 0.5" cutoff="90"/>'
@@ -181,24 +184,42 @@ def test_an_explicit_lights_list_replaces_the_declared_ones():
     assert a.light["rule"] == "explicit" and a.light["lights"] == lights
 
 
-def test_sky_given_replaces_the_rules_and_makes_the_bake_stale():
+def test_the_bakes_sky_is_the_worlds_ambient_whatever_the_rule():
     lights = [{"type": "sun", "dir": [0, 0, -1], "strength": 2.0}]
-    ruled = analysed(room(panel=False), lights=lights)
-    assert ruled.light["sky"] == 0.0 and not ruled.light["sky_given"]
-    lit = analysed(room(panel=False), lights=lights, sky=0.4)
-    assert lit.light["sky"] == 0.4 and lit.light["sky_given"]
-    assert fp.compare(ruled.fingerprint, lit.fingerprint)["status"] == "stale"
-    # Given as the rule has it, the bake made without the key stays fresh.
-    default = analysed(room(panel=False, lamp=False))
-    same = analysed(room(panel=False, lamp=False), sky=default.light["sky"])
-    assert fp.compare(default.fingerprint, same.fingerprint)["status"] == "fresh"
+    for kwargs, xml, rule in (
+        ({}, room(), "fixtures"),
+        ({}, room(panel=False), "mjcf_lights"),
+        ({"lights": lights}, room(panel=False), "explicit"),
+        ({}, room(panel=False, lamp=False), "default"),
+    ):
+        a = analysed(xml, **kwargs)
+        assert a.light["rule"] == rule
+        # MuJoCo's default headlight: ambient 0.1, diffuse 0.4; the lamp has no ambient.
+        assert a.light["ambient"] == pytest.approx(world_sky(mujoco.MjModel.from_xml_string(xml)))
+        assert a.light["ambient"] == pytest.approx(0.5)
+        assert a.light["sky"] == pytest.approx(SKY_RADIANCE * 0.5)
+        assert a.fingerprint["lights"]["sky"] == pytest.approx(SKY_RADIANCE * 0.5, abs=1e-4)
 
 
-def test_a_bake_given_the_sky_of_0_05_stays_fresh():
-    """A sky given is recorded as it is, and compared as it is."""
-    given = analysed(room(panel=False, lamp=False), sky=0.05)
-    assert given.fingerprint["lights"]["sky"] == 0.05
-    assert fp.compare(given.fingerprint, given.fingerprint)["status"] == "fresh"
+def test_a_changed_ambient_makes_the_bake_stale():
+    before = analysed(room(panel=False))
+    brighter = room(panel=False).replace(
+        "<worldbody>", '<visual><headlight ambient="0.3 0.3 0.3"/></visual><worldbody>', 1
+    )
+    after = analysed(brighter)
+    assert after.light["ambient"] == pytest.approx(0.7)
+    v = fp.compare(before.fingerprint, after.fingerprint)
+    assert v["status"] == "stale" and any("lights" in r for r in v["reasons"])
+
+
+@pytest.mark.parametrize(("z", "height"), [(2.4, 2.4), (6.0, 6.0), (0.5, 1.0)])
+def test_a_lamp_gives_the_face_under_it_what_a_sun_of_its_diffuse_gives(z, height):
+    lamp = f'<light name="lamp" pos="0 0 {z}" dir="0 0 -1" diffuse="0.5 0.5 0.5" cutoff="90"/>'
+    a = analysed(room(panel=False, lamp=False, extra=lamp))
+    (light,) = a.light["lights"]
+    # A point light of P watts gives P / (4 pi h²) W/m² at h metres: the sun's 3 W/m² per diffuse.
+    assert light["power_w"] / (4 * np.pi * height**2) == pytest.approx(SUN_PER_DIFFUSE * 0.5)
+    assert light["power_w"] == pytest.approx(lamp_power_w(0.5, z))
 
 
 # -- the fingerprint --------------------------------------------------------------------------------
@@ -486,8 +507,8 @@ def test_two_faces_facing_away_a_gap_apart_are_not_one_sheet():
 
 
 def test_a_record_of_another_sky_is_stale_whatever_its_value():
-    """No record is read as another: one of sky 0.05 with the default light is stale against the
-    default's 0.0025, as any other sky is."""
+    """No record is read as another: one of sky 0.05 or 0.2 is stale against the world's, as any
+    other sky is."""
     now = analysed(room(panel=False, lamp=False))
     for sky in (0.05, 0.2):
         before = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": sky}}

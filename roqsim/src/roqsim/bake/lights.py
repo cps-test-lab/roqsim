@@ -15,12 +15,19 @@ records which (``rule``):
 2. **the MJCF lights** -- each ``<light>``: a point light, a spot (its ``cutoff``; 90 degrees or more is
    a point), a directional one as a sun; its power in proportion to its ``diffuse``;
 3. **the default**, for a world that declares neither: one area light the size of the static
-   geometry's footprint, :data:`DEFAULT_BELOW_TOP` under its highest point, facing down, and a dim
-   uniform sky (:data:`DEFAULT_SKY`), as an overcast skylight would light a room without a lamp.
+   geometry's footprint, :data:`DEFAULT_BELOW_TOP` under its highest point, facing down.
 
-The sky is the rule's (:data:`DEFAULT_SKY` with the default light, else none) unless ``sky`` gives
-its radiance: a uniform white sky lights every face open to it, as an environment's dome light does;
-a face open to all of it receives pi times its radiance (W/m²).
+**The sky is the world's, whatever the rule** (:mod:`roqsim.sky`): a uniform white sky of radiance
+:data:`~roqsim.sky.SKY_RADIANCE` times the world's sky -- its headlight's ambient and diffuse and its
+lights' ambient -- lights every face open to it, as daylight does. A face open to all of it receives
+pi times its radiance (W/m²), so an open face gets :data:`~roqsim.sky.SKY_TO_LAMP` times what a lamp
+of ``diffuse`` 1 gives a face straight under it, the ratio a physically based renderer draws.
+
+**A lamp gives the face under it what a sun of its ``diffuse`` gives**, at the lamp's height above
+the world's origin (at least 1 m, :data:`MIN_LAMP_HEIGHT`): a point or spot light of ``diffuse`` D
+at height h is ``LAMP_W_M2 * D * 4 pi h²`` watts, which is :data:`~roqsim.sky.LAMP_W_M2` W/m² per
+unit of D on the floor beneath it, as a physically based renderer scales it. The sky then stands to
+every lamp at the same ratio, wherever it hangs.
 
 ``emitters`` adds light sources no material declares, by geom name (fnmatch): the world's own lamps
 drawn without emission (a photographer's LED panel). An ``emitters`` entry also sets the strength of a
@@ -40,6 +47,8 @@ import mujoco
 import numpy as np
 
 from ..schema import finite
+from ..sky import LAMP_W_M2, SKY_RADIANCE
+from ..sky import sky as world_sky
 from .export import geom_key, is_static, resolved_rgba
 
 #: A material at least this emissive is a light source (a ceiling panel drawn glowing is 1; a ceiling's
@@ -47,15 +56,14 @@ from .export import geom_key, is_static, resolved_rgba
 FIXTURE_EMISSION = 0.5
 #: A fixture's radiant exitance in the bake (W/m²): a 60 W panel of 1.2 x 0.6 m.
 FIXTURE_W_M2 = 83.0
-#: A point or spot light of diffuse 1, in watts.
-POINT_W_PER_DIFFUSE = 300.0
-#: A directional light of diffuse 1, as a sun's strength (W/m²).
-SUN_PER_DIFFUSE = 3.0
+#: A directional light of diffuse 1, as a sun's strength (W/m²): the lamp scale of roqsim.sky.
+SUN_PER_DIFFUSE = LAMP_W_M2
+#: The least height (m) a point or spot light is scaled at: one nearer the origin is as bright as at 1 m.
+MIN_LAMP_HEIGHT = 1.0
 #: The default light's distance under the top of the static geometry, in metres.
 DEFAULT_BELOW_TOP = 0.1
-#: The default light's radiant exitance (W/m²) and the sky's radiance.
+#: The default light's radiant exitance (W/m²).
 DEFAULT_W_M2 = 40.0
-DEFAULT_SKY = 0.0025
 
 LIGHT_TYPES = ("area", "point", "spot", "sun")
 
@@ -142,7 +150,7 @@ def model_lights(m: mujoco.MjModel, d: mujoco.MjData) -> list[dict]:
         light = {
             "name": name,
             "pos": pos,
-            "power_w": POINT_W_PER_DIFFUSE * diffuse,
+            "power_w": lamp_power_w(diffuse, pos[2]),
             "colour": colour,
         }
         if ltype == int(T.mjLIGHT_SPOT) and cutoff < 90.0:
@@ -152,8 +160,15 @@ def model_lights(m: mujoco.MjModel, d: mujoco.MjData) -> list[dict]:
     return out
 
 
-def default_lights(bounds) -> tuple[list[dict], float]:
-    """Rule 3: the area light over the static footprint, and the sky's radiance."""
+def lamp_power_w(diffuse: float, height: float) -> float:
+    """The power (W) of a point or spot light of *diffuse* at *height* m above the world's origin:
+    what gives the face under it :data:`SUN_PER_DIFFUSE` W/m² per unit of *diffuse*."""
+    h = max(float(height), MIN_LAMP_HEIGHT)
+    return SUN_PER_DIFFUSE * float(diffuse) * 4.0 * math.pi * h * h
+
+
+def default_lights(bounds) -> list[dict]:
+    """Rule 3: the area light over the static footprint."""
     lo, hi = np.asarray(bounds[0], float), np.asarray(bounds[1], float)
     size = np.maximum(hi[:2] - lo[:2], 0.5)
     centre = (lo[:2] + hi[:2]) / 2
@@ -171,7 +186,7 @@ def default_lights(bounds) -> tuple[list[dict], float]:
         "power_w": DEFAULT_W_M2 * float(size[0] * size[1]),
         "colour": [1.0, 1.0, 1.0],
     }
-    return [light], DEFAULT_SKY
+    return [light]
 
 
 def check_lights(lights: list) -> list[str]:
@@ -255,16 +270,13 @@ _TYPE_KEYS = {
 _LIGHT_OTHER_KEYS = ("type", "name")
 
 
-def resolve(
-    m: mujoco.MjModel, d: mujoco.MjData, lights, sources: list[dict], bounds, sky=None
-) -> dict:
-    """The bake's light: ``{"rule", "lights", "sky", "sky_given", "emitters", "stand_ins"}``. *sky*,
-    when given, is the sky's radiance in W/(m² sr) in place of the rule's, and ``sky_given`` says
-    whether it was."""
+def resolve(m: mujoco.MjModel, d: mujoco.MjData, lights, sources: list[dict], bounds) -> dict:
+    """The bake's light: ``{"rule", "lights", "sky", "ambient", "emitters", "stand_ins"}``.
+    ``ambient`` is the world's sky (:func:`roqsim.sky.sky`) and ``sky`` the radiance in W/(m² sr)
+    the bake's white sky has for it."""
     light = _by_rule(m, d, lights, sources, bounds)
-    light["sky_given"] = sky is not None
-    if sky is not None:
-        light["sky"] = float(sky)
+    light["ambient"] = world_sky(m)
+    light["sky"] = SKY_RADIANCE * light["ambient"]
     return light
 
 
@@ -275,7 +287,6 @@ def _by_rule(m, d, lights, sources, bounds) -> dict:
         return {
             "rule": "explicit",
             "lights": [dict(x) for x in lights],
-            "sky": 0.0,
             "emitters": sources,
             "stand_ins": [x["name"] for x in declared],
         }
@@ -283,7 +294,6 @@ def _by_rule(m, d, lights, sources, bounds) -> dict:
         return {
             "rule": "fixtures",
             "lights": [],
-            "sky": 0.0,
             "emitters": sources,
             "stand_ins": [x["name"] for x in declared],
         }
@@ -291,12 +301,15 @@ def _by_rule(m, d, lights, sources, bounds) -> dict:
         return {
             "rule": "mjcf_lights",
             "lights": declared,
-            "sky": 0.0,
             "emitters": sources,
             "stand_ins": [],
         }
-    default, sky = default_lights(bounds)
-    return {"rule": "default", "lights": default, "sky": sky, "emitters": sources, "stand_ins": []}
+    return {
+        "rule": "default",
+        "lights": default_lights(bounds),
+        "emitters": sources,
+        "stand_ins": [],
+    }
 
 
 def rounded(value, digits: int = 4):
