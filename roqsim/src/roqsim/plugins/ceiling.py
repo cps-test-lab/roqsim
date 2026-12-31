@@ -110,7 +110,7 @@ class CeilingPlugin(Plugin):
                 ceiling_names.add(nm)
 
         if not ceiling_names:
-            _log.info("ceiling: nothing above z=%.2f m to remove", above_z)
+            _log.info("ceiling: nothing above z=%.2f m is left to remove", above_z)
             return
 
         # Delete the ceiling geoms, remembering their meshes so we can drop the ones nothing else uses.
