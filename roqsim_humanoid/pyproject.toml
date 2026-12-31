@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# onnx builds the small models the policy loader's tests run.
+# onnx builds the small models the policy loader's and the exporter's tests run.
 test = ["pytest>=7.0", "onnx>=1.16"]
 
 # Humanoid controller plugins, registered into the shared roqsim.plugins group. lidar comes from
