@@ -328,6 +328,15 @@ class BakedLightingPlugin(Plugin):
             )
             return
         self.compose_stats = stats
+        made = stats["composed"]
+        if made["composed"] and made["why"]:
+            log.info(
+                "%s: composed %d of %d light maps (%s)",
+                self.address,
+                made["composed"],
+                made["stored"] + made["composed"],
+                "; ".join(f"{why}: {n}" for why, n in made["why"].items()),
+            )
         if verdict["status"] == "partial":
             raise_condition(
                 ctx,
@@ -352,5 +361,6 @@ class BakedLightingPlugin(Plugin):
                 "compose_seconds": stats["seconds"],
                 "geoms": stats["geoms"],
                 "cache": stats["cache"],
+                "composed": stats["composed"],
             },
         )

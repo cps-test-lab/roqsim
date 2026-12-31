@@ -263,6 +263,25 @@ same world reads them back instead. The entry is keyed on a hash of every input 
 reads -- every file of the bake, each entity's triangles, UVs and materials, the textures they name,
 and roqsim's own code that composes it -- so a change to any of them composes again; ``cache: false`` composes every time and keeps nothing.
 
+A bake may also hold the composed textures themselves, one lossless WebP per light map
+(``<entity>.composed.webp``, ``python -m pydoc roqsim.bake.store``). A load reads a light map's
+composed texture instead of composing it when all of these hold, and composes it otherwise:
+
+- the bake is fresh, or partial (as for drawing it at all);
+- its textures were composed by this roqsim's composition (``COMPOSE_VERSION`` in
+  ``roqsim.bake.compose``, raised with every change that changes a texel) for the run-time rig and
+  composition constants as they are;
+- every geom of the light map is in the world (a light map that lost some, such as walls sharing a
+  map with a removed ceiling, composes; one that lost all is not drawn);
+- what its composition reads is what it read then: its light map's files, the exposure, and the
+  world's triangles, normals, UVs, materials and textures, kept as a digest with each texture. So a
+  read texture is, texel for texel, the one composing would make.
+
+The load says once why it composed what it did: a log line (``composed 3 of 239 light maps (...)``)
+and ``composed`` in the ``bake_used`` record (how many were read, how many composed, each reason and
+how many). A texture that cannot be read is composed, with a warning. When nothing is left to
+compose, the user's cache is neither read nor written (``cache: unused`` in the record).
+
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not
 declare it draws the bake (``baked_lighting`` in ``roqsim renderers describe``) is refused when the
 world loads, as its images would light the bake a second time: choose ``renderer: mujoco`` for it, or

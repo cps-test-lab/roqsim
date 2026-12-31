@@ -1251,3 +1251,186 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
     assert digests() == base
     brighter = digests({**meta, "exposure": 1.31})
     assert all(brighter[k] != base[k] for k in base)
+
+
+def _store_composed(world, root):
+    """Keep every entity's composed texture in the bake at *root*, as ``roqsim bake`` does with
+    ``store_composed``: composed from the world as it loads to be baked."""
+    from roqsim.bake.compose import compose_bake, compose_record
+    from roqsim.plugins.baked_lighting import BAKING, BakedLightingPlugin
+
+    engine = Engine(load_config(str(world)), preview=True)
+    engine.ctx.blackboard.set(BAKING, True)
+    try:
+        engine.setup()
+        (plugin,) = [p for p in engine.plugins if isinstance(p, BakedLightingPlugin)]
+        meta = read_meta(root)
+        files, records = compose_bake(plugin.analysis, root, meta)
+    finally:
+        engine.shutdown()
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    for name, record in records.items():
+        meta["entities"][name]["composed"] = record
+    meta["composed"] = compose_record()
+    (root / "bake.json").write_text(json.dumps(meta))
+    return meta
+
+
+def _loaded_stats(world, cache=True):
+    from test_assets import model_signature
+
+    engine = loaded(world, components={"baked_lighting": {"cache": cache}})
+    try:
+        assert codes(engine)[-1] == "bake_used"
+        stats = _bake_stats(engine)
+        assert engine.ctx.conditions[-1]["details"]["composed"] == stats["composed"]
+        return model_signature(engine.ctx.model), stats
+    finally:
+        engine.shutdown()
+
+
+def _not_composing(monkeypatch):
+    from roqsim.bake import compose as compose_module
+
+    def composing(*args, **kwargs):
+        raise AssertionError("composed although the bake holds it")
+
+    monkeypatch.setattr(compose_module, "compose_entity", composing)
+    monkeypatch.setattr(compose_module, "read_light", composing)
+
+
+def test_a_stored_bake_draws_the_model_composing_draws(tmp_path, monkeypatch):
+    """A bake that holds its composed textures draws, texture for texture and mesh for mesh, the
+    model composing it draws, and decodes no light map."""
+    world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
+    root = _uneven_bake(world)
+    want, stats = _loaded_stats(world, cache=False)
+    assert stats["composed"] == {
+        "stored": 0,
+        "composed": len(stats["entities"]),
+        "why": {"the bake holds no composed textures": len(stats["entities"])},
+    }
+    _store_composed(world, root)
+    _not_composing(monkeypatch)
+    got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"] == {"stored": len(stats["entities"]), "composed": 0, "why": {}}
+
+
+def test_a_stored_bake_neither_reads_nor_writes_the_cache(tmp_path, monkeypatch):
+    from roqsim.bake import compose_cache
+
+    world = write_world(tmp_path)
+    _store_composed(world, synthetic_bake(world, light=0.8))
+
+    def keying(*args, **kwargs):
+        raise AssertionError("keyed the cache with nothing to compose")
+
+    monkeypatch.setattr(compose_cache, "key", keying)
+    _not_composing(monkeypatch)
+    assert _loaded_stats(world)[1]["cache"] == "unused"
+    assert not compose_cache.default_dir().exists()
+
+
+@pytest.mark.parametrize("change", ["version", "rig"])
+def test_a_bake_composed_by_another_version_or_for_another_rig_composes_and_says_so_once(
+    tmp_path, monkeypatch, caplog, change
+):
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    want, _ = _loaded_stats(world, cache=False)
+    meta = _store_composed(world, root)
+    if change == "version":
+        monkeypatch.setattr(compose_module, "COMPOSE_VERSION", compose_module.COMPOSE_VERSION + 1)
+        why = "composed by version 1, this roqsim composes version 2"
+    else:
+        meta["composed"]["constants"]["rig"]["key"]["diffuse"] += 0.1
+        (root / "bake.json").write_text(json.dumps(meta))
+        why = "composed for another rig or composition"
+    with caplog.at_level("INFO", logger="roqsim.plugins.baked_lighting"):
+        got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    n = len(stats["entities"])
+    assert stats["composed"]["stored"] == 0 and stats["composed"]["composed"] == n
+    ((reason, count),) = stats["composed"]["why"].items()
+    assert why in reason and count == n
+    said = [r.getMessage() for r in caplog.records if "light maps (" in r.getMessage()]
+    assert len(said) == 1 and why in said[0] and f"composed {n} of {n}" in said[0]
+
+
+def test_an_entity_whose_light_map_changed_since_it_was_composed_composes_alone(
+    tmp_path, monkeypatch
+):
+    """A composed texture is read only where what it was composed from is still there: a light map
+    changed after it (as a bake edited by hand leaves it) composes that entity, and only it."""
+    from PIL import Image
+
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    _store_composed(world, root)
+    light = root / "P.light.png"
+    img = Image.open(light)
+    img.putpixel((0, 0), img.getpixel((0, 0)) ^ 1)
+    img.save(light)
+    composed = []
+    real = compose_module.compose_entity
+
+    def counting(*args, **kwargs):
+        composed.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(compose_module, "compose_entity", counting)
+    _, stats = _loaded_stats(world, cache=False)
+    assert stats["composed"]["composed"] == 1 == len(composed)
+    assert stats["composed"]["why"] == {
+        "what a light map is composed from changed since the bake": 1
+    }
+
+
+def test_an_entity_missing_some_geoms_composes_and_the_rest_are_read(tmp_path):
+    """A world drawn with its ceiling removed: the light map the ceiling shares with the walls is
+    composed (its emission and padding are those of what is left), the others are read, and the
+    model is the one composing it all draws."""
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    whole = world.read_text()
+    without_ceiling = whole + "  - ceiling: {keep: false, above_z: 2.495}\n"
+    world.write_text(without_ceiling)
+    want, _ = _loaded_stats(world, cache=False)
+    world.write_text(whole)
+    _store_composed(world, root)
+    world.write_text(without_ceiling)
+    got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"]["stored"] >= 1 and stats["composed"]["composed"] == 1
+    assert stats["composed"]["why"] == {"some geoms of the light map are not in the world": 1}
+
+
+def test_an_unreadable_composed_texture_composes_with_a_warning(tmp_path, caplog):
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    want, _ = _loaded_stats(world, cache=False)
+    _store_composed(world, root)
+    (root / "P.composed.webp").write_bytes(b"not an image")
+    with caplog.at_level("WARNING", logger="roqsim.bake.compose"):
+        got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"]["why"] == {"a composed texture cannot be read": 1}
+    assert "P.composed.webp: not an image" in caplog.text
+
+
+def test_a_bake_made_before_loads_as_today(tmp_path):
+    """A bake without composed textures composes every light map and keeps the pages in the user's
+    cache, as before."""
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    assert "composed" not in read_meta(root)
+    first, stats = _loaded_stats(world)
+    assert stats["cache"] == "miss" and stats["composed"]["stored"] == 0
+    second, stats = _loaded_stats(world)
+    assert stats["cache"] == "hit" and second == first

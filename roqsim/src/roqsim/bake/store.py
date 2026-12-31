@@ -45,6 +45,14 @@ A bake may also hold MuJoCo's classic renderer's part:
 ``<entity>.composed.webp``
     The entity's texture as the classic renderer draws it (:mod:`.compose`): RGB, lossless WebP,
     texel for texel what composing it at load gives.
+
+``bake.json``'s ``composed``
+    ``version`` (:data:`roqsim.bake.compose.COMPOSE_VERSION`) and ``constants`` (what shapes a
+    composition, the run-time rig among them, :func:`roqsim.bake.compose.composed_constants`); and per
+    entity, ``entities.<entity>.composed``: ``file``, ``size``, ``upscale``, ``emission``,
+    ``clipped_share`` and ``inputs`` (a digest of everything its composition read,
+    :func:`roqsim.bake.compose_cache.entity_digest`). A load reads an entity's composed texture only
+    where all of them still fit (:func:`roqsim.bake.compose.from_store`), and composes it elsewhere.
 """
 
 from __future__ import annotations

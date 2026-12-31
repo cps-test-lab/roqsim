@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""MuJoCo's classic renderer's part of a bake: what it draws, composed in memory when the world loads.
+"""MuJoCo's classic renderer's part of a bake: what it draws, read from the bake where it holds it, else
+composed in memory when the world loads.
 
 The classic renderer applies one texture per material, and lights it again. So per baked entity the
 light map (:mod:`.store`) is multiplied by the model's own surface colour (its material's colour times
@@ -10,6 +11,10 @@ its texture, read through the geom's own UVs) and divided by the run-time rig's 
 normal (:func:`roqsim.bake.settings.rig_light`): MuJoCo multiplies it back and draws the bake. Where an
 entity's texture carries more detail than its light map, the composed texture is finer (up to
 :data:`MAX_UPSCALE` and :data:`MAX_TEXTURE`), the light resampled to it.
+
+A bake may hold each entity's composed texture (:mod:`.store`, :func:`compose_bake`); a load reads it
+instead of composing it wherever it was composed by this :data:`COMPOSE_VERSION`, for this rig, from
+what the world still is (:func:`from_store`), and composes the rest.
 
 The composed textures are packed as tiles onto a few atlas pages (:func:`pack`), and the entities of
 one page whose emission (quantised to :data:`EMISSION_STEP`) is the same share one material. MuJoCo's
@@ -39,6 +44,7 @@ What the spec gets, per baked geom:
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import time
@@ -57,12 +63,17 @@ from .store import (
     BakeError,
     EntityMaps,
     Layout,
+    composed_file,
+    encode_composed,
     linear_to_srgb,
+    read_composed,
     read_layout,
     read_light,
     resize,
     srgb_to_linear,
 )
+
+log = logging.getLogger(__name__)
 
 #: The version of what :func:`compose_entity` makes of its inputs, kept with a bake's composed
 #: textures (:mod:`.store`). Raised by every change that changes a composed texel: a bake composed by
@@ -618,6 +629,132 @@ def _atlas(tiles: dict):
     return places, page_dims, atlases
 
 
+def composed_constants() -> dict:
+    """What shapes a composition beyond its inputs (the run-time rig among them), as ``bake.json``
+    keeps it with the composed textures."""
+    return json.loads(json.dumps(_constants()))
+
+
+def from_store(jobs: list, root: Path, meta: dict, export) -> tuple[dict, dict]:
+    """Which of *jobs* (:func:`match`) draw the composed texture the bake at *root* holds:
+    ``({name: its composed record}, {name: why not})``. One does where the bake's textures were composed
+    by this :data:`COMPOSE_VERSION` for this rig and these constants, the entity is in the world whole,
+    and what its composition reads is what it read then (:func:`.compose_cache.entity_digest`). Only
+    the light maps' files are read, none is decoded."""
+    record = meta.get("composed")
+    names = [job[0] for job in jobs]
+    if not record:
+        return {}, dict.fromkeys(names, "the bake holds no composed textures")
+    if record.get("version") != COMPOSE_VERSION:
+        why = (
+            f"its textures were composed by version {record.get('version')}, this roqsim composes "
+            f"version {COMPOSE_VERSION}"
+        )
+        return {}, dict.fromkeys(names, why)
+    if record.get("constants") != composed_constants():
+        return {}, dict.fromkeys(names, "its textures were composed for another rig or composition")
+    digest = compose_cache.texture_digests(export.textures)
+
+    def check(job):
+        ename, *_, keep, _present = job
+        entry = meta["entities"][ename].get("composed")
+        if entry is None:
+            return "it holds no composed texture for the light map"
+        if not keep.all():
+            return "some geoms of the light map are not in the world"
+        try:
+            inputs = compose_cache.entity_digest(job, root, meta, export.materials, digest)
+        except OSError as err:
+            return f"a light map cannot be read ({err})"
+        if inputs != entry.get("inputs"):
+            return "what a light map is composed from changed since the bake"
+        return None
+
+    use, why = {}, {}
+    threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        for job, reason in zip(jobs, pool.map(check, jobs), strict=True):
+            if reason is None:
+                use[job[0]] = meta["entities"][job[0]]["composed"]
+            else:
+                why[job[0]] = reason
+    return use, why
+
+
+def _read_stored(root: Path, use: dict) -> tuple[dict, dict]:
+    """The composed textures *use* names (:func:`from_store`), decoded side by side: ``({name:
+    (texture, emission, info)}, {name: why it is composed instead})``. One that cannot be read is
+    said with a warning and composed."""
+
+    def read(item):
+        ename, entry = item
+        t0 = time.perf_counter()
+        try:
+            img = read_composed(root, ename, entry)
+        except BakeError as err:
+            return ename, None, str(err)
+        info = {k: entry[k] for k in ("size", "upscale", "clipped_share")}
+        info["seconds"] = round(time.perf_counter() - t0, 3)
+        return ename, (img, float(entry["emission"]), info), None
+
+    tiles, why = {}, {}
+    threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        for ename, tile, err in pool.map(read, use.items()):
+            if tile is None:
+                log.warning("%s: composing it instead", err)
+                why[ename] = "a composed texture cannot be read"
+            else:
+                tiles[ename] = tile
+    return tiles, why
+
+
+def compose_bake(analysis: Analysis, root: Path, meta: dict, progress=None) -> tuple[dict, dict]:
+    """Every entity of the bake at *root* (its ``bake.json`` *meta*) composed from the world it was
+    baked from (*analysis*), as a bake keeps it: ``(files, records)``, each
+    entity's ``<entity>.composed.webp`` and its ``composed`` record (:mod:`.store`). The record of the
+    whole is ``{"version": COMPOSE_VERSION, "constants": composed_constants()}``. A world that lacks
+    any of the bake's geoms raises :class:`ComposeError`: what is composed for the bake is composed
+    whole."""
+    missing: list = []
+    jobs = match(analysis, root, meta, missing)
+    absent = sorted(set(meta["entities"]) - {job[0] for job in jobs})
+    if missing or absent or not all(job[4].all() for job in jobs):
+        raise ComposeError(
+            f"{len(missing)} baked geom(s) are not in the world ({', '.join(missing[:4])}): the "
+            "composed textures are made with the whole world the bake was made from"
+        )
+    export = analysis.export
+    tiles = compose_tiles(jobs, root, meta, export, progress)
+    digest = compose_cache.texture_digests(export.textures)
+
+    def one(job):
+        ename = job[0]
+        img, emission, info = tiles[ename]
+        record = {
+            "file": composed_file(ename),
+            "size": int(img.shape[0]),
+            "upscale": int(info["upscale"]),
+            "emission": float(emission),
+            "clipped_share": float(info["clipped_share"]),
+            "inputs": compose_cache.entity_digest(job, root, meta, export.materials, digest),
+        }
+        return ename, encode_composed(img), record
+
+    files, records = {}, {}
+    threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        for ename, data, record in pool.map(one, jobs):
+            files[record["file"]] = data
+            records[ename] = record
+    return files, records
+
+
+def compose_record() -> dict:
+    """``bake.json``'s ``composed``: what the composed textures were composed by and for."""
+    return {"version": COMPOSE_VERSION, "constants": composed_constants()}
+
+
 def compose(
     spec: mujoco.MjSpec,
     analysis: Analysis,
@@ -632,10 +769,13 @@ def compose(
 ) -> dict:
     """Draw the bake at *root* (its ``bake.json`` *meta*) into *spec*. *analysis* is the world as it
     loads (:func:`roqsim.bake.analysis.analyse_spec`), *d* its data at the pose analysed. Returns what
-    was composed and what it cost. With *cache_dir*, the atlas pages are loaded from the entry of
-    the same inputs there, else composed and kept there (:mod:`.compose_cache`); ``cache`` in what
-    is returned says which (``hit``, ``miss``, ``off``). *progress*, when given, is called with the
-    number of entities composed and their total as each one is done."""
+    was composed and what it cost. An entity whose composed texture the bake holds and may draw
+    (:func:`from_store`) reads it; ``composed`` in what is returned counts those ``stored`` and those
+    ``composed``, and says ``why`` the others were (each reason and how many). With *cache_dir*, when
+    any is to be composed, the atlas pages are loaded from the entry of the same inputs there, else
+    composed and kept there (:mod:`.compose_cache`); ``cache`` in what is returned says which (``hit``,
+    ``miss``, ``off``, or ``unused`` when every texture was read from the bake). *progress*, when
+    given, is called with the number of entities composed and their total as each one is done."""
     t0 = time.perf_counter()
     export = analysis.export
     by_key = {g.key: g for g in export.geoms}
@@ -708,26 +848,42 @@ def compose(
         if rec is not None and rec.kind == "emitter":
             emitters.append((i, src, rec, _spec_geom(spec, rec)))
 
-    # What the composition makes is a function of exact inputs: kept in the user's cache, it is
-    # loaded again rather than composed (:mod:`.compose_cache`).
+    # An entity whose composed texture the bake holds, composed from what the world still is, reads
+    # it; the others are composed, or their pages loaded from the user's cache, where they are a
+    # function of the same exact inputs (:mod:`.compose_cache`).
+    use, why = from_store(jobs, root, meta, export)
+    tiles = {}
+    if use:
+        tiles, unread = _read_stored(root, use)
+        why.update(unread)
+    todo = [job for job in jobs if job[0] not in tiles]
     entry_key = cached = None
-    if cache_dir is not None:
+    if todo and cache_dir is not None:
         entry_key = compose_cache.key(root, _constants(), jobs, export.materials, export.textures)
         cached = compose_cache.load(cache_dir, entry_key)
     if cached is not None:
+        del tiles
         atlases, saved = cached
         page_dims = [tuple(dims) for dims in saved["pages"]]
         places = {e: tuple(v["tile"]) for e, v in saved["entities"].items()}
         composed = {e: (v["size"], v["emission"], v["info"]) for e, v in saved["entities"].items()}
         stats["cache"] = "hit"
+        stored = 0
     else:
-        tiles = compose_tiles(jobs, root, meta, export, progress)
+        stored = len(tiles)
+        if todo:
+            tiles.update(compose_tiles(todo, root, meta, export, progress))
+        tiles = {job[0]: tiles[job[0]] for job in jobs}
         composed = {e: (int(t[0].shape[0]), t[1], t[2]) for e, t in tiles.items()}
         # The composed textures as tiles of the atlas pages.
         places, page_dims, atlases = _atlas(tiles)
         del tiles
-        stats["cache"] = "off" if cache_dir is None else "miss"
-        if cache_dir is not None:
+        if cache_dir is None:
+            stats["cache"] = "off"
+        elif not todo:
+            stats["cache"] = "unused"  # nothing composed: nothing to keep
+        else:
+            stats["cache"] = "miss"
             compose_cache.save(
                 cache_dir,
                 entry_key,
@@ -740,6 +896,10 @@ def compose(
                     },
                 },
             )
+    reasons: dict[str, int] = {}
+    for reason in why.values():
+        reasons[reason] = reasons.get(reason, 0) + 1
+    stats["composed"] = {"stored": stored, "composed": len(jobs) - stored, "why": reasons}
     for ename, (_, emission, info) in composed.items():
         stats["entities"][ename] = {
             **info,
