@@ -868,7 +868,8 @@ does. A tint above 1 is multiplied into the image, since glTF's colour stops at 
 rough as its ``shininess`` leaves it. A cube or skybox
 texture on a drawn geom is refused, naming the material. Every light fixed to its body is a
 ``KHR_lights_punctual`` light on its body's node (used, not required: a viewer without the extension
-brings its own); a light that tracks a body, the headlight and the skybox are not exported. A world's
+brings its own); a light that tracks a body is not exported, and the headlight and the world's sky
+(:doc:`rendering`, "A world's sky") are in the scene's ``extras`` as ``headlight`` and ``sky``. A world's
 ``sim.view`` becomes a camera named in ``extras`` as ``{"roqsim": "view"}``, outside ``world``.
 
 **Sensor cameras.** Every camera sensor in the world (an RGB or RGB-D camera plugin) is a glTF

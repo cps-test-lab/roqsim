@@ -200,7 +200,8 @@ roqsim scenes mjcf-to-world \
 
 It adds an invisible collidable ground plane (`--ground-z` to pin the height, `--no-ground-plane` to
 skip) sized to the scene, a small ambient headlight fill (`--headlight-ambient`, the source shell ships
-no `<visual>`), and any `--prop`. The source's own bodies, materials, lights and `<custom>` metadata
+no `<visual>`), the grey backdrop of the world's sky (`roqsim.sky`; a source skybox is kept), and any
+`--prop`. The source's own bodies, materials, lights and `<custom>` metadata
 pass through untouched.
 
 ### General import path (other scenes)
