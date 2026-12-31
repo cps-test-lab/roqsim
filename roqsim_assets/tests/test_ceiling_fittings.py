@@ -215,3 +215,68 @@ def test_opening_the_roof_removes_every_fitting_but_keeps_its_light(tmp_path):
         assert not _geoms(opened, prefix), f"{prefix} survived the roof opening"
     assert opened.ctx.model.nlight == closed.ctx.model.nlight
     assert opened.ctx.model.ngeom < closed.ctx.model.ngeom
+
+
+def test_the_fittings_trim_themselves_to_the_world_the_ceiling_would_leave(tmp_path, monkeypatch):
+    """Listed before ``ceiling``, the three fittings leave out what it would delete before they attach
+    it: the ceiling makes no delete on the world for them, the compiled world is the one it would
+    leave, and each fitting's entity still names its emptied body, where it was."""
+    from roqsim_assets.plugins import ceiling_panels, duct, strip_light
+
+    fittings = [
+        {"ceiling_panels": {"prefix": "p_", "area": [0.0, 0.0, 8.0, 6.0], "z": 3.5}, "name": "p"},
+        {
+            "duct": {
+                "prefix": "d_",
+                "start": [1.0, 1.0],
+                "end": [7.0, 3.0],
+                "z": 3.2,
+                "branches": [2.0],
+                "branch_length": 1.0,
+            },
+            "name": "d",
+        },
+        {"strip_light": {"prefix": "s_", "pose": _AT_2_3, "emit": True}, "name": "s"},
+        {"ceiling": {"keep": False, "above_z": 2.6}},
+    ]
+
+    def world():
+        engine = _built(tmp_path, fittings)
+        m = engine.ctx.model
+        names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) for g in range(m.ngeom)]
+        bodies = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) for b in range(m.nbody)]
+        poses = {}
+        for name in ("p", "d", "s"):
+            b = m.body(engine.ctx.entities.get(name).body).id
+            poses[name] = (b, engine.ctx.data.xpos[b].tolist(), engine.ctx.data.xquat[b].tolist())
+        return names, bodies, poses, m
+
+    deletes = []
+    delete = mujoco.MjSpec.delete
+
+    def counting(self, element):
+        deletes.append(getattr(element, "name", ""))
+        return delete(self, element)
+
+    monkeypatch.setattr(mujoco.MjSpec, "delete", counting)
+    trimmed = world()
+    trimmed_deletes = list(deletes)
+    for module in (ceiling_panels, duct, strip_light):
+        monkeypatch.setattr(module, "trim_above_cut", lambda child, frame, ctx: 0)
+    deletes.clear()
+    untrimmed = world()
+
+    assert trimmed[:3] == untrimmed[:3]
+    # The drop reaching through the cut stays; the rest of the duct goes.
+    assert any(n.startswith("d_drop") for n in trimmed[0]) and "d_run" not in trimmed[0]
+    assert not any(n.startswith(("p_", "s_")) for n in trimmed[0])
+    m = trimmed[3]
+    assert m.body_geomnum[m.body("p_ceiling_panels").id] == 0
+
+    # A geom is deleted from the world under its prefixed name and from a fitting's own spec under
+    # its bare one: untrimmed the ceiling deletes the fittings' geoms from the world, trimmed none.
+    def from_world(names):
+        return [n for n in names if n.startswith(("p_", "d_", "s_"))]
+
+    assert from_world(deletes) and not from_world(trimmed_deletes)
+    assert len(trimmed_deletes) == len(deletes)
