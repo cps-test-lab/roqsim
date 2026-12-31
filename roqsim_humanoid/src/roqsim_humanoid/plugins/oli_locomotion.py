@@ -49,6 +49,7 @@ from roqsim.odometry import CommandWatchdog, OdomOrientation, SpawnFrame, planar
 from roqsim.plugin import Plugin
 from roqsim.types import AngularSpeed, JointState, Odometry, Speed, Twist
 
+from ..onnx_policy import OnnxPolicy
 from ..policy import OLI_CONFIG, OLI_POLICY
 
 # The 31 joints in the policy's PR order -- the exact index order of every walk_param.yaml array and
@@ -114,7 +115,7 @@ class OliLocomotionPlugin(Plugin):
         self._odom_orientation = OdomOrientation.from_config(self.config)
 
         # Resolved in configure().
-        self._session = self._in_name = None
+        self._policy = None
         self._kp = self._kd = self._default_angle = self._action_scale = self._tlim = None
         self._ang_vel_scale = self._dof_pos_scale = self._dof_vel_scale = 0.0
         self._clip_obs = self._clip_act = 100.0
@@ -175,18 +176,8 @@ class OliLocomotionPlugin(Plugin):
                 f"sim.timestep: {TRAINED_DT:g}"
             )
 
-        # -- ONNX policy (single-threaded: a small MLP at 100 Hz, cf. g1's torch.set_num_threads) -
-        # Imported here rather than with the module, so listing or describing the registered
-        # plugins does not load onnxruntime.
-        import onnxruntime as ort
-
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = 1
-        so.inter_op_num_threads = 1
-        self._session = ort.InferenceSession(
-            self.policy_path, sess_options=so, providers=["CPUExecutionProvider"]
-        )
-        self._in_name = self._session.get_inputs()[0].name
+        # -- ONNX policy, on one thread (roqsim_humanoid.onnx_policy) -----------------------------
+        self._policy = OnnxPolicy(self.policy_path)
 
         # -- resolve MuJoCo ids/addresses (prefixed) --------------------------------------------
         def jnt(n):
@@ -324,7 +315,7 @@ class OliLocomotionPlugin(Plugin):
                 self._hist[self._num_obs :] = self._hist[: -self._num_obs]  # shift older back
                 self._hist[: self._num_obs] = obs  # newest at front
 
-            out = self._session.run(None, {self._in_name: self._hist[None]})[0].flatten()
+            out = self._policy(self._hist)
             self._action = np.clip(out, -self._clip_act, self._clip_act).astype(np.float32)
             self._target_q = self._action * self._action_scale + self._default_angle
 

@@ -103,6 +103,8 @@ EXTRAS_roqsim_scenes  := [test,preview]
 # `roqsim assets collision` measures a prop against its own mesh; its tests exercise the measurement,
 # so the dev venv carries the extra even though placing a prop never needs it.
 EXTRAS_roqsim_assets  := [test,collision]
+# torch for the fetched Spot policy, the one policy that is not ONNX (roqsim_quadruped/THIRD_PARTY.md).
+EXTRAS_roqsim_quadruped := [test,spot]
 # The GPU ray-cast backend's parity tests need MuJoCo Warp and Warp; with them in the venv they run
 # wherever a CUDA device and a driver for PyPI's Warp build are, and skip with the reason elsewhere.
 EXTRAS_roqsim_raycast_mjwarp := [test,mjwarp]
@@ -124,13 +126,11 @@ venv:  ## Create .venv (--system-site-packages) and install packages + dev tooli
 		python3 -m venv --system-site-packages --without-pip --clear $(VENV) && \
 		$(PY) -m pip install --upgrade pip; }
 	$(PIP) install --upgrade pip
-	# Install PyTorch from the CPU wheel index first. roqsim_quadruped/roqsim_humanoid depend on
-	# torch, and the default PyPI wheel drags in multi-GB CUDA libraries this MuJoCo/EGL sim never uses
-	# (rendering is GL, policies run fine on CPU). Preinstalling the CPU build satisfies that dependency
-	# so the editable installs below stay lean -- and so every models package (incl. spot / unitree_g1)
-	# actually installs and shows up in the docs model catalog.
-	# Below 2.16, which has no torch.jit.load or torch.jit.script for the TorchScript policies (the
-	# same bound as the packages').
+	# PyTorch from the CPU wheel index, for one thing only: roqsim_quadruped's `spot` extra (below),
+	# which loads the Spot policy this target fetches at its end. That policy is TorchScript and its
+	# licence forbids converting it; every other policy runs on onnxruntime. The default PyPI wheel
+	# drags in multi-GB CUDA libraries this MuJoCo/EGL sim never uses, so the CPU build goes in first
+	# and satisfies the extra. Below 2.16, which has no torch.jit.load (the extra's own bound).
 	$(PIP) install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
 	# roqsim_sensors also gets its markers (fiducials) + coverage (matplotlib heatmap) extras; see
 	# EXTRAS_<pkg> above for why this is a lookup and not an inline conditional.

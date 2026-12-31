@@ -21,7 +21,7 @@ one).
 A spec is a YAML file next to the checkpoint::
 
     name: g1_stand
-    checkpoint: stand.pt          # relative to the spec file
+    checkpoint: stand.onnx        # relative to the spec file
     joints:
       actuated: [left_hip_pitch_joint, ...]   # policy outputs, in policy order
       observed: [left_shoulder_pitch_joint, ...]  # in the observation, NOT commanded

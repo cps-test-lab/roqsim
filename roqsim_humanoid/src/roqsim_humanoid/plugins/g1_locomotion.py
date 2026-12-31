@@ -4,7 +4,7 @@ The legged analogue of :mod:`roqsim_mobile.plugins.diff_drive`. Consumes a body-
 (set via the published :class:`RobotHandle` -- e.g. by the ROS bridge -- or a scripted ``test_cmd``
 for standalone demos), and every physics step applies a PD torque loop to the 12 leg actuators. Every
 ``control_decimation`` steps (-> 50 Hz) it builds the 47-dim observation and evaluates the pretrained
-TorchScript policy to update the leg position targets. Reports the floating base as ``odom`` and the
+ONNX policy to update the leg position targets. Reports the floating base as ``odom`` and the
 leg joints as ``joint_states``.
 
 ``odom`` starts at zero at the spawn pose, and ``cmd_vel_timeout`` zeroes a stale command so the
@@ -28,7 +28,7 @@ sits rather than a config key::
                                    #   (roqsim.policy.PolicySpec). The spec carries the observation layout,
                                    #   gains and trained envelope, so adding a policy edits no Python.
                                    #   Omitted -> the bundled walk policy, unchanged.
-      policy_path: <bundled>       # override the TorchScript policy (default: policy/motion.pt)
+      policy_path: <bundled>       # override the ONNX policy (default: policy/motion.onnx)
       config_path: <bundled>       # override the deploy config (default: policy/g1.yaml)
       gait_period: 0.8             # gait-phase period (s) feeding the sin/cos phase obs
       max_linear_vel: 1.0          # |vx| clamp (m/s)
@@ -90,6 +90,7 @@ from roqsim.policy import ObservationState, PolicySpec
 from roqsim.pose import yaw_of
 from roqsim.types import AngularSpeed, JointState, Odometry, Speed, Twist
 
+from ..onnx_policy import OnnxPolicy
 from ..policy import DEFAULT_CONFIG, DEFAULT_POLICY, find_spec
 
 # The 12 leg joints in policy order -- matches the g1.yaml kps/kds/default_angles ordering and the
@@ -125,37 +126,6 @@ def _gravity_orientation(quat: np.ndarray) -> np.ndarray:
         ],
         dtype=np.float32,
     )
-
-
-def _torchscript_policy(path: str):
-    """Load a TorchScript policy as a numpy-in, numpy-out callable.
-
-    ``torch`` is imported here rather than with the module, so listing or describing the registered
-    plugins does not load it. One thread: the policy is a small network run at 50 Hz, and fanning out
-    across every core oversubscribes the host against MuJoCo's physics thread and any co-running
-    policies or nav stacks.
-    """
-    import torch
-
-    torch.set_num_threads(1)
-    policy = torch.jit.load(path)
-    policy.eval()
-
-    def infer(obs: np.ndarray) -> np.ndarray:
-        with torch.no_grad():
-            return policy(torch.from_numpy(obs).unsqueeze(0)).numpy().squeeze()
-
-    # A recurrent policy (the bundled walk is an LSTM) carries its memory from call to call and
-    # exports `reset_memory` to clear it; a feed-forward one has nothing to clear.
-    clear = getattr(policy, "reset_memory", None)
-
-    def reset() -> None:
-        if clear is not None:
-            with torch.no_grad():
-                clear()
-
-    infer.reset = reset
-    return infer
 
 
 class G1LocomotionPlugin(Plugin):
@@ -283,9 +253,10 @@ class G1LocomotionPlugin(Plugin):
                     f"{self.config_path}); set sim.timestep: {trained_dt:g}"
                 )
 
-        # -- load the TorchScript policy -------------------------------------------------------
+        # -- load the ONNX policy -------------------------------------------------------------
+        # The bundled walk is an LSTM: OnnxPolicy carries its memory, and on_reset clears it.
         if self._spec is None:
-            self._policy = _torchscript_policy(self.policy_path)
+            self._policy = OnnxPolicy(self.policy_path)
 
         # -- resolve MuJoCo ids/addresses (prefixed) -------------------------------------------
         def jnt(n):
@@ -337,7 +308,7 @@ class G1LocomotionPlugin(Plugin):
                     f"{self._spec.checkpoint}. Train it with `make train-{self._spec.name}` (see "
                     f"external/train/README.md), or point `policy:` at one that exists."
                 )
-            self._policy = _torchscript_policy(str(self._spec.checkpoint))
+            self._policy = OnnxPolicy(self._spec.checkpoint)
             self._obs = np.zeros(self._spec.num_obs, dtype=np.float32)
             self._action = np.zeros(len(LEG_JOINTS), dtype=np.float32)
             self._kps = self._spec.kp
