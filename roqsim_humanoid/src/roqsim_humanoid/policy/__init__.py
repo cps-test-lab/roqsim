@@ -10,7 +10,8 @@ The ``g1_locomotion`` plugin loads them from :data:`POLICY_DIR`.
 humanoid-rl-deploy-python (Apache-2.0). The ``oli_locomotion`` plugin loads them from
 :data:`OLI_POLICY` / :data:`OLI_CONFIG`.
 
-Both run on onnxruntime (:mod:`roqsim_humanoid.onnx_policy`), on exactly the conventions their policies were trained on; see the family THIRD_PARTY.md.
+Both run on onnxruntime (:mod:`roqsim_humanoid.onnx_policy`), on exactly the conventions their
+policies were trained on; see the family THIRD_PARTY.md.
 """
 
 from __future__ import annotations

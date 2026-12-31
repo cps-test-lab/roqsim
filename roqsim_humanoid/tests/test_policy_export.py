@@ -105,7 +105,7 @@ def test_export_refuses_to_write_when_verification_fails(tmp_path):
 
 
 def test_the_verification_imports_neither_torch_nor_onnx():
-    """verify_export runs in the sim venv, which has onnxruntime and no torch or onnx."""
+    """verify_export runs in the sim venv on what roqsim_humanoid requires: onnxruntime and numpy."""
     code = (
         "import sys\n"
         f"sys.path.insert(0, {str(TRAIN)!r})\n"

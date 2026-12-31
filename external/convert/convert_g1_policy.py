@@ -16,7 +16,7 @@ model whose actions disagree by more than ``--tol``.
 the TorchScript module's actions on them, taken from the checkpoint alone.
 
 Needs torch below 2.16 (the last with ``torch.jit.load``), onnx and onnxruntime, in a venv of its
-own; the sim venv has no torch. Run from the roqsim directory::
+own, never the sim venv. Run from the roqsim directory::
 
     python external/convert/convert_g1_policy.py --checkpoint motion.pt \\
         --out roqsim_humanoid/src/roqsim_humanoid/policy/motion.onnx \\
