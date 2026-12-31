@@ -1251,6 +1251,17 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
     assert digests() == base
     brighter = digests({**meta, "exposure": 1.31})
     assert all(brighter[k] != base[k] for k in base)
+    # The world numbering its materials otherwise -- one more before them all -- composes the same.
+    export.materials.insert(0, {"rgba": [0.1, 0.2, 0.3, 1.0], "texture": -1})
+    for e in export.entities.values():
+        e.mat += 1
+    assert digests() == base
+    # A material of other values does not.
+    export.materials[export.entities["P"].mat[0]] = {
+        **export.materials[export.entities["P"].mat[0]],
+        "rgba": [0.5, 0.5, 0.5, 1.0],
+    }
+    assert digests()["P"] != base["P"]
 
 
 def _store_composed(world, root):

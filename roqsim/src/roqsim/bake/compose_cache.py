@@ -119,19 +119,28 @@ def entity_digest(job, root: Path, meta: dict, materials, texture_digest) -> str
     the bake's exposure, its layout cut to the triangles in the world, the world's triangles,
     normals, albedo UVs and materials for them, and each of those materials' colour and texture
     (*texture_digest*, :func:`texture_digests`). *job* is one of :func:`roqsim.bake.compose.match`'s.
-    Two compositions of the same digest make the same texture, texel for texel."""
+    Two compositions of the same digest make the same texture, texel for texel.
+
+    A material is taken by what it is, numbered in the order the entity's triangles first use it,
+    not by its index in the world: a world drawn without some of its geoms (a removed ceiling) numbers
+    its materials otherwise, and composes the same textures."""
     ename, cur, sub, ci, _keep, _present = job
     entry = meta["entities"][ename]
     h = _Hash()
     h.text([ename, float(meta["exposure"]), entry.get("light_scale"), entry.get("size")])
     for kind in ("light", "chroma"):
         h.bytes((Path(root) / f"{ename}.{kind}.png").read_bytes())
-    for a in (sub.uv, sub.geom, sub.flip, cur.pos[ci], cur.nrm[ci], cur.uv1[ci], cur.mat[ci]):
+    mat = np.asarray(cur.mat[ci])
+    used, first, inverse = np.unique(mat, return_index=True, return_inverse=True)
+    order = np.argsort(first, kind="stable")
+    rank = np.empty(len(used), np.int64)
+    rank[order] = np.arange(len(used))
+    for a in (sub.uv, sub.geom, sub.flip, cur.pos[ci], cur.nrm[ci], cur.uv1[ci], rank[inverse]):
         h.array(a)
-    for m in sorted(int(m) for m in np.unique(cur.mat[ci])):
-        mat = materials[m]
-        tex = int(mat["texture"])
-        h.text([m, list(map(float, mat["rgba"])), tex, texture_digest(tex) if tex >= 0 else None])
+    for m in used[order]:
+        material = materials[int(m)]
+        tex = int(material["texture"])
+        h.text([list(map(float, material["rgba"])), texture_digest(tex) if tex >= 0 else None])
     return h.hexdigest()
 
 
