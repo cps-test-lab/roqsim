@@ -93,6 +93,13 @@ estimate (``about 9.1 to 14.2 MB, max_mb 12``). A bake only perhaps over is judg
 encoded: refused then, its passes stay in the work directory, and the same command with ``max_mb``
 raised encodes them without baking again (``every light map is in DIR; encoding only``), in seconds.
 
+With ``store_composed: true`` the composed textures count too, in the estimate (from each light
+map's size and how much finer its textures make it, at the bytes per composed texel of the world's
+last bake when it holds them, else at 0.1 to 0.45) and in the exact judgement, where a refusal says
+how much of the bake they are and names the largest files of both kinds. They are composed from the
+encoded light maps after Blender, as a load composes them, so a bake refused for its size composes
+them again from the kept passes once ``max_mb`` is raised, still without Blender.
+
 A light map Blender cannot bake (an error while laying it out or baking it) is said in its log with
 the light map's name and the reason (``roqsim-bake: cannot bake desk_3: RuntimeError: ...``), and
 Blender goes on with the rest. Once all are through, the bake fails listing each such light map and
@@ -157,8 +164,10 @@ The keys
        exclude: []         # static geoms (glob on the name) left unbaked, lit live
        occluders: [...]    # the moving geoms (globs) whose shadow is baked; see below
        moving_shadows: true
-       max_mb: 5.0
+       max_mb: 5.0         # the bake's size on disk, its composed textures included
        cache: true         # keep the composed pages for the next load; not in the fingerprint
+       store_composed: false  # roqsim bake also keeps the composed textures in the bake, and a load
+                           #   reads them instead of composing; not in the fingerprint
 
 Everything that changes the result is a key, so the world says how it was baked and the bake's
 fingerprint sees it; ``roqsim bake``'s flags (``--device``, ``--jobs``, ``--blender``) change none.
@@ -264,7 +273,13 @@ reads -- every file of the bake, each entity's triangles, UVs and materials, the
 and roqsim's own code that composes it -- so a change to any of them composes again; ``cache: false`` composes every time and keeps nothing.
 
 A bake may also hold the composed textures themselves, one lossless WebP per light map
-(``<entity>.composed.webp``, ``python -m pydoc roqsim.bake.store``). A load reads a light map's
+(``<entity>.composed.webp``, ``python -m pydoc roqsim.bake.store``): ``roqsim bake`` writes them
+when the world sets ``store_composed: true``. They are off by default because they cost disk: a
+composed texture is in colour and, where an entity's textures are finer than its light map, finer
+too, so they take one to three times the light maps' bytes, and every rebake adds them to the
+history of the repository the world lives in. They count in ``max_mb``. The key is not in the
+fingerprint, so turning it on or off never makes a bake stale, and a load reads composed textures
+wherever a bake holds fitting ones, whichever world made it. A load reads a light map's
 composed texture instead of composing it when all of these hold, and composes it otherwise:
 
 - the bake is fresh, or partial (as for drawing it at all);

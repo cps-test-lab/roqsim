@@ -23,7 +23,10 @@ fails and names its largest maps: lower ``texels_per_m``, or raise ``max_mb`` on
 judged twice: before Blender starts, from the light maps' sizes at the bytes per texel the world's
 last bake took with the same settings (else at a low default), refusing only a bake certainly over;
 and exactly once encoded, the passes then kept so that a second run with ``max_mb`` raised only
-encodes them. An entity whose geometry and size are unchanged since the last bake reuses its
+encodes them. With the component's ``store_composed``, the bake also keeps each light map's composed
+texture (:func:`roqsim.bake.compose.compose_bake`), composed from the encoded light maps after
+Blender; they count in both judgements, and a bake going on from its passes composes them again,
+without Blender. An entity whose geometry and size are unchanged since the last bake reuses its
 lightmap UVs (the slowest step), so a bake after a light or a setting changed path-traces again without laying out again.
 
 Blender's passes are made in a work directory: ``--work DIR``, kept, or without it one in the user's
@@ -42,8 +45,9 @@ While Blender runs it says on stderr, at most every 10 s and when a light map is
 ``roqsim bake: 37 of 420 light maps, 12:04 so far, about 48:10 left`` (the light maps done before this
 run counted, the time this run's, what is left estimated from the cost baked per second so far).
 
-Prints one line of JSON on stdout: the bake's path, its size, the times per step (Blender's summed
-over every run that made it), the number of runs, the device.
+Prints one line of JSON on stdout: the bake's path, its size and how much of it composed textures
+are, the times per step (Blender's summed over every run that made it), the number of runs, the
+device.
 """
 
 from __future__ import annotations
@@ -68,7 +72,7 @@ from .. import exit_status
 from . import fingerprint as fp
 from . import islands
 from .analysis import Analysis
-from .compose import rasterize
+from .compose import compose_record, rasterize
 from .export import separate_sheets
 from .settings import CAP_MAX, FORMAT_VERSION, SHELL_P95
 from .store import (
@@ -655,6 +659,10 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
 #: Bytes on disk per light-map texel, at the least and at the most, for a world baked before by no
 #: bake to measure: measured 0.09 (a floor) to 0.21 (a prop) on a furnished room at 64 samples.
 BYTES_PER_TEXEL = (0.08, 0.25)
+#: Bytes on disk per composed texel (``store_composed``), at the least and at the most, for a world
+#: whose last bake holds none to measure: about 0.22 measured with a building's baked light on its
+#: props, 0.32 with a smooth made-up light over all of it.
+COMPOSED_BYTES_PER_TEXEL = (0.1, 0.45)
 #: How far a world's next bake may differ from its last one's bytes per texel, either way.
 RATE_SLACK = 1.25
 #: Why the bytes are capped, said with every refusal.
@@ -664,24 +672,63 @@ MAX_MB_NEXT = (
 )
 
 
+def _max_mb_next(store_composed: bool) -> str:
+    """What to do about a bake over ``max_mb``."""
+    if not store_composed:
+        return MAX_MB_NEXT
+    return MAX_MB_NEXT + ", or keep the composed textures out of the bake (store_composed: false)"
+
+
+def compose_for_bake(
+    analysis: Analysis, files: dict, entries: dict, exposure: float, staging: Path
+):
+    """The composed texture of every entity of a bake about to be written (*files*, *entries* and
+    *exposure*, :func:`finish`), from its light maps as a load reads them, encoded: written to
+    *staging* (emptied first) and composed from there (:func:`roqsim.bake.compose.compose_bake`). Its
+    files are returned, its records set in *entries*."""
+    from .compose import ComposeError, compose_bake
+
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    for name, data in files.items():
+        (staging / name).write_bytes(data)
+    meta = bake_meta(analysis, entries, exposure, {})
+    try:
+        composed, records = compose_bake(analysis, staging, meta)
+    except ComposeError as err:
+        raise BakeRunError(f"the composed textures cannot be made: {err}") from None
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    for name, record in records.items():
+        entries[name]["composed"] = record
+    return composed
+
+
 def _mb(b: float) -> str:
     """*b* bytes in MB, to a tenth from 1 MB up and to three digits below."""
     return f"{b / 1e6:.1f}" if b >= 1e6 else f"{b / 1e6:.3g}"
 
 
-def estimate_bytes(analysis: Analysis, root: Path) -> tuple[float, float, dict[str, float]]:
+def estimate_bytes(
+    analysis: Analysis, root: Path, store_composed: bool = False
+) -> tuple[float, float, dict[str, float]]:
     """The bake's size on disk, at the least and at the most, from the light maps' sizes alone,
     and the least per entity: per class of surface at the bytes per texel the world's last bake
     took (within :data:`RATE_SLACK`) when it was baked with the same settings, else at
     :data:`BYTES_PER_TEXEL` (the samples, the bounces and the denoiser change the rate several times
-    over)."""
+    over). With *store_composed*, each entity's composed texture counts too: its texels from the light
+    map's size and how much finer its textures make it (:func:`roqsim.bake.compose.detail_upscale`),
+    at the bytes per composed texel of the world's last bake when it holds composed textures of the
+    same settings and :data:`~roqsim.bake.compose.COMPOSE_VERSION` (within :data:`RATE_SLACK`), else
+    at :data:`COMPOSED_BYTES_PER_TEXEL`."""
     rates: dict[str, tuple[float, float]] = {}
     meta = read_meta(root) if Path(root).is_dir() else None
-    if (
+    same = bool(
         meta
         and meta.get("format") == FORMAT_VERSION
         and meta.get("settings") == analysis.settings.as_record()
-    ):
+    )
+    if same:
         by_class: dict[str, list[float]] = {}
         for entry in meta.get("entities", {}).values():
             files = [Path(root) / f for f in entry.get("files", [])]
@@ -698,6 +745,28 @@ def estimate_bytes(analysis: Analysis, root: Path) -> tuple[float, float, dict[s
         per[name] = lo * texels
         low += lo * texels
         high += hi * texels
+    if store_composed:
+        from .compose import COMPOSE_VERSION, detail_upscale
+
+        lo, hi = COMPOSED_BYTES_PER_TEXEL
+        if same and (meta.get("composed") or {}).get("version") == COMPOSE_VERSION:
+            b = t = 0.0
+            for entry in meta.get("entities", {}).values():
+                rec = entry.get("composed")
+                if rec and (Path(root) / rec["file"]).is_file():
+                    b += (Path(root) / rec["file"]).stat().st_size
+                    t += float(rec["size"]) ** 2
+            if t:
+                lo, hi = b / t / RATE_SLACK, b / t * RATE_SLACK
+        export = analysis.export
+        for name, ent in export.entities.items():
+            k = detail_upscale(
+                ent.pos, ent.uv1, ent.mat, export.materials, export.textures, ent.size
+            )
+            texels = float(ent.size * k) ** 2
+            per[name] += lo * texels
+            low += lo * texels
+            high += hi * texels
     return low, high, per
 
 
@@ -824,7 +893,8 @@ def bake(
     if device != "cpu":
         jobs = 1  # one GPU, one process
     cap = float(plugin.config.get("max_mb", 5.0)) * 1e6
-    low, high, per = estimate_bytes(analysis, root)
+    store_composed = bool(plugin.config.get("store_composed", False))
+    low, high, per = estimate_bytes(analysis, root, store_composed)
     owned = work is None
     work = default_work(root) if work is None else Path(work)
     # Kept until the bake succeeds, so a failed one goes on from there.
@@ -849,7 +919,7 @@ def bake(
             + ", ".join(
                 f"{n} {analysis.export.entities[n].size} px ~{_mb(b)} MB" for b, n in largest
             )
-            + f". {MAX_MB_NEXT}"
+            + f". {_max_mb_next(store_composed)}"
         )
     t0 = time.perf_counter()
     write_work(analysis, work)
@@ -869,7 +939,9 @@ def bake(
         log(
             f"roqsim bake: {len(todo)} light maps in {len(parts)} Blender process(es) "
             f"on the {device.upper()}, {analysis.settings.samples} samples; about "
-            f"{_mb(low)} to {_mb(high)} MB, max_mb {cap / 1e6:g}; sky "
+            f"{_mb(low)} to {_mb(high)} MB"
+            + (" with the composed textures" if store_composed else "")
+            + f", max_mb {cap / 1e6:g}; sky "
             f"{analysis.light['sky']:g}"
             + ("" if analysis.light.get("sky_given") else " (the rule's)")
             + (f"; reusing the UV layout of {len(reused)}" if reused else "")
@@ -937,13 +1009,28 @@ def bake(
     t0 = time.perf_counter()
     files, entries, info = finish(analysis, passes)
     times["encode_s"] = round(time.perf_counter() - t0, 2)
+    composed_bytes = 0
+    if store_composed:
+        t0 = time.perf_counter()
+        composed = compose_for_bake(analysis, files, entries, info["exposure"], work / "encoded")
+        files.update(composed)
+        composed_bytes = sum(len(b) for b in composed.values())
+        times["compose_s"] = round(time.perf_counter() - t0, 2)
     total = sum(len(b) for b in files.values())
     if total > cap:
         largest = sorted(((len(b), n) for n, b in files.items()), reverse=True)[:5]
         raise BakeRunError(
-            f"the bake would take {total / 1e6:.1f} MB, over max_mb {cap / 1e6:g}: largest "
+            f"the bake would take {total / 1e6:.1f} MB"
+            + (
+                f" ({composed_bytes / 1e6:.1f} MB of it composed textures)"
+                if store_composed
+                else ""
+            )
+            + f", over max_mb {cap / 1e6:g}: largest "
             + ", ".join(f"{n} {b / 1e6:.2f} MB" for b, n in largest)
-            + f". {MAX_MB_NEXT}. {again}; with max_mb raised it only encodes them, without baking."
+            + f". {_max_mb_next(store_composed)}. {again}; with max_mb raised it only encodes"
+            + (" and composes" if store_composed else "")
+            + " them, without baking."
         )
     for name, entry in entries.items():
         entry["times"] = per_entity.get(name, {})
@@ -991,6 +1078,7 @@ def bake(
             "runs": state["runs"],
             "faces_shrunk": shrunk,
             "texels_buried_filled": filled,
+            **({"composed": compose_record()} if store_composed else {}),
         },
     )
     write_bake(root, meta, files)
@@ -999,6 +1087,7 @@ def bake(
     return {
         "path": str(root),
         "bytes": size_on_disk(root),
+        "composed_bytes": composed_bytes,
         "entities": len(entries),
         "device": last["device"],
         "blender": version,

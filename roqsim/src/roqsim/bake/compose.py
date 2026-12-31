@@ -12,7 +12,8 @@ normal (:func:`roqsim.bake.settings.rig_light`): MuJoCo multiplies it back and d
 entity's texture carries more detail than its light map, the composed texture is finer (up to
 :data:`MAX_UPSCALE` and :data:`MAX_TEXTURE`), the light resampled to it.
 
-A bake may hold each entity's composed texture (:mod:`.store`, :func:`compose_bake`); a load reads it
+A bake may hold each entity's composed texture (:mod:`.store`, written by ``roqsim bake`` where the
+world sets ``store_composed``, :func:`compose_bake`); a load reads it
 instead of composing it wherever it was composed by this :data:`COMPOSE_VERSION`, for this rig, from
 what the world still is (:func:`from_store`), and composes the rest.
 
@@ -711,7 +712,7 @@ def _read_stored(root: Path, use: dict) -> tuple[dict, dict]:
 
 def compose_bake(analysis: Analysis, root: Path, meta: dict, progress=None) -> tuple[dict, dict]:
     """Every entity of the bake at *root* (its ``bake.json`` *meta*) composed from the world it was
-    baked from (*analysis*), as a bake keeps it: ``(files, records)``, each
+    baked from (*analysis*), as a bake keeps it (``store_composed``): ``(files, records)``, each
     entity's ``<entity>.composed.webp`` and its ``composed`` record (:mod:`.store`). The record of the
     whole is ``{"version": COMPOSE_VERSION, "constants": composed_constants()}``. A world that lacks
     any of the bake's geoms raises :class:`ComposeError`: what is composed for the bake is composed

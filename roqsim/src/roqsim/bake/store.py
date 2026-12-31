@@ -40,7 +40,7 @@ A bake is a directory (``<world>.bake/``) committed with the world:
 The triangles are those :mod:`.export` makes of each geom, in its order; a renderer re-derives them
 from the world it loads (the fingerprint says whether they still are the same).
 
-A bake may also hold MuJoCo's classic renderer's part:
+A bake may also hold MuJoCo's classic renderer's part, where its world sets ``store_composed``:
 
 ``<entity>.composed.webp``
     The entity's texture as the classic renderer draws it (:mod:`.compose`): RGB, lossless WebP,

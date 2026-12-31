@@ -1530,3 +1530,125 @@ def test_a_two_sided_floor_is_pushed_apart_across_the_maps_its_sides_lie_in(tmp_
         baked = np.load(tmp_path / "work" / "entities" / f"{name}.npz")["pos"][mine]
         heights[name] = sorted(np.unique(np.round(baked[..., 2], 6)))
     assert heights == {"floor": [0.0005], "shell": [-0.0005]}
+
+
+def _drawn_stats(world, cache=True):
+    from test_assets import model_signature
+
+    from roqsim.plugins.baked_lighting import BakedLightingPlugin
+
+    overrides = {"components": {"baked_lighting": {"cache": cache}}}
+    engine = Engine(load_config(str(world), overrides), preview=True)
+    engine.setup()
+    try:
+        assert [c["code"] for c in engine.ctx.conditions][-1] == "bake_used"
+        (plugin,) = [p for p in engine.plugins if isinstance(p, BakedLightingPlugin)]
+        return model_signature(engine.ctx.model), plugin.compose_stats
+    finally:
+        engine.shutdown()
+
+
+def test_without_store_composed_the_bake_has_no_composed_textures(fake_blender, tmp_path):
+    world = write_world(tmp_path)
+    summary = _bake(world, blender=fake_blender())
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    assert "composed" not in meta and summary["composed_bytes"] == 0
+    assert not list((tmp_path / "room.bake").glob("*.composed.webp"))
+
+
+def test_store_composed_keeps_what_a_load_would_compose(fake_blender, tmp_path, monkeypatch):
+    """With store_composed the bake holds every light map's composed texture, counted in its size,
+    and a load reads them, drawing what composing draws."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path, store_composed=True)
+    summary = _bake(world, blender=fake_blender())
+    root = tmp_path / "room.bake"
+    meta = json.loads((root / "bake.json").read_text())
+    assert meta["composed"]["version"] == compose_module.COMPOSE_VERSION
+    files = sorted(p.name for p in root.glob("*.composed.webp"))
+    assert files == sorted(f"{e}.composed.webp" for e in meta["entities"])
+    assert summary["composed_bytes"] == sum((root / f).stat().st_size for f in files)
+    assert meta["bytes"] == sum(p.stat().st_size for p in root.iterdir() if p.name != "bake.json")
+    assert "compose_s" in summary["times"]
+    stored, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["composed"] == 0
+    monkeypatch.setattr(compose_module, "COMPOSE_VERSION", compose_module.COMPOSE_VERSION + 1)
+    composed, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["stored"] == 0
+    assert stored == composed
+
+
+def test_a_bake_over_max_mb_with_its_composed_textures_writes_them_without_blender_once_raised(
+    fake_blender, tmp_path, monkeypatch
+):
+    """The composed textures count in max_mb: a bake its light maps alone would fit is refused with
+    them, naming them, its passes kept; with max_mb raised it encodes and composes, without
+    Blender."""
+    world = write_world(tmp_path, max_mb=5.0)
+    work, calls = tmp_path / "work", tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_NOISE", "1.0")
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    light_only = _bake(world, blender=fake_blender(), work=tmp_path / "work0")["bytes"]
+    world = write_world(tmp_path, max_mb=light_only / 1e6 * 1.01, store_composed=True)
+    with pytest.raises(
+        BakeRunError,
+        match=r"MB of it composed textures\), over max_mb .*composed\.webp.*store_composed: false"
+        r".*with max_mb raised it only encodes and composes them, without baking",
+    ):
+        _bake(world, blender=fake_blender(), work=work)
+    processes = len(_calls(calls))
+    world = write_world(tmp_path, max_mb=50.0, store_composed=True)
+    said = []
+    summary = _bake(world, blender=fake_blender(), work=work, log=said.append)
+    assert len(_calls(calls)) == processes, "Blender ran again"
+    assert any("encoding only" in s for s in said)
+    assert summary["composed_bytes"] > 0
+
+
+def test_a_rebake_without_the_key_removes_the_composed_textures(fake_blender, tmp_path):
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    assert list((tmp_path / "room.bake").glob("*.composed.webp"))
+    world = write_world(tmp_path)
+    _bake(world, blender=fake_blender())
+    assert not list((tmp_path / "room.bake").glob("*.composed.webp"))
+    assert "composed" not in json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+
+
+def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
+    """With store_composed the estimate adds each light map's composed texels, at the default rate
+    for a world baked before without them, and at the rate its last bake's took once it has some."""
+    world = write_world(tmp_path, store_composed=True)
+    engine, plugin = _plugin(world)
+    try:
+        root = plugin.root
+        low0, high0, _ = run.estimate_bytes(plugin.analysis, root)
+        low, high, per = run.estimate_bytes(plugin.analysis, root, store_composed=True)
+        lo, hi = run.COMPOSED_BYTES_PER_TEXEL
+        export = plugin.analysis.export
+        from roqsim.bake.compose import detail_upscale
+
+        texels = sum(
+            float(
+                e.size
+                * detail_upscale(e.pos, e.uv1, e.mat, export.materials, export.textures, e.size)
+            )
+            ** 2
+            for e in export.entities.values()
+        )
+        assert low == pytest.approx(low0 + lo * texels) and high == pytest.approx(
+            high0 + hi * texels
+        )
+        assert sum(per.values()) == pytest.approx(low)
+        run.bake(plugin, blender=fake_blender())
+        meta = json.loads((root / "bake.json").read_text())
+        stored = sum(
+            (root / e["composed"]["file"]).stat().st_size for e in meta["entities"].values()
+        )
+        rate = stored / sum(float(e["composed"]["size"]) ** 2 for e in meta["entities"].values())
+        light, _, _ = run.estimate_bytes(plugin.analysis, root)
+        low, high, _ = run.estimate_bytes(plugin.analysis, root, store_composed=True)
+        assert low == pytest.approx(light + rate / run.RATE_SLACK * texels, rel=1e-6)
+    finally:
+        engine.shutdown()
