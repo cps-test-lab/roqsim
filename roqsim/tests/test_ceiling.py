@@ -16,9 +16,11 @@ import zlib
 
 import mujoco
 import numpy as np
+import pytest
 
 from roqsim.config import load_config_from_dict
 from roqsim.context import Entity, SimContext
+from roqsim.cut import trim_above_cut
 from roqsim.engine import Engine
 from roqsim.plugin import Plugin
 from roqsim.plugins.ceiling import CeilingPlugin
@@ -203,7 +205,9 @@ FIELDS = [
 ]
 
 
-def _world(tmp_path, ceiling, fields=FIELDS, lamps=3, field_cls=Field, ceiling_first=False):
+def _world(
+    tmp_path, ceiling, fields=FIELDS, lamps=3, field_cls=Field, ceiling_first=False, before=None
+):
     obj, png = _files(tmp_path)
     components = [{f"{__name__}:Room": {"obj": obj, "png": png, "lamps": lamps}, "name": "room"}]
     for i, f in enumerate(fields):
@@ -213,6 +217,8 @@ def _world(tmp_path, ceiling, fields=FIELDS, lamps=3, field_cls=Field, ceiling_f
         components.insert(1 if ceiling_first else len(components), ceiling)
     engine = Engine(load_config_from_dict({"sim": {}, "components": components}, base_dir=tmp_path))
     engine.ctx.seed = 1
+    if before is not None:
+        before(engine)
     engine.setup()
     engine.reset()
     return engine
@@ -345,3 +351,127 @@ def test_the_measuring_copy_compiles_one_of_each_identical_asset(tmp_path, monke
     for lamps in (1, 6):
         _opened(tmp_path, lamps=lamps).shutdown()
     assert len(seen) == 2 and seen[0] == seen[1]
+
+
+# --- trimmed at source ------------------------------------------------------------------------
+
+
+class TrimField(Field):
+    """A fitting that leaves out, before it attaches, what an opened ceiling would remove."""
+
+    def place(self, child, frame, ctx):
+        trim_above_cut(child, frame, ctx)
+
+
+def test_fields_that_trim_themselves_leave_the_same_world(tmp_path):
+    opened = _opened(tmp_path, field_cls=TrimField)
+    reference = _reference(tmp_path, field_cls=TrimField)  # declares no cut: nothing is trimmed
+    try:
+        assert _contents(opened.ctx.model) == _contents(reference.ctx.model)
+        assert _poses(opened) == _poses(reference)
+        m = opened.ctx.model
+        assert m.body_geomnum[m.body("f0/field").id] == 0
+    finally:
+        opened.shutdown()
+        reference.shutdown()
+
+
+def _grid(n):
+    """``n`` copies of :data:`FIELDS`' cases, laid side by side."""
+    return [
+        {**f, "at": [f["at"][0] + 10.0 * (i // len(FIELDS)), f["at"][1], f["at"][2]]}
+        for i, f in ((i, FIELDS[i % len(FIELDS)]) for i in range(n))
+    ]
+
+
+def test_the_world_is_deleted_from_as_often_at_any_size(tmp_path, monkeypatch):
+    """Every ``spec.delete`` is a pass over the spec it is made on. Deletes on the world stay as many
+    whatever the number of fields (the roof, its mesh, the lamps' shades); the fields' own grow with
+    their number, each a pass over one field."""
+    delete = mujoco.MjSpec.delete
+
+    def run(n):
+        counts = {"world": 0, "child": 0}
+        holder = []
+
+        def counting(self, element):
+            world = holder[0].ctx.spec if holder else None
+            counts["world" if self is world else "child"] += 1
+            return delete(self, element)
+
+        monkeypatch.setattr(mujoco.MjSpec, "delete", counting)
+        engine = _opened(
+            tmp_path, fields=_grid(n), field_cls=TrimField, lamps=2, before=holder.append
+        )
+        engine.shutdown()
+        monkeypatch.setattr(mujoco.MjSpec, "delete", delete)
+        return counts
+
+    small, large = run(len(FIELDS)), run(4 * len(FIELDS))
+    assert small["world"] == large["world"] > 0
+    assert large["child"] == 4 * small["child"] > 0
+
+
+def test_a_field_listed_after_the_ceiling_is_told_no_cut(tmp_path):
+    opened = _opened(tmp_path, field_cls=TrimField, ceiling_first=True)
+    try:
+        geoms = set(_names(opened.ctx.model, T.mjOBJ_GEOM, opened.ctx.model.ngeom))
+        assert "roof" not in geoms and "f0/panel_00" in geoms
+    finally:
+        opened.shutdown()
+
+
+class Probe(Plugin):
+    """Records the cut it is told while it builds."""
+
+    seen: dict = {}
+
+    def build(self, spec, ctx):
+        Probe.seen[self.config["at"]] = ctx.cut_above
+
+
+def test_the_cut_is_the_lowest_of_the_ceilings_after_a_plugin(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(Probe, "seen", seen)
+    components = [
+        {f"{__name__}:Probe": {"at": "first"}, "name": "p1"},
+        {"ceiling": {"keep": False, "above_z": 3.0}, "name": "high"},
+        {f"{__name__}:Probe": {"at": "between"}, "name": "p2"},
+        {"ceiling": {"keep": False, "above_z": 2.0}, "name": "low"},
+        {"ceiling": {"keep": True, "above_z": 1.0}, "name": "kept"},
+        {f"{__name__}:Probe": {"at": "last"}, "name": "p3"},
+    ]
+    engine = Engine(load_config_from_dict({"sim": {}, "components": components}, base_dir=tmp_path))
+    engine.ctx.seed = 1
+    try:
+        engine.setup()
+        assert seen == {"first": 2.0, "between": 2.0, "last": None}
+        assert engine.ctx.cut_above is None
+    finally:
+        engine.shutdown()
+
+
+def test_trimming_without_a_cut_touches_nothing():
+    spec = mujoco.MjSpec()
+    child = mujoco.MjSpec()
+    child.worldbody.add_body(name="b").add_geom(
+        name="g", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.1, 0.1, 0.1]
+    )
+    ctx = SimContext(config={})
+    ctx.spec = spec
+    frame = spec.worldbody.add_frame(pos=[0, 0, 10])
+    assert trim_above_cut(child, frame, ctx) == 0 and len(child.geoms) == 1
+    ctx.cut_above = 5.0
+    assert trim_above_cut(child, frame, ctx) == 1 and len(child.geoms) == 0
+
+
+def test_trimming_refuses_a_frame_whose_pose_is_not_known_yet():
+    spec = mujoco.MjSpec()
+    ctx = SimContext(config={})
+    ctx.spec, ctx.cut_above = spec, 2.0
+    child = mujoco.MjSpec()
+    on_body = spec.worldbody.add_body(name="carrier", pos=[0, 0, 5]).add_frame()
+    nested = spec.worldbody.add_frame().add_frame()
+    for frame in (on_body, nested):
+        with pytest.raises(ValueError, match="worldbody"):
+            trim_above_cut(child, frame, ctx)

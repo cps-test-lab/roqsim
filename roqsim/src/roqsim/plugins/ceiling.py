@@ -24,8 +24,12 @@ removing geometry, so it is the entry running that opens the roof. ``enabled:`` 
 sibling meaning "run this component at all", so ``ceiling: {enabled: false}`` leaves the ceiling
 standing -- the opposite of what someone writing it wants. It is refused by name rather than obeyed.
 
-Removal happens in ``build`` (pre-compile), one ``spec.delete`` per geom and per mesh nothing else
-uses; the materials and textures the removed geoms used stay in the model.
+Removal happens in ``build`` (pre-compile) and is shared. A plugin listed before this one is told the
+cut while it builds (:meth:`removes_above`, ``ctx.cut_above``) and may leave out what lies above it
+before it attaches its geometry (:func:`roqsim.cut.trim_above_cut`), each delete a pass over its own
+small spec; this plugin then removes the rest, one ``spec.delete`` per geom and per mesh nothing else
+uses, each a pass over the whole world. The materials and textures the removed geoms used stay in the
+model. A plugin listed after this one keeps its geometry: build order is list order.
 """
 
 from __future__ import annotations
@@ -75,6 +79,11 @@ class CeilingPlugin(Plugin):
             # writing it meant.
             errors.append("'above_z' must be finite")
         return errors
+
+    def removes_above(self) -> float | None:
+        """The cut, while the ceiling is to come off: the plugins listed before this one are told it
+        as they build, and leave out what this one would delete (:func:`roqsim.cut.trim_above_cut`)."""
+        return None if self.settings.keep else float(self.settings.above_z)
 
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
         above_z = self.settings.above_z
