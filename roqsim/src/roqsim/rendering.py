@@ -71,6 +71,7 @@ from .render_process import (
     child_bytes,
     class_address,
     image_bytes,
+    limit_coloured_tendon,
     state_layout,
 )
 from .scene_content import resolved_rgba
@@ -593,8 +594,9 @@ def bound_gl_record() -> list[dict]:
 
     Two sets of frames of the same world and state are pixel-identical only when drawn on the same
     kind of device, so a recording keeps this (``gl`` in its provenance) and ``roqsim rebuild``
-    reports it for the frames it draws; whoever compares the two reads both. A renderer that draws
-    in another process (``socket``) binds no context here and adds nothing.
+    reports it for the frames it draws; whoever compares the two reads both. The contexts of
+    renderers drawing in child processes (``sim.render.process``) are among them; a renderer whose
+    server is its own (``socket``) adds nothing.
     """
     return [dict(row) for row in _gl_bound]
 
@@ -665,6 +667,21 @@ def check_bound_device(device: str) -> None:
     )
 
 
+def note_gl(row: dict) -> None:
+    """Keep a context for :func:`bound_gl_record`, and log the first one: this process's, or one a
+    child process of the render service reports."""
+    global _gl_logged
+    if row not in _gl_bound:
+        _gl_bound.append(dict(row))
+    if not _gl_logged:
+        _gl_logged = True
+        _logger.info(
+            "offscreen GL: %s%s",
+            row["backend"] or "unknown",
+            f" -- {row['device']}" if row["device"] else "",
+        )
+
+
 def _log_gl_once() -> None:
     """Log the backend *and* the device it bound, once, then verify the device.
 
@@ -681,7 +698,6 @@ def _log_gl_once() -> None:
     """
     from .gl import raster_threads
 
-    global _gl_logged
     device = bound_gl_device()
     software = (
         # OSMesa has no GPU path at all; its device string varies by build.
@@ -693,15 +709,7 @@ def _log_gl_once() -> None:
         "software": software,
         "threads": raster_threads() if software else None,
     }
-    if row not in _gl_bound:
-        _gl_bound.append(row)
-    if not _gl_logged:
-        _gl_logged = True
-        _logger.info(
-            "offscreen GL: %s%s",
-            bound_gl_backend() or "unknown",
-            f" -- {device}" if device else "",
-        )
+    note_gl(row)
     check_bound_device(device)
 
 
@@ -854,7 +862,8 @@ def clear_geoms_cast_no_shadow(scene: mujoco.MjvScene) -> None:
 #: absent entity by moving its geoms and its flexes to :data:`~roqsim.presence.ABSENT_GEOM_GROUP`
 #: and zeroing their alpha. A snapshot carries them, so a renderer off the physics thread or in
 #: another process draws the presence of the tick it renders and never reads the shared model while
-#: the physics thread writes it.
+#: the physics thread writes it. A plugin that changes another model array a drawing reads (a light, a
+#: material) at run time needs ``sim.render: {mode: sync, process: false}``.
 RUNTIME_MODEL_FIELDS = ("geom_rgba", "geom_group", "flex_rgba", "flex_group")
 
 #: The geoms a scene holds unless a camera asks for more (``mujoco.Renderer``'s default).
@@ -1602,6 +1611,8 @@ class _Worker:
                 f"renderer {name!r} (worker {shard}) did not open within {wait:g} s "
                 "(sim.render.timeout_s, or the renderer's own open timeout where longer)"
             )
+        if isinstance(self.error, GLBackendError):
+            raise self.error  # as in one process: a command ends with its exit status
         if self.error is not None:
             raise RenderError(f"renderer {name!r} failed to open: {self.error}") from self.error
 
@@ -1723,7 +1734,7 @@ class RenderService:
             raise ValueError(f"render mode {mode!r}; one of {', '.join(RENDER_MODES)}")
         if workers != "auto" and int(workers) < 1:
             raise ValueError(f"render workers {workers!r}: at least 1, or auto")
-        if process not in (True, False, "auto"):
+        if process != "auto" and not isinstance(process, bool):
             raise ValueError(f"render process {process!r}: true, false or auto")
         #: ``sim.render.workers`` and ``sim.render.process`` as the world gave them; settled into
         #: :attr:`workers` and :attr:`process` before the first batch (:meth:`_settle`).
@@ -2265,6 +2276,9 @@ class RenderService:
             ),
             None,
         )
+        tendon = limit_coloured_tendon(self.model) if spread and not held else None
+        if tendon is not None:
+            held = f"tendon {tendon!r} is coloured by its limit's force"
         process = self._process_setting
         if process is True and held:
             raise RenderError(

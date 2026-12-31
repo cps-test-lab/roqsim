@@ -36,8 +36,9 @@ forwards the contract to a child process, a fresh interpreter running this modul
   would be copied through the socket in pieces.
 
 What a child draws is the frame the renderer draws in roqsim's process from the same state: the
-model is the same model, and the state is every array of ``MjData`` a drawing reads. A request with
-MuJoCo decorations (``CameraRequest.decorate``, a callable) cannot cross a process: a renderer run
+model is the same model, and the state is every array of ``MjData`` a drawing reads. The exception is
+a tendon coloured by its limit's force, which is one of the constraint solver's arrays: a world with
+one (:func:`limit_coloured_tendon`) is drawn in roqsim's process. A request with MuJoCo decorations (``CameraRequest.decorate``, a callable) cannot cross a process: a renderer run
 so declares none.
 
 :func:`auto_workers` is what ``sim.render.workers: auto`` resolves to.
@@ -96,7 +97,8 @@ CORES_KEPT = 2
 #: process draws faster; a software rasteriser repays it at any size.
 PROCESS_MIN_GEOMS = 500
 
-# ``MjData`` arrays whose length is the constraint solver's, not the model's: a drawing reads none.
+# ``MjData`` arrays whose length is the constraint solver's, not the model's: a drawing reads them only
+# for the colour of a limited spatial tendon (:func:`limit_coloured_tendon`).
 _VARIABLE_PREFIXES = ("efc_",)
 _ALIGN = 64
 
@@ -113,6 +115,19 @@ class Field:
     @property
     def nbytes(self) -> int:
         return int(np.prod(self.shape, dtype=np.int64)) * np.dtype(self.dtype).itemsize
+
+
+def limit_coloured_tendon(model: mujoco.MjModel) -> str | None:
+    """The first tendon whose drawing reads the constraint solver's forces, or ``None``.
+
+    MuJoCo draws a spatial tendon at its limit in a colour that follows the limit's force, which is
+    not in the state a child is given. A fixed tendon (one that wraps joints) is not drawn.
+    """
+    for i in range(model.ntendon):
+        wraps = model.wrap_type[model.tendon_adr[i]]
+        if model.tendon_limited[i] and wraps != mujoco.mjtWrap.mjWRAP_JOINT:
+            return model.tendon(i).name or f"#{i}"
+    return None
 
 
 def state_layout(model: mujoco.MjModel, model_fields: Sequence[str]) -> tuple[list[Field], int]:
@@ -384,9 +399,22 @@ class ProcessRenderer(Renderer):
             )
         self._conn = Connection(ours.detach())
         self._conn.send(
-            (__file__, address, sys.path, self.settings, meta, path, self._shm.name, self._fields)
+            (
+                __file__,
+                gl.chosen_backend(),
+                address,
+                sys.path,
+                self.settings,
+                meta,
+                path,
+                self._shm.name,
+                self._fields,
+            )
         )
-        self._answer("opened", max(OPEN_TIMEOUT_S, self._timeout_s))
+        from .rendering import note_gl  # noqa: PLC0415 -- rendering imports this module
+
+        for row in self._answer("opened", max(OPEN_TIMEOUT_S, self._timeout_s)):
+            note_gl(row)
 
     def render(self, snapshot: StateSnapshot, requests: Sequence[CameraRequest]) -> list[Frame]:
         if self._conn is None:
@@ -453,6 +481,10 @@ class ProcessRenderer(Renderer):
             kind, value = self._conn.recv()
         except (EOFError, OSError) as err:
             raise RenderError(f"renderer {self.name!r}: its process closed the pipe") from err
+        if kind == "gl refused":
+            from .rendering import GLBackendError  # noqa: PLC0415 -- rendering imports this module
+
+            raise GLBackendError(value)
         if kind == "error":
             raise RenderError(f"renderer {self.name!r} failed in its process:\n{value}")
         if kind != expected:
@@ -513,6 +545,8 @@ def place_images(frames: list[Frame], slots: Mapping[tuple[str, str], Field], bu
 
 def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
     """The child: load the model, open the renderer, then draw each batch the pipe brings."""
+    from .rendering import GLBackendError, bound_gl_record  # noqa: PLC0415 -- imports this module
+
     renderer = None
     shm = None
     frames_shm = None
@@ -523,7 +557,7 @@ def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
         views = _views(fields, shm.buf)
         renderer = cls(settings)
         renderer.open(SceneDescription(model=model, private_model=True, **meta))
-        conn.send(("opened", None))
+        conn.send(("opened", bound_gl_record()))
         while True:
             message = conn.recv()
             if message[0] == "close":
@@ -553,6 +587,9 @@ def serve(conn, cls, settings, meta, model_path, shm_name, fields) -> None:
             conn.send(("frames", (frames, placed)))
     except (EOFError, KeyboardInterrupt):
         pass
+    except GLBackendError as err:  # the parent raises it as its own: its type is an exit status
+        with contextlib.suppress(Exception):
+            conn.send(("gl refused", str(err)))
     except BaseException:  # noqa: BLE001 -- the parent raises it, naming the renderer
         with contextlib.suppress(Exception):
             conn.send(("error", traceback.format_exc()))
@@ -722,7 +759,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     argv = sys.argv if argv is None else argv
     conn = Connection(int(argv[1]))
     try:
-        parent_file, address, path, *args = conn.recv()
+        parent_file, backend, address, path, *args = conn.recv()
     except EOFError:
         return
     try:
@@ -731,6 +768,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 f"the render process runs roqsim from {Path(__file__).parent}, roqsim's process "
                 f"from {Path(parent_file).parent}: one roqsim must be importable to both"
             )
+        gl.adopt_choice(backend)
         cls = load_class(address, path)
     except Exception:  # noqa: BLE001 -- reported to the parent, which raises it
         conn.send(("error", traceback.format_exc()))

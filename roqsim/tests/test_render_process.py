@@ -640,3 +640,124 @@ def test_an_engine_dropped_without_shutdown_ends_its_render_processes(monkeypatc
         time.sleep(0.1)
     assert all(p.poll() is not None for p in started)
     assert not [b for b in blocks if Path("/dev/shm", b.lstrip("/")).exists()]
+
+
+_GPU_WITHOUT_GRAPHICS = """
+from roqsim import gl, rendering
+
+
+class Unlucky(rendering.MujocoRenderer):
+    def open(self, scene):
+        gl._NVIDIA_CONTROL, gl._RENDER_NODE_DIR = __file__, "/nonexistent"
+        super().open(scene)
+"""
+
+
+@GL
+@pytest.mark.parametrize("fell_back", [True, False])
+def test_a_child_refuses_the_software_fallback_its_parent_would(monkeypatch, tmp_path, fell_back):
+    """On a machine given a GPU without its GL driver, a backend roqsim fell back to is refused and
+    one the user set is honoured, whichever process draws."""
+    (tmp_path / "unlucky.py").write_text(_GPU_WITHOUT_GRAPHICS)
+    monkeypatch.setattr(render_process.gl, "_chosen", "osmesa" if fell_back else None)
+    cfg = load_config_from_dict(
+        {
+            "sim": {
+                "renderer": f"{tmp_path / 'unlucky.py'}:Unlucky",
+                "render": {"workers": 2, "process": True},
+            },
+            "components": [{f"{__name__}:Scene": {}}],
+        }
+    )
+    engine = Engine(cfg)
+    try:
+        if fell_back:
+            with pytest.raises(rendering.GLBackendError, match="graphics"):
+                engine.setup()
+                engine.reset()
+                engine.step()
+        else:
+            engine.setup()
+            engine.reset()
+            engine.step()
+    finally:
+        engine.shutdown()
+
+
+@GL
+def test_the_contexts_children_bound_are_recorded_and_logged(monkeypatch, caplog):
+    monkeypatch.setattr(rendering, "_gl_bound", [])
+    monkeypatch.setattr(rendering, "_gl_logged", False)
+    caplog.set_level(logging.INFO, logger="roqsim")
+    _frames(_engine(mode="sync", workers=2, process=True), steps=2)
+    there = rendering.bound_gl_record()
+    assert len(there) == 1 and there[0]["backend"] == rendering.bound_gl_backend()
+    assert [r.message for r in caplog.records if r.message.startswith("offscreen GL")] == [
+        f"offscreen GL: {there[0]['backend']}"
+        + (f" -- {there[0]['device']}" if there[0]["device"] else "")
+    ]
+    rendering._gl_bound.clear()
+    _frames(_engine(mode="sync", workers=1, process=False), steps=2)
+    here = rendering.bound_gl_record()
+    assert [{**r, "threads": None} for r in here] == [{**r, "threads": None} for r in there]
+
+
+class _Tendons(Scene):
+    """The scene with a tendon of each kind: over sites (drawn) and over a joint (not drawn)."""
+
+    spatial_limited = True
+
+    def build(self, spec, ctx):
+        super().build(spec, ctx)
+        spec.worldbody.add_site(name="fixed", pos=[0, 0.6, 1.0])
+        spec.body("mover").add_site(name="moved")
+        arm = spec.worldbody.add_body(name="arm", pos=[1, 1, 0.5])
+        arm.add_joint(name="hinge")
+        arm.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.05])
+        limits = mujoco.mjtLimited
+        rope = spec.add_tendon(
+            name="rope",
+            limited=limits.mjLIMITED_TRUE if self.spatial_limited else limits.mjLIMITED_FALSE,
+            range=[0, 0.5],
+        )
+        rope.wrap_site("fixed")
+        rope.wrap_site("moved")
+        spec.add_tendon(name="joints", limited=limits.mjLIMITED_TRUE, range=[-1, 1]).wrap_joint(
+            "hinge", 1.0
+        )
+
+
+class _FreeRope(_Tendons):
+    spatial_limited = False
+
+
+def _tendon_engine(plugin: type, **render) -> Engine:
+    engine = Engine(
+        load_config_from_dict(
+            {"sim": {"render": render}, "components": [{f"{__name__}:{plugin.__name__}": {}}]}
+        )
+    )
+    engine.setup()
+    engine.reset()
+    return engine
+
+
+def test_a_tendon_coloured_by_its_limits_force_is_drawn_in_roqsims_process():
+    engine = _tendon_engine(_Tendons, workers=2)
+    try:
+        engine.ctx.render._settle()
+        assert not engine.ctx.render.process
+    finally:
+        engine.shutdown()
+    engine = _tendon_engine(_Tendons, workers=2, process=True)
+    try:
+        with pytest.raises(RenderError, match="tendon 'rope'"):
+            engine.ctx.render._settle()
+    finally:
+        engine.shutdown()
+    engine = _tendon_engine(_FreeRope, workers=2)
+    try:
+        engine.ctx.render._settle()
+        assert engine.ctx.render.process
+    finally:
+        engine.shutdown()

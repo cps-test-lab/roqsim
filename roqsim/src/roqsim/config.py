@@ -1543,8 +1543,8 @@ def _validate_pacing(pacing) -> None:
 #: ``sim.render`` -- the render service's settings -- and their defaults: the mode, how many
 #: instances of each renderer its cameras are dealt to (one context each; a thread each off the
 #: physics thread in async mode or in processes), whether each draws in a process of its own,
-#: and how long a caller waits for a worker to open or to draw a batch before naming it hung. ``auto`` is settled when the first
-#: batch is drawn (:mod:`roqsim.render_process`).
+#: and how long a caller waits for a worker to open or to draw a batch before naming it hung.
+#: ``auto`` is settled when the first batch is drawn (:mod:`roqsim.render_process`).
 RENDER_DEFAULTS = {"mode": "sync", "workers": "auto", "process": "auto", "timeout_s": 60.0}
 
 
@@ -1575,7 +1575,7 @@ def validate_render(sim: dict, base_dir: Path | None) -> None:
         ):
             raise PluginError(f"sim.render.workers: auto or a whole number >= 1, got {workers!r}")
         process = render.get("process", "auto")
-        if process not in (True, False, "auto"):
+        if process != "auto" and not isinstance(process, bool):
             raise PluginError(f"sim.render.process: true, false or auto, got {process!r}")
         timeout = render.get("timeout_s", 60.0)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:

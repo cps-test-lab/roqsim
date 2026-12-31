@@ -991,7 +991,10 @@ renderer, its settings, the two modes -- is :doc:`rendering`; this is how it wor
    through it as it is, for the service to refuse. Where roqsim chose ``LP_NUM_THREADS``, the
    children share it out. A child sees no decorations of the parent and no ``MjvCamera`` object a
    view looks through, so a view with either refuses ``process: true``, and ``auto`` keeps such a
-   world in one process. ``workers: auto`` (:func:`~roqsim.render_process.auto_workers`) takes the
+   world in one process; so does a limited spatial tendon, whose colour follows a force of the
+   constraint solver that the state block does not hold. A child refuses a GL fallback on a machine
+   given a GPU as roqsim's process does, and what context it bound is in the recording's ``gl``.
+   ``workers: auto`` (:func:`~roqsim.render_process.auto_workers`) takes the
    least of the camera groups, the CPUs the process may use less two (its affinity and its cgroup's
    quota), and the instances half the free host memory (within its cgroup's limit, counting what it
    cannot reclaim, not its page cache), half the free GPU memory and half the free ``/dev/shm``,

@@ -148,6 +148,16 @@ def chosen_backend() -> str | None:
     return _chosen
 
 
+def adopt_choice(backend: str | None) -> None:
+    """Take over what :func:`chosen_backend` was in the process that started this one.
+
+    A child inherits ``MUJOCO_GL`` from its parent's environment, where a fallback reads like a
+    request; the parent hands the difference over, so that a fallback is refused here as it is there.
+    """
+    global _chosen
+    _chosen = backend
+
+
 def select_offscreen_gl() -> str | None:
     """Choose the **offscreen** GL backend for *this machine*, and apply it if unset.
 

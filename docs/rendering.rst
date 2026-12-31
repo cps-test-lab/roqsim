@@ -25,8 +25,9 @@ The lines a world writes
        process: auto         # true: each instance of a renderer that declares it (MuJoCo's does)
                              # draws in a child process
                              # auto: so when there is more than one instance and no view draws
-                             # decorations or looks through an MjvCamera object; sync still waits
-                             # for every instance before it steps on
+                             # decorations or looks through an MjvCamera object, and the world
+                             # has no limited spatial tendon; sync still waits for every instance
+                             # before it steps on
        timeout_s: 60         # how long a worker may take to open or to draw a batch waited for
      renderers:              # one settings block per renderer, validated by that renderer
        mujoco: {atlas: true} # `roqsim renderers describe mujoco` lists its keys
