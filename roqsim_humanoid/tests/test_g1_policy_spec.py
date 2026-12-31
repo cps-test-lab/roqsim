@@ -1,7 +1,7 @@
 """The spec format is checked against the policy that already runs, not just the one being added.
 
 A spec designed around one policy is that policy's shape wearing a general name. So the load-bearing test
-here rebuilds the **existing G1 walk observation** -- the 47-dim vector `motion.pt` was trained on -- from
+here rebuilds the **existing G1 walk observation** -- the 47-dim vector `motion.onnx` was trained on -- from
 a spec, and compares it element-wise with the vector `g1_locomotion` assembles by hand. If those agree,
 the format describes a policy that demonstrably works rather than one invented to fit the format.
 
@@ -26,14 +26,14 @@ DEPLOY = yaml.safe_load(DEFAULT_CONFIG.read_text())
 
 
 def _walk_spec(tmp_path) -> PolicySpec:
-    """A spec describing `motion.pt`: 47 dims, gait phase, no observed-but-unactuated joints."""
-    (tmp_path / "motion.pt").write_bytes(b"")  # only the path is resolved, never loaded here
+    """A spec describing `motion.onnx`: 47 dims, gait phase, no observed-but-unactuated joints."""
+    (tmp_path / "motion.onnx").write_bytes(b"")  # only the path is resolved, never loaded here
     spec_file = tmp_path / "g1_walk.spec.yaml"
     spec_file.write_text(
         yaml.safe_dump(
             {
                 "name": "g1_walk",
-                "checkpoint": "motion.pt",
+                "checkpoint": "motion.onnx",
                 "joints": {"actuated": list(LEG_JOINTS)},
                 "control": {
                     "decimation": DEPLOY["control_decimation"],
@@ -58,7 +58,7 @@ def _walk_spec(tmp_path) -> PolicySpec:
 
 
 def test_spec_matches_the_checkpoints_declared_width(tmp_path):
-    """47 is what `motion.pt` expects; a spec that disagrees would twitch the robot, not error."""
+    """47 is what `motion.onnx` expects; a spec that disagrees would twitch the robot, not error."""
     assert _walk_spec(tmp_path).num_obs == DEPLOY["num_obs"] == 47
 
 
@@ -126,7 +126,7 @@ def test_the_shipped_stand_spec_is_valid_and_73_dim():
 
 
 def test_missing_checkpoint_fails_loudly_with_how_to_get_it(tmp_path):
-    """Until training runs there is no stand.pt, and that must be an actionable error, not a crash."""
+    """Until training runs there is no stand.onnx, and that must be an actionable error, not a crash."""
     from roqsim.config import load_config_from_dict
     from roqsim.engine import Engine
 

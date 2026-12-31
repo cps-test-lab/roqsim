@@ -84,6 +84,9 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
   nothing damps a drone; a multirotor MJCF has no stabiliser, so an uncommanded drone falls, which is
   why its manifest pulls the controller in (unless an external flight stack flies it). Architecture §4,
   the `sim.density` note.
+- **A policy runs as ONNX on onnxruntime.** The one exception is the Spot policy: its NVIDIA asset
+  licence forbids modifying or redistributing it, so it is fetched, never committed or converted, and
+  loaded as TorchScript behind an optional torch extra (`roqsim_quadruped/THIRD_PARTY.md`).
 - Sensor noise is per-sensor config; there is no generic error-model framework, on purpose. Architecture §9.
 - `roqsim health` is a reader: a separate process tailing the run's CSVs, never inside the simulator or
   behind a bridge, so it does not share the failure modes it diagnoses. `docs/quickstart.rst`.

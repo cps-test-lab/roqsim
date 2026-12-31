@@ -13,7 +13,8 @@ license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
 dependencies = [
     "roqsim",
-    "roqsim_quadruped",  # spot_locomotion and its spot:<entity> handle
+    # spot_locomotion and its spot:<entity> handle, with the torch its policy runs on
+    "roqsim_quadruped[spot]",
     "roqsim_sensors",    # the spot_body_camera stations
     "mujoco>=4.0,<4.1",
     "numpy>=1.24",

@@ -36,8 +36,10 @@ no camera extrinsics, sizes or intrinsics: the robot reports them at runtime (Sp
   (also under `4.5/`). Trained on Isaac Lab's `Isaac-Velocity-Flat-Spot-v0`.
 - **License:** **NVIDIA asset license** — downloadable anonymously (no login) but **local/internal R&D
   use only; may not be modified or redistributed.** Therefore `spot_policy.pt` (and `spot_env.yaml`)
-  are **not committed** (`.gitignore`); `fetch_policy.py` downloads them on demand. This differs from
-  the G1's `motion.pt`, which is BSD-3 and shipped in-repo.
+  are **not committed** (`.gitignore`); `fetch_policy.py` downloads them on demand. Nor is the policy
+  converted: every other policy in roqsim runs as ONNX, but a conversion is a modification, so
+  `spot_locomotion` loads it as TorchScript, with torch from the optional `spot` extra. This differs
+  from the G1's walk policy, which is BSD-3, converted to ONNX and shipped in-repo.
 - `policy/spot.yaml` is **our own** deploy config, *transcribed* from the fetched `spot_env.yaml` +
   the open-source `isaacsim.robot.policy.examples` Spot class (Apache-2.0 / BSD-3). It records the
   joint order, default pose, action scale, obs layout and timing — read, not guessed — and IS
@@ -51,6 +53,6 @@ the policy runs on exactly the conventions it was trained on.
 ### Fully-redistributable fallback
 
 If a redistributable checkpoint is ever needed, train `Isaac-Velocity-Flat-Spot-v0` (Isaac Lab,
-BSD-3) or MuJoCo Playground's Spot joystick task (Apache-2.0) and export a TorchScript/ONNX policy
-with the same 48→12 convention. Only `policy/spot_policy.pt` and its provenance change; the package
-is otherwise unchanged.
+BSD-3) or MuJoCo Playground's Spot joystick task (Apache-2.0) and export an ONNX policy
+(`external/train/export_policy.py`) with the same 48→12 convention. It would ship in-repo and load on
+onnxruntime like the humanoids' policies, and the `spot` extra and its torch would go.
