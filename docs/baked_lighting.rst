@@ -122,14 +122,21 @@ A room of about 45 m² with 30 props: 32 light maps.
   `A long bake: progress, failures, going on`_.
 - **On disk**: about 4 MB (3.8). The default cap is 5 MB per world (``max_mb``): every rebake adds its size to
   the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
-  texel on disk, depending on what it holds (a plain floor least, a prop most).
+  texel on disk, depending on what it holds (a plain floor least, a prop most). With
+  ``store_composed: true`` the composed textures come on top: for a furnished building of about
+  3,300 geoms and 417 light maps, 29 MB beside 23 MB of light maps (a made-up light; a real one
+  compresses less, by about a third on the light maps measured).
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
   the GPU, against 16 unbaked). The light maps are composed side by side, a large one in bands of rows
   (``BAND_TEXELS`` in ``roqsim.bake.compose``), so the time grows with the texels over the CPU's
   cores rather than with the largest map; the maps of an entity none of whose geoms is in the world
   (a ceiling the world removes) are not read. The compiled copy of the world the bake is checked
   against is let go once the world is drawn. A furnished building of a few thousand geoms and about
-  240 light maps composes in about 8 s on a desktop CPU.
+  240 light maps composes in about 8 s on a desktop CPU. With its composed textures in the bake
+  (``store_composed``) nothing is composed: on a heavily loaded machine, that
+  building loaded in 43 to 46 s instead of 86 to 90, the baked light taking 7 s instead of 48, at a
+  peak of 2.5 GB instead of 2.9. ``roqsim bake --compose-only`` took 1.5 to 3 minutes for its 417
+  light maps there.
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's
   frame rate; most of that is the key light's shadow pass. In software GL (no GPU) set ``moving_shadows: false``
   and the baked world draws at the unbaked world's rate; only what moves loses its shadow.
@@ -276,8 +283,8 @@ A bake may also hold the composed textures themselves, one lossless WebP per lig
 (``<entity>.composed.webp``, ``python -m pydoc roqsim.bake.store``): ``roqsim bake`` writes them
 when the world sets ``store_composed: true``. They are off by default because they cost disk: a
 composed texture is in colour and, where an entity's textures are finer than its light map, finer
-too, so they take one to three times the light maps' bytes, and every rebake adds them to the
-history of the repository the world lives in. They count in ``max_mb``. The key is not in the
+too, so they take about as many bytes as the light maps again, or more, and every rebake adds them
+to the history of the repository the world lives in. They count in ``max_mb``. The key is not in the
 fingerprint, so turning it on or off never makes a bake stale, and a load reads composed textures
 wherever a bake holds fitting ones, whichever world made it. A load reads a light map's
 composed texture instead of composing it when all of these hold, and composes it otherwise:
