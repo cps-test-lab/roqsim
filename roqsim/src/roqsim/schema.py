@@ -49,8 +49,9 @@ Declaring it::
     }
 
 What it checks: a required key is present, a value has the declared type (with ``int`` accepted for
-``float``, since YAML writes ``1`` for a one-metre offset), a number is within ``minimum``/
-``maximum``, a string is one of ``choices``, a sequence has ``length``, and -- with ``strict_keys``,
+``float``, since YAML writes ``1`` for a one-metre offset), a number given a ``minimum`` or a
+``maximum`` is a finite float (not infinity, NaN or an integer too large for a float) within them, a
+string is one of ``choices``, a sequence has ``length``, and -- with ``strict_keys``,
 which every plugin's schema is checked with unless it says why not -- that no key is unknown, which
 is the typo check nothing else can do.
 
@@ -102,6 +103,7 @@ in ``OPEN_KEYS``; the guard test over every shipped plugin refuses the first wit
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -112,11 +114,12 @@ from .document import nearest
 
 #: Config keys a component may carry without its own schema mentioning them, because something other
 #: than the world's author put them there: the spawn plugins' ``prefix``, the transport scope, the
-#: topic hardwire map, the per-endpoint QoS, a sensor's runtime fault block, and ``present``, which
-#: the base class reads and checks for every plugin (:meth:`roqsim.plugin.Plugin.validate_presence`
-#: refuses it, with the reason, on one that registers no entity). A plugin that declares one of these
+#: topic hardwire map, the per-endpoint QoS and frame ids, a sensor's runtime fault block, and
+#: ``present``, which the base class reads and checks for every plugin
+#: (:meth:`roqsim.plugin.Plugin.validate_presence` refuses it, with the reason, on one that registers
+#: no entity). A plugin that declares one of these
 #: in its own schema (with a type or a default) overrides the entry here.
-INJECTED_KEYS = frozenset({"prefix", "namespace", "topics", "qos", "fault", "present"})
+INJECTED_KEYS = frozenset({"prefix", "namespace", "topics", "qos", "frame_ids", "fault", "present"})
 
 #: How a type is named in the published schema -- the vocabulary a caller matches on, not Python's.
 _TYPE_NAMES = {bool: "bool", int: "int", float: "float", str: "str", list: "list", dict: "dict"}
@@ -367,9 +370,12 @@ def _check_value(name: str, spec: Field, value: Any) -> list[str]:
             f"'{name}' must be one of {', '.join(map(str, spec.choices))}, got {value!r}"
             + (f" -- {hint}" if hint else "")
         )
-    if number and spec.minimum is not None and value < spec.minimum:
+    bounded = spec.minimum is not None or spec.maximum is not None
+    if number and bounded and not finite(value):
+        errors.append(f"'{name}' must be a finite number, got {value}")
+    elif number and spec.minimum is not None and value < spec.minimum:
         errors.append(f"'{name}' must be >= {spec.minimum}{_unit(spec)}, got {value}")
-    if number and spec.maximum is not None and value > spec.maximum:
+    elif number and spec.maximum is not None and value > spec.maximum:
         errors.append(f"'{name}' must be <= {spec.maximum}{_unit(spec)}, got {value}")
     if spec.schema is not None and isinstance(value, dict):
         errors += validate(spec.schema, value, strict_keys=True, where=name, hints=spec.hints)
@@ -389,6 +395,14 @@ def _type_name(wanted: type) -> str:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def finite(value) -> bool:
+    """Whether the number *value* is a finite float, or an integer one holds."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an integer larger than any float
+        return False
 
 
 def _unit(spec: Field) -> str:

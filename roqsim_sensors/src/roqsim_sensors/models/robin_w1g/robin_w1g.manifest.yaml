@@ -5,18 +5,19 @@
 # `components:` (it merges into this one, per key); to opt out, set spawn_sensor config
 # `default_plugins: false`. Each entry below attaches to the mount because it is nested under it --
 # there is no ownership key to fill in. `exclude_body: mount` skips the sensor's own housing (a
-# standalone mount has no chassis); `frame_id: seyond_lidar` matches Seyond's own ROS driver.
+# standalone mount has no chassis); `frame_id: seyond` is Seyond's own ROS driver's default
+# (seyond_ros_driver @ 41b1f20, src/seyond_lidar_ros/launch/start.py).
 #
 components:
   - seyond_robin_w1g:
       site: robin_w1g
-      frame_id: seyond_lidar
+      frame_id: seyond
       exclude_body: mount
 
 # Field of view for `spawn_sensor: {show_fov: true}`. The W1G is camera-less, so there is no `<camera>`
 # to synthesise a frustum from and no bundled `_fov` mesh to
 # reveal; instead spawn_sensor synthesises a translucent angular SECTOR -- here a bounded, forward-facing
-# 120deg x 70deg wedge (not a 360deg dome like the Mid-360). The angular band mirrors the
+# 120deg x 74.9deg wedge, looking down (not a 360deg dome like the Mid-360). The angular band mirrors the
 # `seyond_robin_w1g` capture plugin's own FoV defaults; `near`/`far` are the shell's inner/outer radii.
 # A world may override the drawn radii per placement via `fov_near`/`fov_range`.
 fov:
@@ -24,5 +25,5 @@ fov:
   far: 70.0            # spec'd detection range (POD>90% @ 10% reflectivity); 150 m maximum
   h_min: -1.047197551   # -60 deg
   h_max: 1.047197551    # +60 deg (120 deg total, bounded band with inclusive endpoints)
-  v_min: -0.610865238   # -35 deg
-  v_max: 0.610865238    # +35 deg (70 deg total)
+  v_min: -1.043706893   # -59.8 deg
+  v_max: 0.263544717    # +15.1 deg (asymmetric, measured from the device's ROS driver's cloud)

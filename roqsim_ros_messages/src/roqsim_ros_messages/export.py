@@ -5,7 +5,7 @@
     roqsim rebuild --state run.mcap --format rosbag --output scan_bag --stream /scan /odom
     roqsim rebuild --state run.mcap --format rosbag --output bag --no-rebuild   # stored only; no GL
 
-A recording (format 5) holds what crossed the simulator's boundary: every stored output as its
+A recording (format 5 or 6) holds what crossed the simulator's boundary: every stored output as its
 endpoint gave it, the state at every tick of a rebuilt sensor, and what the run's ROS 2 bridge made
 of each endpoint (``roqsim.transports``). This writes what that bridge published, as it published
 it:
@@ -35,6 +35,17 @@ first (``source.until_reset``).
 
 The output is a rosbag2 directory: ``metadata.yaml`` and one mcap file (``ros2`` profile, ``cdr``,
 zstd-compressed chunks), the layout ``ros2 bag record -s mcap`` leaves.
+
+**The messages without a file.** :meth:`Export.messages` yields what :meth:`Export.write` writes,
+one :class:`Message` at a time in log-time order, for a caller that reads the run's ROS 2 messages
+rather than storing them -- a table of a topic, a merge with a bag recorded live::
+
+    from roqsim_ros_messages.export import Export
+
+    with Export("run.mcap") as export:
+        plans = export.select(export.plan(rebuild=False), ["/odom", "/scan"])
+        for m in export.messages(plans, start=10.0, stop=20.0):
+            m.log_time, m.topic, m.type, m.data          # ns, "/odom", "nav_msgs/msg/Odometry", CDR
 """
 
 from __future__ import annotations
@@ -112,6 +123,19 @@ class Plan:
         else:
             row["messages"] = self.messages
         return row
+
+
+@dataclass(frozen=True)
+class Message:
+    """One message of the bag, as :meth:`Export.messages` yields it and a bag holds it."""
+
+    #: The bag's log time in nanoseconds: the stamp the bridge gave it, the sim time of its step.
+    log_time: int
+    topic: str
+    #: The ROS 2 type name, ``nav_msgs/msg/Odometry``.
+    type: str
+    #: The message in CDR, as the bridge serialised it.
+    data: bytes
 
 
 def _ros_type(name: str) -> str:
@@ -204,6 +228,10 @@ class Export:
                     qos=b.get("qos"),
                     every_steps=int(b.get("every_steps", 1)),
                 )
+            elif plan.source == "derived":
+                # The TF topic, planned for an odometry's transform, carries an endpoint's own
+                # transforms too (a robot's moving links): it is written from those as well.
+                plan.source, plan.qos = side or "", b.get("qos")
             plan.endpoints.append(path)
             plan.lazy = plan.lazy or bool(
                 row.get("lazy") or self.outputs.get(path, {}).get("lazy") == "true"
@@ -298,6 +326,8 @@ class Export:
         streams = []
         for path in plan.endpoints:
             b = self.bridge["bindings"][path]
+            if b.get("topic") != plan.topic:
+                continue  # an odometry whose transform this topic carries: written from its own
             values = self.recording.output(path)
             streams.append(self._fill_each(path, b, values, plan, channel, tf_channel))
         yield from heapq.merge(*streams, key=lambda m: (m[0], m[1]))
@@ -416,6 +446,70 @@ class Export:
                     M.serialize(message, mtype),
                 )
 
+    # -- the bag's messages -----------------------------------------------------------------------
+
+    def span(self, start: float | None = None, stop: float | None = None) -> tuple[float, float]:
+        """The sim times a bag of this recording covers: its samples, outputs and steps, within
+        *start* and *stop* where given."""
+        rec = self.recording
+        first = float(min(rec.times)) if len(rec.times) else 0.0
+        last = float(max(rec.times)) if len(rec.times) else 0.0
+        for path in self.outputs:
+            times = rec.message_times("outputs/" + path)
+            if times:
+                first, last = min(first, times[0][0] / 1e9), max(last, times[-1][0] / 1e9)
+        stepped = rec.meta.get("stepped")
+        if stepped:
+            first, last = min(first, float(stepped[0])), max(last, float(stepped[1]))
+        lo = first if start is None else max(first, start)
+        hi = last if stop is None else min(last, stop)
+        return lo, hi
+
+    def messages(
+        self,
+        plans: list[Plan],
+        *,
+        start: float | None = None,
+        stop: float | None = None,
+        seconds: dict[str, float] | None = None,
+    ) -> Iterator[Message]:
+        """The messages of *plans* (:meth:`plan`, :meth:`select`) in log-time order, as in a bag.
+
+        What :meth:`write` writes, without a file: a caller that wants the run's ROS 2 messages --
+        a table, a merge with another bag -- reads them here, each the bridge's own message in CDR
+        at its stamp. A refused or left-out plan gives nothing. At one log time a stored topic's
+        message comes before the transform derived from it, and both before ``/clock``'s.
+
+        *seconds*, where given, gains the time each source spent producing its messages.
+        """
+        lo, hi = self.span(start, stop)
+        live = [p for p in plans if not p.refused and not p.left_out]
+        topics = {p.topic for p in live}
+        tf_topic = self.ros2.get("tf_topic", "/tf")
+        tf_channel = tf_topic if tf_topic in topics else None
+        seconds = {} if seconds is None else seconds
+        sources = []
+        for plan in live:
+            if plan.source == "stored":
+                source = self._stored(plan, plan.topic, tf_channel)
+            elif plan.topic == "/clock":
+                source = self._clock(plan, plan.topic, lo, hi)
+            elif plan.type == "tf2_msgs/msg/TFMessage" and plan.topic != tf_topic:
+                source = self._static(plan, plan.topic, lo)
+            else:
+                continue
+            sources.append(_timed(source, plan.topic, seconds))
+        rebuilt = [p for p in live if p.source == "rebuilt"]
+        if rebuilt:
+            label = "rebuilt: " + ", ".join(p.topic for p in rebuilt)
+            channels = {p.topic: p.topic for p in rebuilt}
+            sources.append(_timed(self._rebuilt(rebuilt, channels, lo, hi), label, seconds))
+        types = {p.topic: p.type for p in live}
+        for t, _order, topic, data in heapq.merge(*sources, key=lambda m: (m[0], m[1])):
+            if t < ns(lo) - 1 or t > ns(hi) + 1:
+                continue
+            yield Message(t, topic, types[topic], data)
+
     # -- writing ----------------------------------------------------------------------------------
 
     def write(
@@ -432,17 +526,7 @@ class Export:
 
         plans = self.select(self.plan(rebuild=rebuild), patterns)
         rec = self.recording
-        first = float(min(rec.times)) if len(rec.times) else 0.0
-        last = float(max(rec.times)) if len(rec.times) else 0.0
-        for path in self.outputs:
-            times = rec.message_times("outputs/" + path)
-            if times:
-                first, last = min(first, times[0][0] / 1e9), max(last, times[-1][0] / 1e9)
-        stepped = rec.meta.get("stepped")
-        if stepped:
-            first, last = min(first, float(stepped[0])), max(last, float(stepped[1]))
-        lo = first if start is None else max(first, start)
-        hi = last if stop is None else min(last, stop)
+        lo, hi = self.span(start, stop)
         out = Path(out)
         if out.exists() and any(out.iterdir()):
             raise ExportError(
@@ -452,8 +536,9 @@ class Export:
         mcap_path = out / f"{out.name}_0.mcap"
         live = [p for p in plans if not p.refused and not p.left_out]
         t0 = time.perf_counter()
-        counts: dict[int, int] = {}
+        counts: dict[str, int] = {}
         bounds: list[int] = []
+        seconds: dict[str, float] = {}
         with open(mcap_path, "wb") as fh:
             writer = Writer(fh, chunk_size=CHUNK_BYTES, compression=CompressionType.ZSTD)
             writer.start(profile="ros2", library="roqsim_ros_messages")
@@ -474,38 +559,21 @@ class Export:
                         )
                     },
                 )
-            tf_topic = self.ros2.get("tf_topic", "/tf")
-            sources = []
-            seconds: dict[str, float] = {}
-            for plan in live:
-                ch = channels[plan.topic]
-                if plan.source == "stored":
-                    source = self._stored(plan, ch, channels.get(tf_topic))
-                elif plan.topic == "/clock":
-                    source = self._clock(plan, ch, lo, hi)
-                elif plan.type == "tf2_msgs/msg/TFMessage" and plan.topic != tf_topic:
-                    source = self._static(plan, ch, lo)
-                else:
-                    continue
-                sources.append(_timed(source, plan.topic, seconds))
-            rebuilt = [p for p in live if p.source == "rebuilt"]
-            if rebuilt:
-                label = "rebuilt: " + ", ".join(p.topic for p in rebuilt)
-                sources.append(_timed(self._rebuilt(rebuilt, channels, lo, hi), label, seconds))
-            for t, _order, ch, data in heapq.merge(*sources, key=lambda m: (m[0], m[1])):
-                if t < ns(lo) - 1 or t > ns(hi) + 1:
-                    continue
-                writer.add_message(ch, t, data, t)
-                counts[ch] = counts.get(ch, 0) + 1
+            for m in self.messages(plans, start=lo, stop=hi, seconds=seconds):
+                writer.add_message(channels[m.topic], m.log_time, m.data, m.log_time)
+                counts[m.topic] = counts.get(m.topic, 0) + 1
                 if not bounds:
-                    bounds = [t, t]
-                bounds[1] = max(bounds[1], t)
+                    bounds = [m.log_time, m.log_time]
+                bounds[1] = max(bounds[1], m.log_time)
             writer.finish()
+        rebuilt = [p for p in live if p.source == "rebuilt"]
         for plan in live:
-            ch = channels[plan.topic]
-            plan.messages = counts.get(ch, 0)
+            plan.messages = counts.get(plan.topic, 0)
         self._write_metadata(out, mcap_path, live, bounds)
         refused = [p for p in plans if p.refused]
+        from roqsim.rebuild import gl_comparison
+        from roqsim.rendering import bound_gl_record
+
         return {
             "source": {
                 "path": str(self.state),
@@ -526,6 +594,9 @@ class Export:
             "refused": [
                 {"topic": p.topic, "endpoints": p.endpoints, "why": p.refused} for p in refused
             ],
+            # What the rebuilt streams were drawn on, against what the run drew on: their frames are
+            # the run's only on the same kind of device (roqsim.rebuild.gl_comparison).
+            "gl": gl_comparison(rec.meta.get("gl"), bound_gl_record() if rebuilt else []),
             "timing": {
                 "total_s": round(time.perf_counter() - t0, 3),
                 # Producing each source's messages (decoding, filling, serialising; for the rebuilt
@@ -654,7 +725,7 @@ def main(argv: list | None = None) -> int:
             "exit status 4; the bag holds every other one.",
         ),
     )
-    parser.add_argument("--state", required=True, metavar="PATH", help="a format 5 recording")
+    parser.add_argument("--state", required=True, metavar="PATH", help="a format 5 or 6 recording")
     parser.add_argument("--output", metavar="DIR", help="the rosbag2 directory to write (new)")
     parser.add_argument(
         "--stream",

@@ -156,7 +156,7 @@ class HeightfieldPlugin(Plugin):
             path = Path(self.source)
             if not path.is_absolute():
                 # Relative to the world file, like every other path a world names.
-                path = Path(self.base_dir or ".") / path
+                path = Path(self.dir_for("source") or ".") / path
             if not path.is_file():
                 raise RuntimeError(f"heightfield: elevation source {str(path)!r} not found")
             grid = self._read_file(path)

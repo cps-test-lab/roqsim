@@ -18,8 +18,11 @@ MCP server exposes two native-window tools a *human* answers in —
   ``floorplan.json``, never an embedded copy), so ``roqsim scenes scene-to-floorplan``
   round-trips a scene back to its floorplan JSON by following that reference. The floorplan-level and
   per-room ``description``\ s ride in ``floorplan.json`` and can be edited there later with no re-bake.
-  The sketch states its ``version`` (``1``; absent means 1), and every reader refuses a newer one, or
+  The sketch states its ``version`` (absent means 1), and every reader refuses a newer one, or
   a key it does not read at any level, naming the nearest known key, before it builds anything.
+  Every writer states the least version that holds what the sketch uses: ``3`` where the sketch
+  states its ``floor``, ``2`` where a line has a ``thickness_m`` or the sketch has ``columns``, else
+  ``1``, so a floorplan that uses none of them still reads in a roqsim that predates them.
   See :ref:`sketch-floorplan-tool` below. The authoring loop is sketch, ``roqsim scenes
   floorplan-to-world``, then ``review_scene_by_human``, repeated until the review passes.
 
@@ -29,7 +32,7 @@ MCP server exposes two native-window tools a *human* answers in —
   ``roqsim sim --record``, rendered headless. It is how an *agent* looks at a scene, where the two
   tools above are how it asks a *human* to. See :ref:`render-scene-tool` below.
 
-The sketch window is not the only source of that JSON. Three tools in ``roqsim_scenes`` produce the
+The sketch window is not the only source of that JSON. Four tools in ``roqsim_scenes`` produce the
 same schema from something that already exists, leaving the generator downstream unchanged:
 
 * ``roqsim scenes mapimage-to-floorplan`` — when the layout exists only as a *picture* (an
@@ -41,12 +44,18 @@ same schema from something that already exists, leaving the generator downstream
   the cells *are*, obstacles or architecture, and the floorplan tool refuses grids that turn out to
   be the former rather than inventing walls through them.
 * ``roqsim scenes dxf-to-floorplan`` — when the layout exists as a CAD drawing.
+* ``roqsim scenes meshes-to-floorplan`` — when the building exists as meshes: a scene any importer
+  wrote (USD, SDF). It reads walls with their thickness (one line per facet of a faceted curve),
+  openings with width, sill and head (doors from the leaves standing in a hole, windows per glazed
+  bay), and columns, from the shapes and never from names; ``--roles`` says what the shapes cannot,
+  and its ``report.json`` names every object with what became of it and why. The human reviews the
+  result in this window, seeded with it.
 
 Every ``roqsim scenes`` tool, including the SDF/USD/json-ld importers and ``fuel-fetch``, is listed
 with where it is covered in ``roqsim_scenes/README.md`` (*Commands*).
 
 The image and grid tools emit axis-aligned walls only; the DXF tool keeps each drawn LINE/LWPOLYLINE
-segment at its own angle. A hand-drawn plan still belongs in the sketch window — the generator itself
+segment at its own angle, and the mesh tool each wall's own angle and thickness. A hand-drawn plan still belongs in the sketch window — the generator itself
 places a wall at any angle.
 
 To *look* at a floorplan without opening a window — a review of what a sketch produced, or the layout an
@@ -182,22 +191,28 @@ The ``sketch_floorplan_by_human`` tool
                               timeout_s: float | None = None, title: str = "",
                               size: str = "760x760") -> dict
 
-A 2D top-view window with six modes — **draw** a wall (either **drag** freehand, straightened into
+A 2D top-view window with seven modes — **draw** a wall (either **drag** freehand, straightened into
 lines the instant the pencil lifts, or **click** a start point then **click** the end for one
 straight wall), **move** a point, place a **door** or a **window** (button *Win*) opening (openings
-cannot overlap on the same wall), **mark** a prop (drop a point and name it; hold and drag a
+cannot overlap on the same wall), place a **column** (button *Col*), **mark** a prop (drop a point
+and name it; hold and drag a
 direction to also set its heading), **delete** a wall/opening/marker — plus per-room name
 boxes. The canvas is an unbounded
 plane (wheel zooms, right-drag pans, a scale-bar legend shows the current scale; the view auto-zooms
 to a seeded floorplan) — there is no overall room size. It returns a **finished, structured** sketch
-(no raw-stroke step to post-process)::
+(no raw-stroke step to post-process), at sketch ``version`` 3 where it carries a ``floor`` (what
+version 3 added), at ``version`` 2 where it has a line's ``thickness_m`` or ``columns`` (what
+version 2 added), else at ``version`` 1; an older sketch still reads::
 
     {"comment": str,
      "rooms":  [{"id": 1, "name": "room 1", "line_ids": [1, 2, 3, 4]}],
-     "lines":  [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 8.0, "y1_m": 0.0}],
+     "lines":  [{"id": 1, "x0_m": 0.0, "y0_m": 0.0, "x1_m": 8.0, "y1_m": 0.0,
+                 "thickness_m": 0.38}],                # thickness_m optional
      "doors":  [{"id": 1, "line_id": 1, "t": 0.5, "width_m": 0.9},
                 {"id": 2, "line_id": 1, "t": 0.8, "width_m": 1.2, "kind": "window",
                  "sill_m": 0.9, "height_m": 2.1}],
+     "columns": [{"id": 1, "x_m": 4.0, "y_m": 2.0, "width_m": 0.3, "depth_m": 0.4, "yaw_deg": 0},
+                 {"id": 2, "x_m": 6.0, "y_m": 2.0, "diameter_m": 0.35}],
      "markers": [{"id": 1, "x_m": 2.5, "y_m": 3.0, "comment": "office table", "in_room": 1,
                   "yaw_deg": 90}]}   # yaw_deg only present when a heading was dragged
 
@@ -208,7 +223,26 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   in every render): at a corner of two walls each runs on past the corner point until its end lies
   1 mm inside the other wall, closing the corner's outside at a right angle and narrowing it at others,
   and of two boxes that overlap one stands 1 mm lower. Two lines drawn over each other along their
-  length still show their sides in one plane.
+  length still show their sides in one plane. A line's ``thickness_m`` is its wall's thickness;
+  a line without one takes the generator's ``--wall-thickness``. The window draws each wall as a band
+  of its thickness, edits it in the wall's row (empty: the default), and gives new walls the
+  *Wall thickness* typed above the lists. Walls of different thickness close
+  their corners too: each runs on by the other's half-thickness.
+* **floor** — optional (version 3), ``rect`` or ``outline``: what the generator's floor and ceiling
+  cover. Absent, the walls' bounding rectangle (``rect``). ``outline`` floors what the walls
+  enclose, out to their outer faces, and refuses by name a wall or column that touches no room (an
+  enclosed area of at least 1 m² as traced, about 1.1 m square clear) or reaches more than 2.6 m
+  from one, measured inside the floor: a fin, a hairpin, a wall joining two buildings far apart. A wall run on past a corner within that is
+  floored under it; a corner is measured like a fin, so one of 10° builds between walls up to
+  0.23 m thick. The rule, its refusals and its reason are in ``roqsim_scenes``' README, "The floor's
+  extent". The window carries it through unedited.
+* **columns** — pillars (*Col* places one 0.3 x 0.3 m; its row under *Columns* edits width, depth and
+  yaw, or a diameter for a round one; **move** drags it, **delete** removes it), built as colliding prisms named ``Column_NN`` (the shared look gives them
+  the wall plaster), each a rectangle (``width_m`` along its own x, ``depth_m``,
+  turned by ``yaw_deg``) or round (``diameter_m``), centred on ``x_m``, ``y_m`` and standing from the
+  floor to the wall top. A column in a wall stands 1 mm lower than the wall, as two overlapping walls
+  do, and a side of it flush with the wall's face is set 1 mm back into the column, so no two faces
+  lie in one plane.
 * **rooms** — the closed loops the walls enclose, auto-detected (planar faces), listed biggest-first
   and **nameable** (default ``room N``). Metadata for naming/lookup; the bake builds geometry from
   ``lines``.
@@ -222,17 +256,22 @@ to a seeded floorplan) — there is no overall room size. It returns a **finishe
   wider than its wall. ``kind`` says what fills it:
 
   - a **door** (no ``kind``, the default) gets a **swing-door leaf** (the ``door`` plugin — a hinged
-    leaf with a position actuator, ROS-controllable as an automatic door); ``roqsim scenes
+    leaf with a position actuator, ROS-controllable as an automatic door), hung 1 cm proud of its
+    wall's face whatever the wall's thickness, so it swings clear of the reveal; ``roqsim scenes
     floorplan-to-world``'s ``--doors-map`` overrides per door which side is fixed, which way it swings,
     how open it starts, the leaf model (``door`` / ``door_glass``), its ``color`` / ``frame_color``,
-    the ``speed`` it opens and closes at, and whether it is ``controllable``. A **full-height**
+    the ``speed`` it opens and closes at, whether it is ``controllable``, and ``leaves: 2`` for
+    a double door (two leaves of half the width, hinged on both jambs, one machine). A **full-height**
     opening (``height_m`` = the wall top) stays a bare doorway. ``leaf: false`` makes it a **cased
     opening** (casing welded, no leaf, no hinge/actuator/ROS). A door opening above the floor is
     refused, since a door stands on the floor, unless it is ``skip``\ ped.
   - a **window** (``"kind": "window"``) gets the parametric ``window`` plugin, sized from the opening
     itself: its width, sill and head, and the wall's thickness, 1 mm short at each side (at a
-    corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``frame``, ``glass``, ``color``,
-    ``glass_color``, ``name`` and ``prefix``.
+    corner, it stops at the face of the wall it meets). Its ``--doors-map`` entry may set ``depth``
+    (from its ``glass`` up to that default, shallower for a frame set in the wall's reveal),
+    ``frame``, ``glass`` (no thicker than that depth),
+    ``color``, ``glass_color``, the frame's and the glass's highlight (``specular``, ``shininess``,
+    ``glass_specular``, ``glass_shininess``), ``name`` and ``prefix``.
 
   ``skip: true`` in the ``--doors-map`` emits no plugin at all, for an opening something else fills or
   a deliberately bare gap. A map entry for an id the floorplan does not have, or with a key its kind

@@ -9,6 +9,7 @@ hinge, a passive slide and a ball joint.
 from __future__ import annotations
 
 import mujoco
+import numpy as np
 import pytest
 
 from roqsim.context import Entity, SimContext
@@ -54,6 +55,8 @@ def _plugin(**cfg):
     mujoco.mj_forward(model, data)
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
+    ctx.step_start.take(data)
     ctx.entities.add(
         Entity(
             name="robot", kind="robot", body="r_base_link", meta={"prefix": "r_", "namespace": ""}
@@ -80,14 +83,44 @@ def test_the_state_is_the_joints_state():
     ctx, plugin = _plugin()
     ctx.data.ctrl[0] = 5.0  # spin the wheel
     for _ in range(200):
-        mujoco.mj_step(ctx.model, ctx.data)
-        plugin.post_step(ctx)
+        _step(ctx, plugin)
     js = plugin.joint_states()
     pos, vel, eff = js.positions, js.velocities, js.efforts
     assert vel[0] == pytest.approx(5.0, abs=0.5)
     assert abs(pos[0]) > 0.1
     assert eff[0] != 0.0, "a driven joint reports the actuator's generalised force"
     assert eff[1] == 0.0, "a passive joint reports no actuator effort"
+
+
+def _step(ctx, plugin):
+    # What the engine does around the physics: keep the start state, step, then post_step.
+    ctx.step_start.take(ctx.data)
+    mujoco.mj_step(ctx.model, ctx.data)
+    plugin.post_step(ctx)
+
+
+def test_the_state_is_the_one_the_step_started_from_as_the_poses_are():
+    """After mj_step, qpos is the step's end and the body poses its start; the message describes
+    the start, the instant of every pose, scan and frame stamped with it."""
+    ctx, plugin = _plugin()
+    ctx.data.ctrl[0] = 5.0
+    m, d = ctx.model, ctx.data
+    wheel = m.joint("r_wheel_joint")
+    for _ in range(100):
+        start = float(d.qpos[wheel.qposadr[0]])
+        _step(ctx, plugin)
+    js = plugin.joint_states()
+    assert js.positions[0] == start
+    assert js.positions[0] != float(d.qpos[wheel.qposadr[0]]), "the step's end differs"
+    # The wheel body's orientation relative to the base, from the poses mj_step computed, is the
+    # rotation by the published angle about the wheel's axis.
+    base, body = m.body("r_base_link").id, m.body("r_wheel").id
+    rel = np.zeros(4)
+    inv = np.zeros(4)
+    mujoco.mju_negQuat(inv, d.xquat[base])
+    mujoco.mju_mulQuat(rel, inv, d.xquat[body])
+    angle = 2.0 * np.arctan2(rel[2], rel[0])  # about y
+    assert angle == pytest.approx(js.positions[0], abs=1e-9)
 
 
 def test_joints_restricts_and_orders_the_message():

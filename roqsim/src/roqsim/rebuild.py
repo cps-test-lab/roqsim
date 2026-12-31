@@ -51,6 +51,8 @@ rate avoids.
 
 **Which streams by default.** Every stream of every rebuildable sensor: an output carrying a sensor's
 payload (:data:`SENSOR_PAYLOADS`). A selection by stream path takes exactly that stream.
+Only the chosen streams report a consumer, so a sensor draws only what they need: a depth camera's
+depth alone costs no colour pass where its depth renders through the colour camera.
 
 **What a recording cannot hold**, and a rebuild therefore cannot reproduce: a sensor fault written
 while the run was in progress (a rebuild casts nominal), and a model change at run time that is not
@@ -344,6 +346,7 @@ class Streams:
         """
         chosen = self.select() if chosen is None else chosen
         plan = self.schedule(chosen, at=at, start=start, stop=stop, rate=rate)
+        self._ask_for(chosen)
         by_sensor: dict[str, list[Stream]] = {}
         for s in chosen:
             by_sensor.setdefault(s.sensor, []).append(s)
@@ -371,6 +374,20 @@ class Streams:
                             f"(sample {index}) after its sensor captured."
                         )
                     yield Frame(stream, sample.sim_time, index, payload)
+
+    def _ask_for(self, chosen: list[Stream]) -> None:
+        """Make the chosen streams the only ones a consumer asks for.
+
+        A rebuilt world has no transport, so every endpoint reads as wanted
+        (:meth:`roqsim.context.Endpoint.wanted`) and a sensor would produce all its streams for any
+        one of them. Each rebuildable stream now reports a subscriber exactly when it is chosen, so a
+        sensor that skips what nobody asks for -- a depth camera's colour pass while only its depth
+        is chosen -- does so here as it does in a run.
+        """
+        wanted = {s.path for s in chosen}
+        for stream in self.streams:
+            if stream.endpoint is not None:
+                stream.endpoint.has_subscribers = lambda path=stream.path: path in wanted
 
     # -- metadata ---------------------------------------------------------------------------------
 
@@ -424,6 +441,28 @@ class Streams:
             "frames": sum(e["frames"] for e in out_streams),
             "streams": out_streams,
         }
+
+
+def gl_comparison(run: list[dict] | None, rebuild: list[dict]) -> dict:
+    """Whether frames rebuilt on the GL contexts *rebuild* are drawn as the run drew its own.
+
+    *run* is the recording's ``gl`` (:func:`roqsim.rendering.bound_gl_record` at the run's close;
+    ``None`` for a recording that predates it), *rebuild* the same for this process. A camera drawn
+    on another kind of device -- a GPU where the run had a CPU rasteriser -- gives other pixels for
+    the same state, so a caller that hands rebuilt frames on says which they are.
+
+    ``same_device`` is ``True`` when every context the rebuild bound is one the run bound, ``False``
+    when both bound some and the rebuild bound another, and ``None`` when it cannot be told: the
+    recording does not say (it predates the record, or its run was killed before close), the run
+    drew nothing (a camera nobody subscribed to), the rebuild drew nothing, or a context's device
+    could not be read.
+    """
+    same = None
+    known = all(row.get("device") for row in [*(run or []), *(rebuild or [])])
+    if run and rebuild and known:
+        bound = {(row.get("backend"), row.get("device")) for row in run}
+        same = all((row.get("backend"), row.get("device")) in bound for row in rebuild)
+    return {"run": run, "rebuild": rebuild, "same_device": same}
 
 
 def _sha256(path: Path) -> str:
@@ -531,12 +570,16 @@ def run_rebuild(
                 P.encode(frame.payload)  # encoding is part of what is timed
                 counts[frame.stream.path] = counts.get(frame.stream.path, 0) + 1
         seconds = time.perf_counter() - t0
+        from .rendering import bound_gl_record
+
+        gl = gl_comparison(streams.recording.meta.get("gl"), bound_gl_record())
         total = sum(counts.values())
         steady = seconds - first[0] if first else 0.0
         return {
             **manifest,
             "output": None if output is None else str(Path(output).resolve()),
             "written": counts,
+            "gl": gl,
             "timing": {
                 "build_s": round(streams.build_seconds, 3),
                 "first_frame_s": round(first[0], 4) if first else None,

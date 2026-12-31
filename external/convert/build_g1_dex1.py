@@ -83,7 +83,7 @@ UNITREE_ROS_URL = "https://github.com/unitreerobotics/unitree_ros"
 URDF_NAME = "g1_29dof_mode_15_with_dex1_1.urdf"
 
 # The 12 leg joints in policy order. Must stay byte-identical to roqsim_humanoid.plugins.g1_locomotion
-# LEG_JOINTS: the pretrained motion.pt indexes its observation and action vectors by this exact
+# LEG_JOINTS: the pretrained motion.onnx indexes its observation and action vectors by this exact
 # sequence, and these keep <motor> (torque) actuators so that plugin drives them unchanged.
 LEG_JOINTS = (
     "left_hip_pitch_joint",

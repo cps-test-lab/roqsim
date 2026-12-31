@@ -79,6 +79,7 @@ from .rendering import (
     DEFAULT_RENDERER,
     FrameRenderer,
     GLBackendError,
+    RenderLimitError,
     check_gl_backend,
     draws_with_gl,
     focus_camera,
@@ -803,6 +804,8 @@ def open_frame_renderer(model, width: int, height: int, **kwargs) -> FrameRender
     name = kwargs.get("renderer") or DEFAULT_RENDERER
     try:
         return FrameRenderer(model, width, height, **kwargs)
+    except RenderLimitError:
+        raise
     except Exception as err:  # noqa: BLE001 - any GL init failure maps to the same guidance
         if draws_with_gl(name):
             raise RenderGLError(GL_HELP.format(err=err)) from err
@@ -1732,6 +1735,7 @@ def main(argv: list | None = None) -> int:
             )
         except (
             RenderError,
+            RenderLimitError,
             RendererError,
             RecordingError,
             PluginError,
@@ -1774,6 +1778,7 @@ def main(argv: list | None = None) -> int:
         )
     except (
         RenderError,
+        RenderLimitError,
         RecordingError,
         DisplayError,
         ViewError,

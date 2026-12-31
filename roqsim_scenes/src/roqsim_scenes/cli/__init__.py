@@ -40,6 +40,8 @@ scenes.add_command(tool("roqsim_scenes.cli.gridmap_to_floorplan"))
 scenes.add_command(tool("roqsim_scenes.cli.mapimage_to_floorplan"))
 scenes.add_command(tool("roqsim_scenes.cli.floorplan_to_world"))
 scenes.add_command(tool("roqsim_scenes.dxf_to_floorplan"))
+# A building given as meshes (any importer's scene.json) read back as a floorplan to review and build
+scenes.add_command(tool("roqsim_scenes.cli.meshes_to_floorplan"))
 
 # Stage 2 -- scene.json becomes the MJCF a world loads
 scenes.add_command(tool("roqsim_scenes.cli.scene_to_mjcf"))

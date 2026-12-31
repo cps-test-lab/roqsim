@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import pytest
+from engine_step import engine_step
 from synthetic_recording import RowWriter
 
 from roqsim import exit_status, health
@@ -100,6 +101,7 @@ def test_the_recording_is_readable_while_the_recorder_is_still_open(tmp_path, mo
         run = "#0"
 
     ctx = Ctx()
+    ctx.before_physics = []
     ctx.model = model
     ctx.data = mujoco.MjData(model)
     ctx.sim_time = 0.0
@@ -108,7 +110,7 @@ def test_the_recording_is_readable_while_the_recorder_is_still_open(tmp_path, mo
     rate = snap_fps(1 / model.opt.timestep, model.opt.timestep)  # every step
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", rate)
     for _ in range(5):
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         ctx.sim_time = float(ctx.data.time)
         recorder.sample(ctx)
 
@@ -971,6 +973,7 @@ def test_the_recorder_writes_the_roster_and_follows_a_change(tmp_path, monkeypat
         run = "#0"
 
     ctx = Ctx()
+    ctx.before_physics = []
     ctx.model = model
     ctx.data = mujoco.MjData(model)
     ctx.sim_time = 0.0
@@ -982,7 +985,7 @@ def test_the_recorder_writes_the_roster_and_follows_a_change(tmp_path, monkeypat
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", rate)
 
     def step():
-        mujoco.mj_step(model, ctx.data)
+        engine_step(ctx)
         ctx.sim_time = float(ctx.data.time)
         recorder.sample(ctx)
 
@@ -1014,16 +1017,38 @@ def test_the_recorder_needs_no_registry(tmp_path, monkeypatch):
         run = "#0"
 
     ctx = Ctx()
+    ctx.before_physics = []
     ctx.model = model
     ctx.data = mujoco.MjData(model)
     ctx.sim_time = 0.0
     ctx.seed = 0
 
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", rate=snap_fps(10.0, model.opt.timestep))
-    mujoco.mj_step(model, ctx.data)
+    engine_step(ctx)
     ctx.sim_time = float(ctx.data.time)
     recorder.sample(ctx)
     _, poses = health.Tail(tmp_path / "run.mcap").rows()
     assert {p.frame for p in poses} == {"base"}
     roster, error = health.read_roster(tmp_path / "run.mcap")
     assert roster == {} and "roqsim.entities" in error
+
+
+@pytest.mark.parametrize("version", [5, 6])
+def test_tail_reads_the_poses_of_either_format(tmp_path, version):
+    """Format 5 wrote ``poses`` as JSON, format 6 as CBOR: the tail reads each by its channel."""
+    writer = RowWriter(tmp_path / "run.mcap", version=version)
+    for sim in (1.0, 2.0):
+        writer.clock(100.0 + sim, sim)
+        writer.poses(sim, {"base": (sim * 0.5, -1.25, 0.0), "arm": (0.0, 0.0, 0.123456)})
+    writer.chunk()
+    writer.abandon()
+    tail = health.Tail(tmp_path / "run.mcap")
+    _clock, poses = tail.rows()
+    assert tail.malformed == 0
+    assert [(p.sim_ts, p.frame, p.pos) for p in poses] == [
+        (1.0, "base", (0.5, -1.25, 0.0)),
+        (1.0, "arm", (0.0, 0.0, 0.123456)),
+        (2.0, "base", (1.0, -1.25, 0.0)),
+        (2.0, "arm", (0.0, 0.0, 0.123456)),
+    ]
+    assert poses[0].quat == (0.0, 0.0, 0.0, 1.0)

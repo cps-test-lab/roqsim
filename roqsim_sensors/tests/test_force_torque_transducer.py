@@ -16,7 +16,9 @@ def _read_at(engine, steps: int) -> tuple[np.ndarray, np.ndarray, float]:
     for _ in range(steps):
         engine.step()
     force, torque = _plugin(engine).read()
-    return force, torque, engine.ctx.sim_time
+    # The instant the reading describes: the start of the step mj_step computed its sensor data in,
+    # one physics step before sim_time (architecture §2, "One instant per step").
+    return force, torque, engine.ctx.step_start.time
 
 
 def test_defaults_leave_the_reading_alone():

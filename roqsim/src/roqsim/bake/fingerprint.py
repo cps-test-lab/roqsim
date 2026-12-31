@@ -91,7 +91,11 @@ def compute(export: Export, light: dict, settings: BakeSettings) -> dict:
             sel = ent.geom == gi
             part = geoms.setdefault(
                 rec.key,
-                {"entities": {}, "material": material_record(export.materials[rec.material])},
+                {
+                    "entities": {},
+                    "material": material_record(export.materials[rec.material]),
+                    "double_sided": bool(rec.double_sided),
+                },
             )
             part["entities"][ent.name] = summary(ent.pos[sel], ent.uv1[sel])
     return {
@@ -153,7 +157,17 @@ def compare(stored: dict, current: dict) -> dict:
             for k in set(current.get("settings", {})) | set(stored.get("settings", {}))
             if current.get("settings", {}).get(k) != stored.get("settings", {}).get(k)
         )
-        reasons.append(f"the bake's settings differ ({', '.join(diff)})")
+        if "layout" in diff:
+            had = stored.get("settings", {}).get("layout") or 0
+            now = current.get("settings", {}).get("layout") or 0
+            reasons.append(
+                "its light maps were laid out before faces were kept off shared texels"
+                if had < now
+                else f"its light maps were laid out by a newer layout ({had}, this one is {now})"
+            )
+            diff.remove("layout")
+        if diff:
+            reasons.append(f"the bake's settings differ ({', '.join(diff)})")
     status = "stale" if reasons else ("partial" if missing else "fresh")
     return {
         "status": status,

@@ -200,7 +200,9 @@ def _tracking_error(tmp_path, feedforward):
     worst = 0.0
     for _ in range(int(round(ts[-1] / DT))):
         engine.step()
-        planned = tr.sample(engine.ctx.sim_time - t0)[0][0]
+        # The controller state describes the step's start (ctx.step_start), one step before its
+        # stamp: the plan is sampled at that instant.
+        planned = tr.sample(engine.ctx.step_start.time - t0)[0][0]
         worst = max(worst, abs(_measured(arm)["elbow_joint"] - planned))
     return math.degrees(worst)
 

@@ -220,7 +220,7 @@ class SpawnRobotPlugin(Plugin):
         settings = self.settings_for(config)
         if isinstance(settings.model, str) and settings.model:
             try:
-                resolve_model(settings.model, base_dir=self.base_dir)
+                resolve_model(settings.model, base_dir=self.dir_for("model"))
             except ModelError as exc:
                 errors.append(str(exc))
         try:
@@ -237,7 +237,7 @@ class SpawnRobotPlugin(Plugin):
 
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
         settings = self.settings
-        asset = resolve_model(settings.model, base_dir=self.base_dir)
+        asset = resolve_model(settings.model, base_dir=self.dir_for("model"))
         child = mujoco.MjSpec.from_file(str(asset.path))
         # Resolve mesh/texture refs to absolute paths across the model's asset dirs (own package plus
         # any borrowed via the manifest's `assets:`), so compilation does not depend on CWD.

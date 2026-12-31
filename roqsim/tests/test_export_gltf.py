@@ -807,6 +807,23 @@ def test_a_geoms_own_colour_wins_over_its_materials_as_mujoco_draws_it(tmp_path)
     assert tinted["pbrMetallicRoughness"]["baseColorFactor"] == [1.0, 0.0, 0.0, 1.0]
 
 
+def test_a_materials_metallic_and_roughness_are_its_gltf_ones(tmp_path):
+    """A material that sets them is exported with them; one that leaves them unset (MuJoCo's -1) is
+    not metallic and as rough as its shininess leaves it."""
+    xml = """<mujoco><asset>
+    <material name="chrome" metallic="1" roughness="0.2"/>
+    <material name="paint" shininess="0.3"/></asset><worldbody>
+    <geom name="c" type="sphere" size=".1" material="chrome"/>
+    <geom name="p" type="sphere" size=".1" material="paint" pos="1 0 0"/>
+    </worldbody></mujoco>"""
+    model, data = _compile(xml)
+    glb = _export(model, data, tmp_path)
+    chrome = _material_of(glb, "c")[0]["pbrMetallicRoughness"]
+    paint = _material_of(glb, "p")[0]["pbrMetallicRoughness"]
+    assert chrome["metallicFactor"] == 1.0 and chrome["roughnessFactor"] == pytest.approx(0.2)
+    assert paint["metallicFactor"] == 0.0 and paint["roughnessFactor"] == pytest.approx(0.7)
+
+
 def test_a_cube_texture_is_refused_by_name(tmp_path, capsys):
     xml = """<mujoco><asset>
     <texture name="cube" type="cube" builtin="checker" width="8" height="8" rgb1="1 0 0" rgb2="0 0 1"/>
@@ -1357,3 +1374,32 @@ def test_a_light_shining_straight_up_is_turned_half_round():
 
     np.testing.assert_allclose(_quat_rotate(rotation_onto([0, 0, 1]), [0, 0, -1]), [0, 0, 1])
     np.testing.assert_allclose(_quat_rotate(rotation_onto([0, 0, -1]), [0, 0, -1]), [0, 0, -1])
+
+
+_TWO_SIDED = """
+<mujoco>
+  <asset>
+    <mesh name="q2" inertia="shell" vertex="0 0 0  1 0 0  1 0 1  0 0 1"
+          face="0 1 2  0 2 3  2 1 0  3 2 0"/>
+    <mesh name="q" inertia="shell" vertex="0 0 0  1 0 0  1 0 1  0 0 1" face="0 1 2  0 2 3"/>
+  </asset>
+  <custom><text name="roqsim:double_sided" data='["sheet"]'/></custom>
+  <worldbody>
+    <geom contype="0" conaffinity="0" name="sheet" type="mesh" mesh="q2" rgba="0.8 0.2 0.2 1"/>
+    <geom contype="0" conaffinity="0" name="other" type="mesh" mesh="q" rgba="0.8 0.2 0.2 1" pos="0 2 0"/>
+  </worldbody>
+</mujoco>
+"""
+
+
+def test_a_double_sided_geom_is_one_mesh_with_a_double_sided_material(tmp_path):
+    """glTF draws a surface from both sides by its material; MuJoCo's twin faces are left out."""
+    model, data = _compile(_TWO_SIDED)
+    glb = _export(model, data, tmp_path)
+    nodes = {glb.nodes[n]["extras"]["geom"]: n for n in glb.geom_nodes()}
+    assert set(nodes) == {"sheet", "other"}
+    prims = {k: glb.primitive(n) for k, n in nodes.items()}
+    mats = {k: glb.json["materials"][p["material"]] for k, p in prims.items()}
+    assert mats["sheet"].get("doubleSided") is True and "doubleSided" not in mats["other"]
+    faces = {k: len(glb.accessor(p["indices"])) // 3 for k, p in prims.items()}
+    assert faces == {"sheet": 2, "other": 2}  # the sheet's two faces, not their twins

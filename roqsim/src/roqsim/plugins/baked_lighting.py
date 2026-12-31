@@ -54,13 +54,19 @@ schema)::
       quality: default      # default (sized for a CPU) | high (full quality, for a GPU; > 5 MB)
       texels_per_m: {}      # light-map resolution per class, over the preset: {shell, floor, props}
       samples: 0            # Cycles samples per texel, over the preset (0: the preset's)
+      shrink_unseen: true   # a shell face nothing in the world sees is laid out at a twentieth
+      prop_cap: 0           # the most a prop's light map may be across, texels (0: the preset's)
+      map_cap: 0            # the most any other light map may be across, texels (0: the preset's)
       denoise: true         # Open Image Denoise over the passes
       lights: auto          # auto (fixtures, else MJCF lights, else the default) | a list of lights
+      sky: 20               # a uniform white sky's radiance, W/(m² sr), lighting every face open
+                            #   to it; left out: the rule's (0.0025 with the default light, else 0)
       emitters: []          # lamps no material declares: [{match: glob, strength_w_m2: 20.0}]
       exclude: []           # static geoms (glob on the name) left unbaked, lit live
       occluders: null       # the moving geoms (globs) whose shadow is baked; when not set, what
                             #   hangs on a joint to the world does and what floats free does not
       moving_shadows: true  # the key light throws the shadow of what moves (off for software GL)
+      cache: true           # keep the composed bake in $XDG_CACHE_HOME/roqsim/composed, load it from there
       max_mb: 5.0           # the most the bake may take on disk; roqsim bake fails above it
 """
 
@@ -68,6 +74,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco
@@ -99,13 +106,47 @@ class BakedLightingPlugin(Plugin):
             int, default=0, minimum=0, doc="Cycles samples per texel (0: the preset's)"
         ),
         "denoise": Field(bool, default=True, doc="Open Image Denoise over the passes"),
+        "shrink_unseen": Field(
+            bool,
+            default=True,
+            doc="lay out shell faces nothing in the world faces at a twentieth (a world seen from "
+            "inside); false for one seen from outside",
+        ),
+        "prop_cap": Field(
+            int,
+            default=0,
+            minimum=0,
+            unit="texels",
+            doc="the most a prop's light map may be across (0: the preset's); a map at its cap "
+            "under half the asked texels per metre fails the bake",
+        ),
+        "map_cap": Field(
+            int,
+            default=0,
+            minimum=0,
+            unit="texels",
+            doc="the most any other light map may be across (0: the preset's); a shell larger "
+            "is split",
+        ),
         "lights": Field((str, list), default="auto", doc="auto, or a list of lights"),
+        "sky": Field(
+            float,
+            default=None,
+            minimum=0.0,
+            unit="W/(m² sr)",
+            doc="a uniform white sky's radiance (left out: the rule's, 0.0025 with the default light, else 0)",
+        ),
         "emitters": Field(
             list, default=None, doc="lamps no material declares: [{match, strength_w_m2}]"
         ),
         "exclude": Field(list, default=None, doc="static geoms (glob) left unbaked"),
         "occluders": Field(list, default=None, doc="moving geoms (glob) whose shadow is baked"),
         "moving_shadows": Field(bool, default=True, doc="the key light throws what moves' shadow"),
+        "cache": Field(
+            bool,
+            default=True,
+            doc="keep the composed bake in the user's cache, and load it from there",
+        ),
         "max_mb": Field(
             float, default=5.0, minimum=0.0, unit="MB", doc="the bake's size cap on disk"
         ),
@@ -113,9 +154,18 @@ class BakedLightingPlugin(Plugin):
 
     def validate_config(self, config: dict) -> list[str]:
         from ..bake.lights import check_lights
-        from ..bake.settings import CLASSES
+        from ..bake.settings import CAP_MAX, CAP_MIN, CLASSES
 
         errors = []
+        for key in ("prop_cap", "map_cap"):
+            value = config.get(key) or 0
+            if isinstance(value, bool) or not isinstance(value, int):
+                continue  # the schema names its type
+            if value and (value % CAP_MIN or not CAP_MIN <= value <= CAP_MAX):
+                errors.append(
+                    f"{key}: a multiple of {CAP_MIN} from {CAP_MIN} to {CAP_MAX} texels, "
+                    f"or 0 for the preset's; not {value}"
+                )
         lights = config.get("lights", "auto")
         if isinstance(lights, str) and lights != "auto":
             errors.append(f"lights: 'auto' or a list of lights, not {lights!r}")
@@ -140,6 +190,9 @@ class BakedLightingPlugin(Plugin):
             texels_per_m=c.get("texels_per_m") or None,
             samples=c.get("samples") or None,
             denoise=c.get("denoise", True),
+            shrink_unseen=c.get("shrink_unseen", True),
+            prop_cap=c.get("prop_cap") or None,
+            map_cap=c.get("map_cap") or None,
         )
 
     def bake_dir(self, ctx: SimContext) -> Path:
@@ -147,7 +200,7 @@ class BakedLightingPlugin(Plugin):
         given = self.config.get("path") or ""
         if given:
             p = Path(given).expanduser()
-            return (p if p.is_absolute() else Path(self.base_dir) / p).resolve()
+            return (p if p.is_absolute() else Path(self.dir_for("path")) / p).resolve()
         mjcf = getattr(ctx, "world_path", None)
         if mjcf is None:
             raise PluginError(
@@ -165,18 +218,18 @@ class BakedLightingPlugin(Plugin):
     # -- the build --------------------------------------------------------------------------------
 
     def build_late(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
-        from ..bake import fingerprint as fp
         from ..bake.analysis import analyse_spec
-        from ..bake.store import BakeError, read_meta
 
         t0 = time.perf_counter()
         c = self.config
         settings = self.bake_settings()
+        ctx.report_progress("Matching the world to its baked light")
         try:
             self.analysis, _ = analyse_spec(
                 spec,
                 settings,
                 lights=c.get("lights", "auto"),
+                sky=c.get("sky"),
                 emitters=c.get("emitters") or [],
                 exclude=tuple(c.get("exclude") or ()),
                 occluders=tuple(c["occluders"]) if c.get("occluders") is not None else None,
@@ -187,6 +240,17 @@ class BakedLightingPlugin(Plugin):
         self.root = self.bake_dir(ctx)
         if ctx.blackboard.get(BAKING, False):
             return  # roqsim bake: the world as it is, to be baked
+        try:
+            self._draw(spec, ctx, t0)
+        finally:
+            # The compiled copy and its export are what a bake is made from; drawing the world
+            # needs only the fingerprint, the light and the settings after this.
+            self.analysis = replace(self.analysis, export=None, model=None)
+
+    def _draw(self, spec: mujoco.MjSpec, ctx: SimContext, t0: float) -> None:
+        from ..bake import fingerprint as fp
+        from ..bake.store import BakeError, read_meta
+
         command = self.bake_command(ctx)
         try:
             meta = read_meta(self.root)
@@ -233,6 +297,7 @@ class BakedLightingPlugin(Plugin):
         )
 
     def _compose(self, spec, ctx, meta: dict, verdict: dict, t0: float) -> None:
+        from ..bake import compose_cache
         from ..bake import fingerprint as fp
         from ..bake.compose import ComposeError, compose
 
@@ -247,6 +312,10 @@ class BakedLightingPlugin(Plugin):
                 self.root,
                 meta,
                 moving_shadows=bool(self.config.get("moving_shadows", True)),
+                cache_dir=compose_cache.default_dir() if self.config.get("cache", True) else None,
+                progress=lambda done, total: ctx.report_progress(
+                    "Composing the baked light", done, total
+                ),
             )
         except ComposeError as err:
             self._weaker(
@@ -282,5 +351,6 @@ class BakedLightingPlugin(Plugin):
                 "load_seconds": round(time.perf_counter() - t0, 3),
                 "compose_seconds": stats["seconds"],
                 "geoms": stats["geoms"],
+                "cache": stats["cache"],
             },
         )

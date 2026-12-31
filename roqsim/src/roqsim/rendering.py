@@ -477,6 +477,45 @@ def bound_gl_device() -> str:
         return ""
 
 
+#: What MuJoCo's classic renderer holds, from ``mjMAXMATERIAL`` and ``mjMAXTEXTURE`` (1000 each) in
+#: ``mjrender.h``, compiled into ``mjrContext`` and not in the Python bindings. Materials stop two
+#: short: ``mjr_makeContext`` refuses a model with ``nmat >= mjMAXMATERIAL - 1`` (its message still
+#: says 1000), and a test opens a context at each side of both limits.
+MAX_MATERIALS = 998
+MAX_TEXTURES = 1000
+
+
+class RenderLimitError(ValueError):
+    """A model the classic renderer cannot hold: more materials or textures than it has room for."""
+
+
+def render_limit_problems(model) -> list[str]:
+    """What of *model* exceeds :data:`MAX_MATERIALS` and :data:`MAX_TEXTURES`, each said in a
+    sentence; empty for a model the classic renderer can draw."""
+    problems = []
+    for what, count, limit in (
+        ("materials", int(model.nmat), MAX_MATERIALS),
+        ("textures", int(model.ntex), MAX_TEXTURES),
+    ):
+        if count > limit:
+            problems.append(
+                f"the model has {count} {what}, and MuJoCo's renderer holds at most {limit}"
+            )
+    return problems
+
+
+def check_render_limits(model) -> None:
+    """Refuse a model the classic renderer cannot hold, before a GL context is opened for it: MuJoCo
+    then fails inside ``MjrContext``, which reads as a GL failure."""
+    problems = render_limit_problems(model)
+    if problems:
+        raise RenderLimitError(
+            "; ".join(problems)
+            + ": nothing of this world can be drawn (a camera, the viewer, a render). Share "
+            "materials and textures between the world's models, or leave some out"
+        )
+
+
 def check_gl_backend() -> None:
     """Refuse to build a renderer on a backend that cannot render what was asked for.
 
@@ -523,6 +562,30 @@ def check_gl_backend() -> None:
 #: Set once the GL line has been logged. Per process, not per renderer: a camera world builds
 #: one renderer per camera and the answer cannot differ between them.
 _gl_logged = False
+
+#: Every GL context this process's renderers bound, each distinct one once, in the order met:
+#: ``{"backend", "device", "software", "threads"}``. What :func:`bound_gl_record` hands out.
+_gl_bound: list[dict] = []
+
+
+def bound_gl_record() -> list[dict]:
+    """The GL contexts this process's renderers bound, ``[]`` while none has been built.
+
+    Each is ``{"backend": "egl", "device": "llvmpipe (LLVM 20.1.2, 256 bits)", "software": True,
+    "threads": 4}``: the backend ``import mujoco`` bound (:func:`bound_gl_backend`), the device
+    string of the context (:func:`bound_gl_device`, ``""`` where it could not be read), whether that
+    device is a CPU rasteriser (:func:`software_rendered`; ``None`` without a device string), and for
+    a CPU rasteriser its thread count (:func:`roqsim.gl.raster_threads`; ``None`` where Mesa counted
+    the CPUs itself, and on a GPU). The thread count changes no pixel, so a comparison of devices
+    leaves it out (:func:`roqsim.rebuild.gl_comparison`); it says what the frames cost.
+
+    Two sets of frames of the same world and state are pixel-identical only when drawn on the same
+    kind of device, so a recording keeps this (``gl`` in its provenance) and ``roqsim rebuild``
+    reports it for the frames it draws; whoever compares the two reads both. A renderer that draws
+    in another process (``socket``) binds no context here and adds nothing.
+    """
+    return [dict(row) for row in _gl_bound]
+
 
 #: Substrings identifying a SOFTWARE renderer in a GL device string. Mesa's CPU rasterisers
 #: (``llvmpipe``, ``softpipe``, ``lavapipe``) and the ancient ``swrast`` are the ones reachable
@@ -601,10 +664,25 @@ def _log_gl_once() -> None:
     context exists, and :func:`check_bound_device` cannot answer anything before one does.
     It runs on every renderer while the log line is emitted once: the check is a single
     ``glGetString`` and a caller that catches the refusal and builds another renderer must
-    not be met with silence the second time.
+    not be met with silence the second time. Every distinct context is also kept for
+    :func:`bound_gl_record`.
     """
+    from .gl import raster_threads
+
     global _gl_logged
     device = bound_gl_device()
+    software = (
+        # OSMesa has no GPU path at all; its device string varies by build.
+        True if bound_gl_backend() == "osmesa" else (software_rendered(device) if device else None)
+    )
+    row = {
+        "backend": bound_gl_backend() or "",
+        "device": device,
+        "software": software,
+        "threads": raster_threads() if software else None,
+    }
+    if row not in _gl_bound:
+        _gl_bound.append(row)
     if not _gl_logged:
         _gl_logged = True
         _logger.info(
@@ -1090,6 +1168,7 @@ class MujocoRenderer(Renderer):
         # Before anything touches GL: a wrong backend aborts the process inside MjrContext with a
         # message that explains nothing, and every renderer in the tree goes through here, so one
         # check covers cameras, the thumbnailer and `roqsim render` alike.
+        check_render_limits(scene.model)
         check_gl_backend()
         from mujoco.rendering.classic import gl_context  # noqa: PLC0415 -- bound by import mujoco
 

@@ -6,6 +6,8 @@ and a fingerprint that changes with what the bake depends on and nothing else. N
 
 from __future__ import annotations
 
+import re
+
 import mujoco
 import numpy as np
 import pytest
@@ -179,6 +181,26 @@ def test_an_explicit_lights_list_replaces_the_declared_ones():
     assert a.light["rule"] == "explicit" and a.light["lights"] == lights
 
 
+def test_sky_given_replaces_the_rules_and_makes_the_bake_stale():
+    lights = [{"type": "sun", "dir": [0, 0, -1], "strength": 2.0}]
+    ruled = analysed(room(panel=False), lights=lights)
+    assert ruled.light["sky"] == 0.0 and not ruled.light["sky_given"]
+    lit = analysed(room(panel=False), lights=lights, sky=0.4)
+    assert lit.light["sky"] == 0.4 and lit.light["sky_given"]
+    assert fp.compare(ruled.fingerprint, lit.fingerprint)["status"] == "stale"
+    # Given as the rule has it, the bake made without the key stays fresh.
+    default = analysed(room(panel=False, lamp=False))
+    same = analysed(room(panel=False, lamp=False), sky=default.light["sky"])
+    assert fp.compare(default.fingerprint, same.fingerprint)["status"] == "fresh"
+
+
+def test_a_bake_given_the_sky_of_0_05_stays_fresh():
+    """A sky given is recorded as it is, and compared as it is."""
+    given = analysed(room(panel=False, lamp=False), sky=0.05)
+    assert given.fingerprint["lights"]["sky"] == 0.05
+    assert fp.compare(given.fingerprint, given.fingerprint)["status"] == "fresh"
+
+
 # -- the fingerprint --------------------------------------------------------------------------------
 
 
@@ -290,3 +312,183 @@ def test_a_robot_with_a_lamp_keeps_the_bake_and_its_lamp():
     without = room(panel=False)  # the MJCF lights are the bake's (rule 2)
     v = verdict(analysed(without), analysed(room(panel=False, extra=robot)))
     assert v["status"] == "fresh", v
+
+
+@pytest.mark.parametrize(
+    ("light", "says"),
+    [
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": 1.0, "power_w": 100},
+            r"lights\[0\]\.size: two",
+        ),
+        (
+            {"type": "area", "pos": [0, 0], "size": [1, 1], "power_w": 100},
+            r"lights\[0\]\.pos: three",
+        ),
+        ({"type": "point", "pos": [0, 0, 3], "power_w": "10"}, r"lights\[0\]\.power_w: a positive"),
+        (
+            {"type": "point", "pos": [0, 0, 3], "power_w": 10**400},
+            r"lights\[0\]\.power_w: a positive",
+        ),
+        (
+            {"type": "sun", "dir": [0, 0, 0], "strength": 1.0},
+            r"lights\[0\]\.dir: three numbers, not",
+        ),
+        (
+            {"type": "spot", "pos": [0, 0, 3], "dir": [0, 0, -1], "spot_deg": 200, "power_w": 5},
+            r"lights\[0\]\.spot_deg",
+        ),
+        (
+            {"type": "spot", "pos": [0, 0, 3], "dir": [0, 0, -1], "spot_deg": 0.5, "power_w": 5},
+            r"lights\[0\]\.spot_deg: a number of degrees from 1 to 180",
+        ),
+        (
+            {"type": "point", "pos": [0, 0, 3], "power_w": 10, "colour": [1.0, -0.1, 0.5]},
+            r"lights\[0\]\.colour: three numbers of 0 or more",
+        ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "power_w": 100, "dir": [0, 0, -1]}
+            | {"name": 3, "foo": 1},
+            r"an area light|unknown key",
+        ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "yaw_deg": "45", "power_w": 100},
+            r"lights\[0\]\.yaw_deg: a number of degrees",
+        ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "power": 100, "power_w": 100},
+            r"lights\[0\] \(area\): unknown key\(s\) \['power'\]",
+        ),
+        (
+            {"type": "point", "pos": [0, 0, 3], "power_w": 10, "size": [1, 1]},
+            r"lights\[0\] \(point\): a point light has no \['size'\]",
+        ),
+        (
+            {"type": "point", "pos": [0, 0, 3], "power_w": 10, "strength": 2.0, "yaw_deg": 9},
+            r"a point light has no \['strength', 'yaw_deg'\]",
+        ),
+        (
+            {"type": "sun", "dir": [0, 0, -1], "strength": 1.0, "pos": [0, 0, 9]},
+            r"a sun light has no \['pos'\]",
+        ),
+        (
+            {"type": "area", "pos": [0, 0, 3], "size": [1, 1], "power_w": 100, "dir": [1, 0, 0]}
+            | {"yaw_deg": 45},
+            r"lights\[0\] \(area\): yaw_deg turns an area light that faces down",
+        ),
+    ],
+)
+def test_a_light_of_the_wrong_shape_is_refused_when_the_world_loads(light, says):
+    """Blender reads the list a minute into the bake; a wrong shape is said before that."""
+    from roqsim.bake.lights import check_lights
+
+    errors = check_lights([light])
+    assert len(errors) == 1 and re.search(says, errors[0])
+
+
+def test_a_light_of_the_right_shape_passes():
+    from roqsim.bake.lights import check_lights
+
+    light = {"type": "area", "pos": [0, 0, 3], "size": [1.0, 0.5], "dir": [0, 0, -1], "power_w": 50}
+    assert check_lights([light]) == []
+
+
+def test_two_coincident_opposite_triangles_are_pushed_apart():
+    from roqsim.bake.export import separate_sheets
+
+    t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+    out = separate_sheets(np.stack([t, t[::-1]]))
+    assert out[0, :, 2] == pytest.approx([0.0005] * 3) and out[1, :, 2] == pytest.approx(
+        [-0.0005] * 3
+    )
+
+
+def test_small_triangles_side_by_side_stay_where_they_are():
+    """Their corners round to the same 0.1 mm points; they are not one sheet seen from two sides."""
+    from roqsim.bake.export import separate_sheets
+
+    s = 3e-5  # a fine part's triangles, 30 um across
+    a = np.array([[0, 0, 0], [s, 0, 0], [0, s, 0]], float)
+    b = np.array([[s, 0, 0], [s, s, 0], [0, s, 0]], float)
+    tri = np.stack([a, b[::-1]])  # facing away from each other, as a fold can
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_sheet_whose_sides_straddle_a_rounding_boundary_is_pushed_apart():
+    """Its two sides are 20 nm apart, well within the tolerance, but on either side of 0.05 mm."""
+    from roqsim.bake.export import separate_sheets
+
+    x = 5e-5
+    front = np.array([[x - 1e-8, 0, 0], [x - 1e-8, 0.05, 0], [x - 1e-8, 0, 0.05]], float)
+    back = (front + [2e-8, 0, 0])[::-1]
+    out = separate_sheets(np.stack([front, back]))
+    assert np.abs(out[:, :, 0] - np.stack([front, back])[:, :, 0]).max() == pytest.approx(5e-4)
+
+
+def test_a_sheet_drawn_twice_the_same_way_round_stays():
+    from roqsim.bake.export import separate_sheets
+
+    t = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+    tri = np.stack([t, t[[1, 2, 0]]])
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_bake_from_a_newer_layout_says_so():
+    now = analysed(room())
+    newer = {**now.fingerprint, "settings": {**now.fingerprint["settings"], "layout": 99}}
+    assert fp.compare(newer, now.fingerprint)["reasons"] == [
+        "its light maps were laid out by a newer layout (99, this one is 2)"
+    ]
+
+
+def test_two_faces_looking_into_each_other_are_not_one_sheet():
+    """Within the corner tolerance of a 1 m face, but 0.4 mm apart: pushed, they would cross."""
+    from roqsim.bake.export import separate_sheets
+
+    up = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    down = up[::-1] + [0.0, 0.0, 0.4e-3]
+    tri = np.stack([up, down])
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_finely_tessellated_rod_is_searched_in_bounded_memory():
+    """The sides of a 1 mm rod a metre long: thousands of triangles round one place, every pair a
+    candidate, compared a chunk at a time."""
+    import tracemalloc
+
+    from roqsim.bake.export import separate_sheets
+
+    n = 4000
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    ring = np.stack([1e-3 * np.cos(a), 1e-3 * np.sin(a)], 1)
+    nxt = np.roll(ring, -1, 0)
+    lo = np.concatenate([ring, np.zeros((n, 1))], 1)
+    lo2 = np.concatenate([nxt, np.zeros((n, 1))], 1)
+    hi, hi2 = lo + [0, 0, 1.0], lo2 + [0, 0, 1.0]
+    tri = np.concatenate([np.stack([lo, lo2, hi2], 1), np.stack([lo, hi2, hi], 1)])
+    tracemalloc.start()
+    try:
+        out = separate_sheets(tri)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert np.array_equal(out, tri) and peak < 300e6
+
+
+def test_two_faces_facing_away_a_gap_apart_are_not_one_sheet():
+    """A slab's top and bottom 0.4 mm apart: two surfaces, each lit as it is, not pushed."""
+    from roqsim.bake.export import separate_sheets
+
+    up = np.array([[0.0, 0.0, 0.4e-3], [1.0, 0.0, 0.4e-3], [0.0, 1.0, 0.4e-3]])
+    down = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])[::-1]
+    tri = np.stack([up, down])
+    assert np.array_equal(separate_sheets(tri), tri)
+
+
+def test_a_record_of_another_sky_is_stale_whatever_its_value():
+    """No record is read as another: one of sky 0.05 with the default light is stale against the
+    default's 0.0025, as any other sky is."""
+    now = analysed(room(panel=False, lamp=False))
+    for sky in (0.05, 0.2):
+        before = {**now.fingerprint, "lights": {**now.fingerprint["lights"], "sky": sky}}
+        assert fp.compare(before, now.fingerprint)["status"] == "stale"

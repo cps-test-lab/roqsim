@@ -681,7 +681,13 @@ class Ros2Bridge(BridgeBase):
         # The endpoint's own namespace scopes its topic (relative, so any global node namespace
         # still applies on top): ep.namespace="ur10e" -> /ur10e/joint_states. An absolute hardwired
         # topic (leading "/") is used verbatim, bypassing the namespace (see _resolve_topic).
-        topic = _resolve_topic(self._eff_ns(ep), hints["topic"])
+        # A robot's moving frames (`tf: true`) go on this bridge's TF topic, `/tf` or the
+        # `tf_namespace` one, beside the odometry transform; their frame ids carry the namespace.
+        topic = (
+            self._tf_topic(static=False)
+            if hints.get("tf")
+            else _resolve_topic(self._eff_ns(ep), hints["topic"])
+        )
         publisher = self._node.create_publisher(msg_type, topic, qos_of(hints["qos"]))
         self._peer_checks.append((topic, _ros_type_name(hints["type"]), ep, "out"))
         self._names[id(ep)] = {"topic": topic, "type": hints["type"], "qos": hints["qos"]}

@@ -117,6 +117,7 @@ from .mcap_format import (
     META_KEY,
     POSE_WIDTH,
     RECORDING_SUFFIX,
+    Channel,
     RecordingError,
     chunk_records,
     frame,
@@ -126,6 +127,7 @@ from .mcap_format import (
     parse_message,
     parse_metadata,
     read_metadata,
+    track_document,
 )
 
 log = logging.getLogger(__name__)
@@ -280,7 +282,8 @@ class Tail:
         #: The entity roster as the newest ``roqsim.entities`` metadata states it, or ``None``.
         self.roster: list[dict] | None = None
         self._offset = 0
-        self._topics: dict[int, str] = {}
+        #: Each channel record met, by id: its topic, and how its messages are read.
+        self._topics: dict[int, Channel] = {}
 
     def _restart(self) -> None:
         self._offset = 0
@@ -329,21 +332,23 @@ class Tail:
             self._message(parse_message(body), clock, poses)
         elif opcode == Opcode.CHANNEL:
             channel = parse_channel(body)
-            self._topics[channel.id] = channel.topic
+            self._topics[channel.id] = channel
         elif opcode == Opcode.METADATA:
             name, values = parse_metadata(body)
             if name == META_ENTITIES:
                 self.roster = _roster_of(values)
 
     def _message(self, message, clock: list, poses: list) -> None:
-        topic = self._topics.get(message.channel_id)
-        if topic not in (CHANNEL_CLOCK, CHANNEL_POSES):
+        channel = self._topics.get(message.channel_id)
+        if channel is None or channel.topic not in (CHANNEL_CLOCK, CHANNEL_POSES):
             return
         try:
-            document = json.loads(message.data)
-            if topic == CHANNEL_CLOCK:
+            if channel.topic == CHANNEL_CLOCK:
+                document = json.loads(message.data)
                 clock.append(ClockRow(float(document["wall_ts"]), float(document["sim_ts"])))
                 return
+            # JSON in a format 5 file, CBOR in a format 6 one: read by the channel's encoding.
+            document = track_document(channel, message.data)
             sim, wall = float(document["t"]), float(document["w"])
             for name, row in document["bodies"].items():
                 if len(row) != POSE_WIDTH:
@@ -360,7 +365,7 @@ class Tail:
                         twist_angular=(v[10], v[11], v[12]),
                     )
                 )
-        except (KeyError, ValueError, TypeError, AttributeError):
+        except (KeyError, ValueError, TypeError, AttributeError, RecordingError):
             # A message we cannot trust. Skipped, never fatal: a diagnostic that dies on its own
             # input is worse than one that reports on the rest.
             self.malformed += 1

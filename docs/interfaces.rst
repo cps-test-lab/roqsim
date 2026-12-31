@@ -437,6 +437,25 @@ parent's becomes an absolute path, and a package parent's becomes a ``<package>:
 installed, so a run's provenance rebuilds on any machine that has the package. Parent worlds may
 themselves ``extends`` (cycles are rejected).
 
+Every entry a world inherits resolves its paths against the document that declared it, not against
+the child: a ``spawn_model`` model file, a ``./plugins/x.py:Foo`` ref or a file its config names
+that the plugin resolves beside its document (``Plugin.dir_for``), written relative to the parent,
+keeps naming the parent's file wherever the child lives. Inheritance
+writes that directory on each inherited entry as its reserved ``base_dir:`` sibling (an entry from
+further up keeps its own), its nested components and what its model's manifest adds resolve there
+too, and a run's record keeps it per component where it differs from the world's: as a
+``<package>:<dir>`` ref for a parent reached by reference, as ``sim.world`` is, so a replay finds it
+wherever the package is installed, else as an absolute path. Only inheritance writes ``base_dir:``:
+a document, an entry an override adds, a model manifest's entry, or a plugin's config stating it is
+refused. An entry the world itself declares resolves against the world's own directory.
+
+An override (``--set``, ``--override``, a scenario's ``world_overrides``) belongs to the run: a
+relative path it gives resolves beside the world being run, also on an inherited entry. The value is kept as written; the entry records, for each key an override set, the world's
+directory (``key_dirs`` in the run's record), and a plugin resolves a file key through
+``Plugin.dir_for(key)``, which answers that directory for an overridden key and the entry's own for
+the rest. So ``--set components.scene.output_dir=results`` writes beside the world being run, while
+the entry's other paths keep naming its own document's files.
+
 ``disable`` selectors match an entry's label -- its reserved ``name:``, else its plugin ref -- and
 set ``enabled: false`` on it, so the entry stays in the document, addressable and in the run's
 record; a selector that matches nothing is an error, not a silent no-op. There is no separate
@@ -1159,13 +1178,14 @@ A port known only at run time is registered by hand in ``configure``:
   ``release()`` when done); ``wanted()`` is true for a claim, a transport subscriber, or
   ``has_subscribers is None``, and is what the camera plugins' render gate asks. A camera with
   ``on_demand: true`` drops the last case: with no transport able to tell, it renders only while a
-  plugin holds a claim, so a stepped run pays for the frames it reads and no others. A rendered
+  plugin holds a claim (the control socket claims what a client subscribes to, ``docs/control.rst``),
+  so a stepped run pays for the frames it reads and no others. A rendered
   ``Image`` carries ``stamp``, the sim time of its capture, so such a reader tells a fresh frame from
   the one it already has.
 * ``lazy`` — opt this endpoint out of *publishing* while ``has_subscribers`` reports nobody listening,
   so its payload is never even read. Distinct from the check above, and both are needed: the producer's
-  own check is an OR over every endpoint one render feeds (one depth subscriber justifies the whole GL
-  pass), while ``lazy`` is per-endpoint (a raw-image subscriber must not make the camera pay for a JPEG
+  own check is an OR over every endpoint one render feeds (one depth subscriber justifies a render, and
+  a depth camera then draws only the passes depth needs), while ``lazy`` is per-endpoint (a raw-image subscriber must not make the camera pay for a JPEG
   nobody wants). Default ``False``, because a publish can carry more than its message — a bridge
   deriving TF from an odometry payload would stop broadcasting the transform whenever nothing
   subscribed to ``/odom`` — and because it buys nothing for a cheap payload. Set on the camera plugins'

@@ -24,6 +24,7 @@ The authoritative, per-asset records are:
         roqsim_quadruped/THIRD_PARTY.md
         roqsim_ros_messages/THIRD_PARTY.md
         roqsim_scenes/THIRD_PARTY.md
+        roqsim_spot_sdk/THIRD_PARTY.md
         roqsim_walker/THIRD_PARTY.md
   * a CREDITS.txt in the folder of each prop, texture, scene, character and clip set (source,
     license, required attribution), e.g. roqsim_walker/src/roqsim_walker/models/people/<name>/
@@ -47,6 +48,15 @@ RVO2 Library  --  Apache License 2.0
     roqsim_nav/src/roqsim_nav/avoidance/_orca.py is a Python port of its ORCA solve
     (Agent::computeNewVelocity and linearProgram1-3), modified: neighbours are found by a scan, and
     edges are not split as its obstacle tree splits them.
+
+--------------------------------------------------------------------------------
+Proprietary dependencies
+--------------------------------------------------------------------------------
+
+Boston Dynamics Spot SDK (bosdyn-api, bosdyn-client)  --  20191101-BDSDK-SL, proprietary
+    roqsim_spot_sdk depends on it and copies nothing of it; its use with a software-based
+    simulation is allowed by condition 2(c). Its terms and what they ask of a redistributor:
+    roqsim_spot_sdk/THIRD_PARTY.md. roqsim is not affiliated with or endorsed by Boston Dynamics.
 
 --------------------------------------------------------------------------------
 Where the public/private line falls

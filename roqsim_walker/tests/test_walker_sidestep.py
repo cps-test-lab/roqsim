@@ -309,22 +309,13 @@ def test_two_walkers_head_on_beside_each_others_line_pass_on_the_side_they_are(t
         engine.shutdown()
 
 
-#: Two reaching the crossing at the same moment each see the other coming and each slow to let it go
-#: first, alike, until they touch: nothing breaks a tie between two that both give way.
-_TIE = pytest.mark.xfail(strict=True, reason="two that both give way at a tie slow alike")
-
-
 @pytest.mark.parametrize(
     ("dist", "speed"),
     [
-        *[
-            (d, v)
-            for d in (2.6, 2.9, 3.0, 3.1, 3.4)
-            for v in (0.5, 1.0, 1.4)
-            if (d, v) not in {(3.0, 1.0), (3.0, 1.4)}
-        ],
-        pytest.param(3.0, 1.0, marks=_TIE),
-        pytest.param(3.0, 1.4, marks=_TIE),
+        # 3.0 at one speed is a tie, which the one with the other on its left goes first at.
+        (d, v)
+        for d in (2.6, 2.9, 3.0, 3.1, 3.4)
+        for v in (0.5, 1.0, 1.4)
     ],
 )
 def test_two_walkers_crossing_take_turns_without_touching(tmp_path, dist, speed):

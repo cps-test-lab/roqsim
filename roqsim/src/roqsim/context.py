@@ -262,7 +262,9 @@ class Endpoint:
     claims: int = 0
 
     def claim(self) -> None:
-        """Declare an in-process consumer of this endpoint; the producer keeps producing for it.
+        """Declare a consumer of this endpoint that no transport counts: an in-process reader, or a
+        control-socket subscription, which claims it for as long as it lasts. The producer keeps
+        producing for it.
 
         Pair it with :meth:`release`. Without a claim, a producer gated on ``has_subscribers`` -- a
         camera, whose render a bridge switches off while no transport subscriber listens -- leaves
@@ -538,6 +540,11 @@ class SimContext:
         self.spec: mujoco.MjSpec | None = None
         self.model: mujoco.MjModel | None = None
         self.data: mujoco.MjData | None = None
+        #: While a plugin builds: the height above which a plugin listed after it removes every geom
+        #: (:meth:`roqsim.plugin.Plugin.removes_above`), or ``None``. Set by the engine before each
+        #: ``build`` and ``None`` outside them; what a plugin does with it is
+        #: :func:`roqsim.cut.trim_above_cut`.
+        self.cut_above: float | None = None
 
         # Shared cooperation surfaces.
         self.blackboard = Blackboard()
@@ -619,6 +626,18 @@ class SimContext:
         #: copies the state the step is about to take (:mod:`roqsim.capture`).
         self.before_physics: list[Callable[[SimContext], None]] = []
 
+        #: Called right after ``mj_step`` (after ``mj_step2`` for a step taken in two halves),
+        #: before the render tick and every ``post_step``, with this context: where
+        #: :mod:`roqsim.instants` hides the step's end from the step's outputs.
+        self.after_physics: list[Callable[[SimContext], None]] = []
+
+        #: The joint state of the instant every output of the last step describes, the instant of
+        #: its poses (:mod:`roqsim.step_start`). An output reads joint state here, never from
+        #: ``data.qpos``, ``data.qvel`` or ``data.act``, which after ``mj_step`` are the step's end.
+        from .step_start import StepStart
+
+        self.step_start = StepStart()
+
         # Run-control (play/pause/step/reset); consulted by the standalone driver.
         from .control import RunControl
 
@@ -646,6 +665,10 @@ class SimContext:
         # set by the engine at setup, ``None`` where there is none.
         self.world_path = None
         self.world_source = None
+        # What shows a world's loading as it goes (a loading window's status line): a callable taking
+        # what :meth:`report_progress` takes, set by the driver before setup; ``None`` where nothing
+        # shows it.
+        self.progress: Callable[[str, int | None, int | None], None] | None = None
 
         # Thread-safe command queue: external threads post, the physics thread drains. A deque's
         # append and popleft are atomic, so neither side takes a lock; the one consumer is the
@@ -812,6 +835,16 @@ class SimContext:
             except Exception:
                 self.logger.exception("stream %r raised applying its latest value", slot.name)
         return n
+
+    # -- loading ------------------------------------------------------------------------------
+    def report_progress(self, text: str, done: int | None = None, total: int | None = None) -> None:
+        """Say what the world's loading is doing now, in a few words ("Compiling the model"), for
+        whatever shows it (:attr:`progress`). A plugin whose build takes long reports its own steps
+        as a count, *done* of *total* ("Composing the baked light", 120, 400): what shows them may
+        skip a step of a count, never a line without one nor a count's last step. Does nothing
+        where nothing shows it."""
+        if self.progress is not None:
+            self.progress(text, done, total)
 
     # -- snapshots ----------------------------------------------------------------------------
     def request_stop(self, reason: str = "") -> None:

@@ -244,8 +244,27 @@ refused the name a plugin asked for" send a reader to different files. ``reset``
 ``on_reset`` and leaves the state a trial starts from. A transport plugin (one that declares
 ``transport_only``: the ROS bridge, an autopilot link) has its config checked and is not started,
 since its ``configure`` connects to a process a check does not run; a ``transport`` warning names
-it. It does not step the simulation: a world that passes can still behave wrongly, but it cannot
-fail to *start*, which is the failure worth catching before a campaign queues a thousand of them.
+it. A world that passes can still behave wrongly, but it cannot fail to *start*, which is the
+failure worth catching before a campaign queues a thousand of them.
+
+Once a world resets, the check steps it, briefly, to judge its outputs' instants: every output of
+a step describes the instant of the poses -- the state the step started from, or its end under
+``rk4`` (architecture, "One instant per step") -- and reads joint state from ``ctx.step_start``.
+A plugin that reads ``data.qpos``, ``qvel`` or ``act`` after the step publishes the step's end
+beside a scan and a ground truth of its start. On the engine already loaded -- no second one is
+built -- it replays the first 0.05 s of a run three times, the last with ``data``'s joint state
+hidden from the outputs, and names every output that changed and every ``post_step`` that wrote
+the state::
+
+   WARN  [instants] robot/arm/joint_states (robot.arm) reads the step's end: its value changed from
+         step 1 with data's qpos/qvel/act after mj_step hidden; read joint state from
+         ctx.step_start instead
+
+A finding is a warning, so it never changes ``ok`` or the exit status of a world that loads. The
+report's ``instants`` gives the steps judged and the seconds it took, and ``--no-instants`` skips it
+(``{"skipped": true}``) where only the load matters. The check's engine is a preview, as for the
+rest of ``roqsim check``: a plugin that does nothing in a preview, a scenario's program among
+them, is not judged by it.
 
 **Warnings** do not clear ``ok`` and do not change the exit code; ``--json`` lists them under
 ``warnings`` as ``{"check", "message", "hint"}``. ``interpenetration`` is one: the reset state puts
@@ -394,7 +413,7 @@ entity a trial brought in or took away appears and disappears in the render as i
 What crossed the simulator's boundary
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A recording (format 5) also holds what the simulator gave and took, in roqsim's own types and never
+A recording (format 6) also holds what the simulator gave and took, in roqsim's own types and never
 as a transport's message, so a ROS bag of the run can be written from it afterwards:
 
 * ``outputs/<path>``: each **stored** output, every value at the simulated time the step produced
@@ -425,7 +444,8 @@ sensor) and rebuilt above (a 3D lidar's cloud). ``roqsim check --json`` reports 
    rec.output("robot/odom")            # [(sim seconds, Odometry), ...]
    rec.input("robot/cmd_vel")          # [{"t", "value": Twist, "source"}, ...]
 
-roqsim reads format 5 only: a recording of an earlier format is refused by its version, by name.
+roqsim reads formats 5 and 6: format 5 differs only in its ``poses`` and ``joints`` channels
+(below), and a recording of any other format is refused by its version, by name.
 
 Without ``--at`` you get the **last** sample, and the command says so on stderr along with the sample's
 time — that is a choice you did not make, so it is not made silently. A video render reports progress the
@@ -697,14 +717,24 @@ otherwise be ignored, and the run would look configured.
 What the recording holds
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Beside the ``state`` channel the file carries JSON channels a reader **without the model** can
+Beside the ``state`` channel the file carries channels a reader **without the model** can
 use -- ``roqsim health`` is one, a campaign's ingest is another -- ``poses``, ``joints`` and ``clock``
 with one message per sample and ``events`` with one per event, each stamped ``log_time`` = simulated
 time and ``publish_time`` = wall clock (epoch), and its schema in the
-file:
+file. ``poses`` and ``joints`` are CBOR (RFC 8949) holding integers: the names are written once,
+in the channel's metadata, and an integer ``k`` is the value ``k / 10**decimals`` (``decimals`` is
+6: micrometres and microradians). Divide rather than multiply by ``1e-6``: the division gives back
+exactly the double of the value rounded to six decimals (up to about ``9e9`` in magnitude), the
+multiplication does not.
+``Recording.poses(i)`` and ``Recording.joints(i)`` read either format into the documents below;
+``clock`` and ``events`` are JSON:
 
 ``poses``
-   ``{"t", "w", "bodies": {name: [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz]}}`` -- every
+   ``{"t", "w", "pose"}``, ``pose`` a 13 x n int64 array (RFC 8746 tag 40 around a little-endian
+   int64 typed array, tag 79), one row per field of the channel metadata's ``fields``
+   (``x y z qx qy qz qw vx vy vz wx wy wz``) and one column per body of its ``bodies``. Read as
+   ``{"t", "w", "bodies": {name: [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz]}}``, which is
+   what format 5 wrote as JSON and what a value reads back as, a ``-0.0`` as ``0.0``. Every
    recorded **named body** -- robot bases, links, wheels, attached tools and workpieces, props and
    walkers -- with the world pose as a **quaternion** and the world **twist** read from the solver
    via ``mj_objectVelocity``. Every named body, and not only the ones parented to the world, because
@@ -713,7 +743,11 @@ file:
    run log counts the unnamed ones and names their parents); the ``state`` channel is the complete
    state, from which those are derivable.
 ``joints``
-   ``{"t", "w", "q": {joint: value}}`` -- every recorded hinge and slide joint, in radians or metres.
+   ``{"t", "w", "q"}``, ``q`` an int64 typed array of one value per joint of the channel
+   metadata's ``joints``; read as ``{"t", "w", "q": {joint: value}}`` -- every recorded hinge and
+   slide joint, in radians or metres, at the instant the ``poses`` row describes (the state the
+   sample's step started from; :doc:`ground_truth`). A format 5 file's joints are the state after
+   the step.
 ``clock``
    ``{"wall_ts", "sim_ts"}`` -- the pair a reader outside the process relates its own stamps to.
 ``events``
@@ -725,8 +759,10 @@ file:
 And two metadata records, each a JSON document under the key ``json``: ``roqsim.recording``, the
 provenance (world, overrides, the resolved component tree, actuator gains, endpoint rates, package
 versions, the state layout, the seed and the run (together the key of every draw the run made),
-and ``presence``: from which sample on which entities were
-absent), written at the start, again whenever the absent set changes, and again at close; and
+``presence``: from which sample on which entities were absent, and ``gl``: every GL context the
+process bound up to close, each its backend, device and whether that device is a CPU rasteriser;
+absent where the run was killed before close), written at the start, again whenever the absent set changes, and again at
+close; and
 ``roqsim.entities``, the roster of what the pose entries *are* -- each entity's name, ``kind``,
 ``body`` and whether it is currently ``present``, from the registry. A body name does not say whether
 it is a robot, a prop or a walker, and nothing recovers that from the model, so the roster is written
@@ -817,7 +853,8 @@ carry ``geom`` (its name, where it has one), ``body`` and ``geom_id``. Primitive
 normals, and an infinite plane becomes a square of the model's extent. A surface MuJoCo shades with
 its faces' own normals -- a box, a triangulated STL or OBJ -- is written without normals, which glTF
 draws flat, and with one vertex per corner position. Collision-only geometry
-(group 3) is left out. A MuJoCo skin, and a flex, are glTF skinned
+(group 3) is left out, and so are the reverse-wound twins of a geom drawn from both sides
+(``roqsim.double_sided``): its material is ``doubleSided`` instead. A MuJoCo skin, and a flex, are glTF skinned
 meshes whose joints are their bone bodies' nodes, so moving the bodies deforms them; a
 ``dof="quadratic"`` flex loses its negative weights (glTF allows none), exact at rest and approximate
 under deformation, and the export says so.
@@ -826,7 +863,9 @@ under deformation, and the export says so.
 states them in, and textures its compiled pixels, embedded in the file. A texture lands where MuJoCo draws it: a primitive carries MuJoCo's own
 texture coordinates for it, and a mesh without coordinates gets the ones MuJoCo generates, so a
 UV-less wall is tiled as in the simulator; ``texrepeat`` and ``texuniform`` scale them as MuJoCo
-does. A tint above 1 is multiplied into the image, since glTF's colour stops at 1. A cube or skybox
+does. A tint above 1 is multiplied into the image, since glTF's colour stops at 1. A material's
+``metallic`` and ``roughness`` are its glTF metalness and roughness; unset, it is not metallic and as
+rough as its ``shininess`` leaves it. A cube or skybox
 texture on a drawn geom is refused, naming the material. Every light fixed to its body is a
 ``KHR_lights_punctual`` light on its body's node (used, not required: a viewer without the extension
 brings its own); a light that tracks a body, the headlight and the skybox are not exported. A world's
@@ -1156,6 +1195,12 @@ integration, which the state after the step does not give back, and a float32 st
 camera's and a lidar's ticks are counted from the reset on the physics grid, the steps a bridge
 publishes on, whether or not anyone consumed a frame there.
 
+On another kind of device -- a GPU where the run drew on a CPU rasteriser -- the pixels differ, so a
+rebuild's record says which it was: ``gl`` holds the run's GL contexts (the recording's ``gl``), the
+rebuild's, and ``same_device`` (``true``, ``false``, or ``null`` where it cannot be told: one side drew nothing, a
+device could not be read, or the recording has no ``gl`` -- it predates the record, or its run
+was killed before close).
+
 Without the tick samples, or with ``--at`` or ``--rate``, a moment is served by the nearest
 ``state`` sample, never an interpolated one, and a ``--rate`` is the recording's rate divided by a
 whole number -- one above it, or one that does not divide it, is refused with the rates it holds; the
@@ -1188,7 +1233,8 @@ transforms the bridge sent, and ``/clock`` on the bridge's grid. Each message is
 stamped it, and its log time is that stamp -- a bag recorded live logs when the recorder received it.
 
 The JSON record on stdout names each topic, its source (``stored``, ``rebuilt``, ``derived``), its
-message count, and the seconds each source took (``timing.sources_s``). ``--no-rebuild`` leaves the
+message count, the seconds each source took (``timing.sources_s``), and what the rebuilt streams were
+drawn on against what the run drew on (``gl``, as above). ``--no-rebuild`` leaves the
 rebuilt streams out (``left_out``) and is no refusal. A stream the recording cannot give exactly is
 **refused**, named with the reason, never served from a nearby sample: one the recording did not keep,
 a rebuilt one whose tick states were left out (``--no-record-ticks``), a type ``roqsim_ros_messages``
@@ -1208,6 +1254,10 @@ time zero; the bag is the first, up to the first reset, and the record says so (
    {"topic": "/oakd/rgb/preview/image_raw", "type": "sensor_msgs/msg/Image", "source": "rebuilt",
     "endpoints": ["robot/oakd/oakd_camera/image"], "every_steps": 10, "lazy": true, ...}
    {"topic": "/clock", "type": "rosgraph_msgs/msg/Clock", "source": "derived", "every_steps": 1, ...}
+
+The same messages without a file -- for a table of a topic, or a merge with a bag recorded live --
+come from ``roqsim_ros_messages.export.Export.messages``, one ``Message`` (log time, topic, type,
+CDR) at a time in log-time order (``python -m pydoc roqsim_ros_messages.export``).
 
 A rebuilt stream needs the world's packages and a GL renderer; a lazy one (a camera) was published live
 only while something subscribed, while the export writes every frame the camera had.

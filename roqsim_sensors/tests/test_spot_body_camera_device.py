@@ -46,7 +46,7 @@ def test_the_frames_are_the_station_and_its_fisheye():
         if ep.name == "frames"
         for t in ep.read().transforms
     }
-    assert chain["frontleft_fisheye"] == ("frontleft", pytest.approx((-0.01, 0.0, 0.0)))
+    assert chain["frontleft_fisheye"] == ("frontleft", pytest.approx((0.0765, -0.0022, 0.0018)))
     engine.shutdown()
 
 
@@ -71,10 +71,10 @@ def test_the_lenses_render_the_published_intrinsics():
     eps = _endpoints(_mounted())
     image, depth = eps["camera_info"].read(), eps["depth_camera_info"].read()
     assert (image.width, image.height, image.fx, image.fy, image.cx, image.cy) == pytest.approx(
-        (640, 480, 257.487, 257.487, 319.5, 239.5)
+        (640, 480, 330.27, 330.27, 319.5, 239.5)
     )
     assert (depth.width, depth.height, depth.fx, depth.fy, depth.cx, depth.cy) == pytest.approx(
-        (424, 240, 170.6, 170.6, 211.5, 119.5)
+        (424, 240, 213.585, 213.585, 211.5, 119.5)
     )
     assert eps["registered_depth_camera_info"].read() == image
 

@@ -106,6 +106,7 @@ def rig(built):
     mujoco.mj_forward(model, data)
     ctx = SimContext(config={})
     ctx.model, ctx.data = model, data
+    ctx.step_start.bind(model)
     ctx.entities.add(
         Entity(name="robot", kind="robot", body="base_link", meta={"prefix": "", "namespace": ""})
     )
@@ -131,6 +132,7 @@ class _Rig:
             self.drive.pre_step(self.ctx)
             for a in self.arms.values():
                 a.pre_step(self.ctx)
+            self.ctx.step_start.take(self.data)  # as the engine does
             mujoco.mj_step(self.model, self.data)
             self.drive.post_step(self.ctx)
 

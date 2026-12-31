@@ -10,6 +10,7 @@ import math
 
 import mujoco
 import numpy as np
+import pytest
 from roqsim_sensors.plugins.seyond_robin_w1g import SeyondRobinW1GPlugin
 
 from roqsim.config import load_config_from_dict
@@ -48,15 +49,18 @@ def _cloud(engine: Engine):
     return _endpoint(engine).read()
 
 
-def test_defaults_are_the_datasheet_forward_fov():
+def test_defaults_are_the_drivers_cloud():
+    # The device's 192 lines at the datasheet's emitted 1.28M points/s; the field measured from its
+    # ROS driver: azimuth +-60 deg, elevation -59.8..+15.1 deg, 10 Hz.
     p = SeyondRobinW1GPlugin()
-    assert p.h_rays == 192 and p.v_rays == 112
+    assert p.h_rays == 667 and p.v_rays == 192
     assert math.isclose(p.h_fov_min, math.radians(-60.0)) and math.isclose(
         p.h_fov_max, math.radians(60.0)
     )
-    assert math.isclose(p.v_fov_min, math.radians(-35.0)) and math.isclose(
-        p.v_fov_max, math.radians(35.0)
+    assert math.isclose(p.v_fov_min, math.radians(-59.8)) and math.isclose(
+        p.v_fov_max, math.radians(15.1)
     )
+    assert p.rate_hz == 10.0
     assert p.range_min == 0.1 and p.range_max == 70.0
     # A bounded forward FoV: azimuth must NOT wrap like the Mid-360 dome it subclasses.
     assert p.AZIMUTH_WRAPS is False
@@ -73,12 +77,12 @@ def test_azimuth_uses_inclusive_endpoints_not_wrapping():
 
 
 def test_cloud_endpoint_declares_pointcloud2_topic_and_frame():
-    engine = Engine(_world(frame_id="seyond_lidar"))
+    engine = Engine(_world(frame_id="seyond"))
     engine.setup()
     hints = _endpoint(engine).backend["ros2"]
     assert _endpoint(engine).result.cls is PointCloud  # a sensor_msgs/PointCloud2 over ROS
-    assert hints["topic"] == "seyond/points"  # Seyond driver default, not livox/lidar
-    assert hints["frame_id"] == "seyond_lidar"
+    assert hints["topic"] == "iv_points"  # Seyond driver default, not livox/lidar
+    assert hints["frame_id"] == "seyond"
 
 
 def test_boresight_ray_hits_wall_in_front():
@@ -104,6 +108,9 @@ def test_returns_stay_within_the_forward_fov_bounds():
     az = np.degrees(np.arctan2(pts[:, 1], pts[:, 0]))
     el = np.degrees(np.arctan2(pts[:, 2], np.hypot(pts[:, 0], pts[:, 1])))
     assert az.min() >= -60.0 - 1e-3 and az.max() <= 60.0 + 1e-3
-    assert el.min() >= -35.0 - 1e-3 and el.max() <= 35.0 + 1e-3
+    assert el.min() >= -59.8 - 1e-3 and el.max() <= 15.1 + 1e-3
+    # ...and reach the band's edges: the wall spans the whole field, so a band that shrank shows.
+    assert el.min() == pytest.approx(-59.8, abs=0.05) and el.max() == pytest.approx(15.1, abs=0.05)
+    assert az.min() == pytest.approx(-60.0, abs=0.05) and az.max() == pytest.approx(60.0, abs=0.05)
     # Nothing behind the sensor: a forward lidar never returns points with x < 0.
     assert np.all(pts[:, 0] >= 0.0)

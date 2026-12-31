@@ -150,7 +150,7 @@ class Hold:
 
     def _rows(self, data):
         return np.nonzero(
-            (data.efc_type == mujoco.mjtConstraint.mjCNSTR_EQUALITY) & (data.efc_id == self.eq)
+            (data.efc_type == int(mujoco.mjtConstraint.mjCNSTR_EQUALITY)) & (data.efc_id == self.eq)
         )[0]
 
     def separation(self, data) -> float:

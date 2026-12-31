@@ -492,3 +492,33 @@ def test_the_geometry_is_read_in_the_root_the_truck_registered():
         assert _plugin(engine).base_body == "chassis"
     finally:
         engine.shutdown()
+
+
+# -- the instant it reports ------------------------------------------------------------------
+
+
+def test_its_joints_and_odometry_describe_the_state_the_step_started_from():
+    """After mj_step the joints in data are the step's end; the drive reports them as the step
+    started (ctx.step_start), the instant of the base's pose in data, and its odometry's yaw rate
+    follows the steering angle of that instant (architecture §2, "One instant per step")."""
+    engine = _engine()
+    try:
+        plugin = _plugin(engine)
+        m, ctx = engine.ctx.model, engine.ctx
+        steer = m.joint("steer")
+        moved = False
+        for _ in range(300):
+            plugin.drive(0.6, 0.0, 0.4)
+            engine.step()
+            js = plugin.joint_states()
+            for name, pos, vel in zip(js.names, js.positions, js.velocities, strict=True):
+                joint = m.joint(name)
+                assert pos == ctx.step_start.qpos[joint.qposadr[0]]
+                assert vel == ctx.step_start.qvel[joint.dofadr[0]]
+            start_steer = plugin._steer_sign * float(ctx.step_start.qpos[steer.qposadr[0]])
+            _, _, _, v, _, w = plugin.read_odom()
+            assert w == pytest.approx(v * np.tan(start_steer) / plugin.a, abs=1e-12)
+            moved |= bool(ctx.data.qpos[steer.qposadr[0]] != ctx.step_start.qpos[steer.qposadr[0]])
+        assert moved, "the steering moved within a step, so start and end differ"
+    finally:
+        engine.shutdown()

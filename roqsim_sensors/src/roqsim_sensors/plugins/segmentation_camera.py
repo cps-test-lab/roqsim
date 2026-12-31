@@ -391,12 +391,24 @@ class SegmentationCameraPlugin(CameraPlugin):
         # A world drawn with baked lighting draws a baked geom by a visual mesh of its own
         # (``<geom>__baked``) and hides the geom: its drawn surface takes the geom's class and
         # instance, so a class named by the geom's name labels what the camera sees of it.
-        from roqsim.bake.compose import baked_sources  # noqa: PLC0415
+        from roqsim.bake.compose import baked_sources, merged_sources  # noqa: PLC0415
 
         for visual, source in baked_sources(m).items():
             if self._class_of_geom[visual] == BACKGROUND:
                 self._class_of_geom[visual] = self._class_of_geom[source]
                 self._instance_of_geom[visual] = self._instance_of_geom[source]
+        # A merged mesh draws the surfaces of one thing's geoms together and takes the class of the
+        # body it hangs on: a class that labels one of those geoms otherwise would label nothing.
+        for mesh, sources in merged_sources(m).items():
+            for source in sources:
+                cls = self._class_of_geom[source]
+                if cls != BACKGROUND and cls != self._class_of_geom[mesh]:
+                    raise RuntimeError(
+                        f"segmentation_camera[{self.label}]: class {int(cls)} names geom "
+                        f"{geom_names[source]!r}, which the bake draws merged with the rest of "
+                        f"its thing ({geom_names[mesh]!r}): name the thing's body or entity, or "
+                        "leave the geom unbaked (baked_lighting exclude:)"
+                    )
 
     def _entity_bodies(self, ctx: SimContext, m, name: str, class_id: int) -> list[int]:
         """Every body of entity *name*. Each of its extra roots is joined to its root body in
@@ -452,7 +464,7 @@ class SegmentationCameraPlugin(CameraPlugin):
         # (H, W, 2) int32: [..., 0] is the object id and [..., 1] its mjtObj type; background is
         # (-1, -1), and a non-geom object (a decor marker) is not something a world can label.
         objid, objtype = seg[..., 0], seg[..., 1]
-        is_geom = objtype == mujoco.mjtObj.mjOBJ_GEOM
+        is_geom = objtype == int(mujoco.mjtObj.mjOBJ_GEOM)
         # Clipped before the gather so a background pixel's -1 cannot index from the end of the
         # table; `is_geom` is what actually decides, and it is False for exactly those pixels.
         gathered = np.clip(objid, 0, self._class_of_geom.size - 1)

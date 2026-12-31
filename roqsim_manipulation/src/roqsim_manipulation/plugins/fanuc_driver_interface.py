@@ -720,7 +720,9 @@ class FanucDriverInterfacePlugin(Plugin):
         )
 
     def _robot_status_ext(self) -> dict:
-        moving = bool(np.abs(self._ctx.data.qvel[self._dofs]).max() > 1e-3) if self._ctx else False
+        # At the instant of the step's other outputs (ctx.step_start).
+        start = self._ctx.step_start if self._ctx else None
+        moving = bool(np.abs(start.qvel[self._dofs]).max() > 1e-3) if start is not None else False
         return {
             "error_code": self._error_code,
             "in_motion": moving,
@@ -958,7 +960,8 @@ class FanucDriverInterfacePlugin(Plugin):
         t = self._tcp(self._ctx)
         w, p, rr = _wpr(t[:3, :3])
         x, y, z = (float(v) * 1000.0 for v in t[:3, 3])
-        q = self._ctx.data.qpos[
+        # The turn counts of the configuration the TCP pose above is (ctx.step_start).
+        q = self._ctx.step_start.qpos[
             [
                 int(
                     self._ctx.model.jnt_qposadr[

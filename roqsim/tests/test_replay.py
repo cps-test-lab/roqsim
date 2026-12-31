@@ -13,6 +13,7 @@ import sys
 
 import mujoco
 import pytest
+from engine_step import engine_step
 
 from roqsim import keys as keybind
 from roqsim import render
@@ -35,6 +36,7 @@ class _Ctx:
     def __init__(self, model, data):
         self.model, self.data = model, data
         self.run = "#0"
+        self.before_physics: list = []
 
     @property
     def sim_time(self) -> float:
@@ -71,7 +73,7 @@ def rec(tmp_path):
         ctx, tmp_path / "run.mcap", snap_fps(25, model.opt.timestep), world=str(world)
     )
     for _ in range(600):
-        mujoco.mj_step(model, data)
+        engine_step(ctx)
         recorder.sample(ctx)
     recorder.close()
     opened = open_recording(tmp_path / "run.mcap")

@@ -118,3 +118,41 @@ def test_a_timestep_the_policy_was_not_trained_at_is_refused(case):
     # The decimation counts physics steps: at twice the step the policy would act at half its rate.
     with pytest.raises(RuntimeError, match="trained at"):
         _engine(case, timestep=2 * CASES[case][2])
+
+
+def _tilt(quat):
+    """Roll and pitch of a (w, x, y, z) orientation, in radians."""
+    w, x, y, z = (float(v) for v in quat)
+    roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
+    return roll, pitch
+
+
+@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize("mode", ["planar", "full"])
+def test_odom_states_the_pelvis_tilt_only_with_odom_orientation_full(case, mode):
+    engine = _engine(case, odom_orientation=mode)
+    try:
+        engine.ctx.blackboard.get("robot:r").drive(CASES[case][3], 0.0, 0.0)
+        plugin = next(p for p in engine.plugins if p.address.endswith(CASES[case][1]))
+        pelvis = engine.ctx.data.body("r_base_link")
+        largest = 0.0
+        for _ in range(20):
+            _run(engine, 0.1)
+            odom = plugin.odom()
+            true_tilt = _tilt(pelvis.xquat)
+            largest = max(largest, *(abs(a) for a in true_tilt))
+            if mode == "full":
+                assert _tilt(odom.orientation) == pytest.approx(true_tilt, abs=1e-6)
+            else:
+                assert _tilt(odom.orientation) == pytest.approx((0.0, 0.0), abs=1e-9)
+        # Walking tilts the pelvis, so reading level is a real difference, not a coincidence.
+        assert largest > math.radians(0.5), math.degrees(largest)
+    finally:
+        engine.shutdown()
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_an_unknown_odom_orientation_is_refused(case):
+    with pytest.raises(Exception, match="odom_orientation"):
+        _engine(case, odom_orientation="tilted")

@@ -156,11 +156,13 @@ class Place(ScenarioPlugin):
 
     Config::
 
-        pose: {}   # the pose set_entity_state() is given
+        pose: {}        # the pose set_entity_state() is given
+        entity: block   # the entity it places
     """
 
     def program(self):
-        yield from self.set_entity_state("block", self.config.get("pose"))
+        entity = self.config.get("entity", "block")
+        yield from self.set_entity_state(entity, self.config.get("pose"))
         self.event("placed")
 
 

@@ -122,6 +122,37 @@ def test_every_frame_a_robot_declares_is_published(model):
     assert frames <= children, model
 
 
+@pytest.mark.parametrize("model", sorted(POSES))
+def test_every_device_reaches_the_robots_root_on_tf(model):
+    """Every frame the robot's static transforms name leads up to its root body, or to a moving link,
+    whose transform is live (``link_tf``): never to a fixed body of the robot that nobody places,
+    so a scanner on a chassis plate is found from base_link."""
+    path = _manifest(model)
+    robot = {
+        "spawn_robot": {"model": model, "prefix": "r_"},
+        "name": "r",
+        "components": _without_controllers(path),
+    }
+    engine = Engine(load_config_from_dict({"sim": dict(SIM.get(model, {})), "components": [robot]}))
+    engine.setup()
+    parent: dict[str, str] = {}
+    for e in engine.ctx.interface.all():
+        hints = e.backend.get("ros2")
+        if isinstance(hints, dict) and hints.get("static"):
+            for t in e.read().transforms:
+                parent[t.child] = t.parent
+    m = engine.ctx.model
+    root = engine.ctx.entities.get("r").body.removeprefix("r_")
+    for frame in parent:
+        seen, up = set(), frame
+        while up in parent and up not in seen:
+            seen.add(up)
+            up = parent[up]
+        body = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"r_{up}")
+        moving = body > 0 and m.body_jntnum[body] > 0
+        assert up == root or moving, f"{model}: {frame} leads up to {up!r}, which nothing places"
+
+
 def test_a_world_puts_another_device_on_a_robots_frame():
     """The TurtleBot 4's OAK-D swapped for a D435 at its joint: the D435 sits where the OAK-D did."""
     at = {"parent_frame": "oakd_camera_bracket", "pose": {"position": {"x": 0.0584, "z": 0.09676}}}

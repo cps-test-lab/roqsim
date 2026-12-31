@@ -7,8 +7,12 @@ plugin. It bakes, once and offline:
 - one mesh geom per object (rendered from its true triangles, collided by its convex hull),
 - per-object colours or textured materials (textures resolved via :mod:`roqsim.textures`, UVs scaled
   to honour ``physical_size`` -- MuJoCo ignores ``texrepeat`` on a UV'd mesh; a ``materials`` entry
-  may also set ``reflectance`` and ``emission``),
-- a ground plane + hemispherical light,
+  may also set ``reflectance``, ``emission``, ``specular``, ``shininess``, ``metallic`` and
+  ``roughness``); an object's own ``metallic`` and ``roughness`` from the importer go on its
+  material, which MuJoCo's Filament renderer and a glTF export draw and its classic renderer does
+  not,
+- a ground plane + hemispherical light (the plane is not drawn round a scene whose own floor
+  follows its outline, ``"floor": "outline"`` in ``scene.json``; it still collides),
 - optional extra props dropped in with ``--prop PATH,X,Y[,YAW]`` (footprint centre at X,Y, YAW in
   radians about it).
 
@@ -34,13 +38,14 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import mujoco
 import numpy as np
 import yaml
 
-from roqsim import surfaces
+from roqsim import double_sided, surfaces
 from roqsim.document import refuse_unknown_keys
 from roqsim.pose import parse_pose
 from roqsim.textures import UVScaler, resolve_texture, texture_manifest
@@ -58,6 +63,9 @@ _LIGHT_DEFAULTS = {
     "diffuse": [0.4, 0.4, 0.4],
     "cutoff": 90.0,
     "fill": [0.3, 0.3, 0.3],
+    # A single lamp a few metres over a furnished floor throws each prop's shadow metres wide across
+    # it; a scene that would rather not see them says `castshadow: false`.
+    "castshadow": True,
 }
 
 
@@ -76,8 +84,25 @@ CONFIG_KEYS = frozenset(
     {"ground_plane", "ground_z", "floor", "light", "materials", "collision", "origin"}
 )
 FLOOR_KEYS = frozenset({"texture", "rgb1", "rgb2", "reflectance", "physical_size", "rgba"})
-LIGHT_KEYS = frozenset({"height", "diffuse", "cutoff", "fill"})
-MATERIAL_KEYS = frozenset({"match", "texture", "rgba", "reflectance", "emission", "physical_size"})
+LIGHT_KEYS = frozenset({"height", "diffuse", "cutoff", "fill", "castshadow"})
+MATERIAL_KEYS = frozenset(
+    {
+        "match",
+        "texture",
+        "rgba",
+        "reflectance",
+        "emission",
+        "specular",
+        "shininess",
+        "metallic",
+        "roughness",
+        "physical_size",
+    }
+)
+#: The material keys MuJoCo takes as a fraction from 0 to 1, set as written.
+_UNIT_MATERIAL_KEYS = ("specular", "shininess", "metallic", "roughness")
+#: An object's keys from the importer that go on its material as written (scene_manifest version 4).
+_PBR_KEYS = ("metallic", "roughness")
 
 
 def _load_config(scene_json: str, explicit: str | None) -> dict:
@@ -99,8 +124,20 @@ def check_config(config: dict, where: str) -> None:
     refuse_unknown_keys(config, CONFIG_KEYS, where)
     refuse_unknown_keys(config.get("floor") or {}, FLOOR_KEYS, f"{where}: floor")
     refuse_unknown_keys(config.get("light") or {}, LIGHT_KEYS, f"{where}: light")
+    castshadow = (config.get("light") or {}).get("castshadow", True)
+    if not isinstance(castshadow, bool):
+        # a quoted "false" is a true string: it would leave the shadows on while saying otherwise
+        raise ValueError(f"{where}: light: castshadow must be true or false, not {castshadow!r}")
     for i, entry in enumerate(config.get("materials") or []):
         refuse_unknown_keys(entry, MATERIAL_KEYS, f"{where}: materials[{i}]")
+        for key in _UNIT_MATERIAL_KEYS:
+            if key not in entry:
+                continue
+            value = entry[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+                raise ValueError(
+                    f"{where}: materials[{i}]: {key} must be a number from 0 to 1, not {value!r}"
+                )
 
 
 def _physical_size(entry: dict) -> float:
@@ -126,6 +163,7 @@ def _make_material(
             mat.reflectance = float(entry["reflectance"])
         if "emission" in entry:
             mat.emission = float(entry["emission"])
+        _set_highlight(mat, entry)
         return mat_name, 1.0
 
     png = str(resolve_texture(texture))
@@ -152,7 +190,17 @@ def _make_material(
     # render near-black; a little emission is what makes it read as the lit concrete it is.
     if "emission" in entry:
         mat.emission = float(entry["emission"])
+    _set_highlight(mat, entry)
     return mat_name, (1.0 / size if size > 0 else 1.0)
+
+
+def _set_highlight(mat, entry: dict) -> None:
+    """The highlight a material shows: MuJoCo's defaults (0.5) unless the entry says otherwise. A
+    matt wall under a camera-borne headlight reads as glare round anything at its angle without it.
+    ``metallic`` and ``roughness`` stay unset (MuJoCo's -1) unless the entry says them."""
+    for key in _UNIT_MATERIAL_KEYS:
+        if key in entry:
+            setattr(mat, key, float(entry[key]))
 
 
 def _scene_material(
@@ -160,7 +208,8 @@ def _scene_material(
     png: str,
     rgba: list[float] | None,
     tex_names: dict[str, str],
-    mat_names: dict[str, str],
+    mat_names: dict[tuple, str],
+    pbr: dict | None = None,
 ) -> str:
     """Material for a texture the *importer* pinned beside scene.json (``obj['texture']``), deduped by file.
 
@@ -175,15 +224,32 @@ def _scene_material(
         tex.builtin = mujoco.mjtBuiltin.mjBUILTIN_NONE
         tex.file = png
         tex_names[png] = tex.name
-    if png not in mat_names:
+    key = (png, tuple(sorted((pbr or {}).items())))
+    if key not in mat_names:
         mat = spec.add_material()
         mat.name = f"scene_mat_src_{len(mat_names)}"
         mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = tex_names[png]
         mat.texuniform = False
         mat.texrepeat = [1.0, 1.0]
         mat.rgba = [1.0, 1.0, 1.0, float(rgba[3])] if rgba else [1.0, 1.0, 1.0, 1.0]
-        mat_names[png] = mat.name
-    return mat_names[png]
+        _set_highlight(mat, pbr or {})
+        mat_names[key] = mat.name
+    return mat_names[key]
+
+
+def _object_material(
+    spec: mujoco.MjSpec, rgba: list[float], pbr: dict, mat_names: dict[tuple, str]
+) -> str:
+    """The material of an untextured object the importer gave a ``metallic`` or ``roughness``: its
+    colour and those, one material per distinct look."""
+    key = (tuple(float(c) for c in rgba), tuple(sorted(pbr.items())))
+    if key not in mat_names:
+        mat = spec.add_material()
+        mat.name = f"scene_mat_pbr_{len(mat_names)}"
+        mat.rgba = list(key[0])
+        _set_highlight(mat, pbr)
+        mat_names[key] = mat.name
+    return mat_names[key]
 
 
 def _bounds(manifest: dict, origin: list[float]) -> tuple[list[float], list[float]]:
@@ -219,6 +285,9 @@ def _add_ground_plane(
     They are separate because they answer to different constraints. The collider must sit exactly at
     the ground height; the visual must never hide the floor a scene brought of its own. One geom
     doing both makes a drawn plane z-fight with a scene's own floor mesh across the whole room.
+
+    A scene whose ``scene.json`` says ``"floor": "outline"`` brings a floor that ends just past its
+    outer walls; it gets the collider alone, since a drawn plane would carry the floor on round it.
     """
     if not config.get("ground_plane", True):
         return
@@ -256,6 +325,11 @@ def _add_ground_plane(
             "        Fix by setting `ground_z` in the scene config, or by recording it in the "
             "importer that wrote this scene.json."
         )
+        return
+
+    if manifest.get("floor") == "outline":
+        # The scene's own floor follows its outline and ends just past its outer walls; a plane
+        # drawn under it would carry the floor on round the building.
         return
 
     visual = spec.worldbody.add_geom()
@@ -347,6 +421,7 @@ def _add_lights(spec: mujoco.MjSpec, manifest: dict, origin: list[float], config
     light.diffuse = [float(v) for v in cfg["diffuse"]]
     light.exponent = 0.0
     light.cutoff = float(cfg["cutoff"])
+    light.castshadow = bool(cfg["castshadow"])
 
 
 def _obj_footprint(path: str) -> tuple[float, float, float]:
@@ -409,10 +484,103 @@ def _add_prop(spec: mujoco.MjSpec, spec_str: str) -> str:
     return name
 
 
+def twin_obj(src: str, dst: str) -> int:
+    """Write *src*'s OBJ to *dst* as triangles (a polygon fanned from its first corner), each then a second time, wound the other way with its normal turned round, in the
+    same order (:func:`roqsim.double_sided.twinned`); returns the triangles written. Positions and
+    texture coordinates are shared, so each twin lies on its face.
+
+    Every face corner must carry a normal: without one MuJoCo smooths a vertex's normal over the
+    faces and their twins together, which shades both sides wrongly. A polygon of more than three
+    corners must be flat and convex: only there is a fan from its first corner the surface MuJoCo
+    draws of it, which splits a concave one along another diagonal."""
+    if Path(src).suffix.lower() != ".obj":
+        raise SystemExit(f"scene-to-mjcf: a double-sided object needs an OBJ mesh, not {src}")
+    lines, tris, normals, points = [], [], [], []
+    counts = {"v": 0, "vt": 0, "vn": 0}
+    with open(src) as fh:
+        for line in fh:
+            key = line.split(maxsplit=1)[0] if line.strip() else ""
+            if key == "f":
+                c = [_absolute(x, counts) for x in line.split()[1:]]
+                if any(vn is None for _, _, vn in c):
+                    raise SystemExit(
+                        f"scene-to-mjcf: a double-sided object's mesh needs a normal at every face "
+                        f"corner, and {src} has a face without: {line.strip()} "
+                        "(write its normals, or pass --single-sided)"
+                    )
+                if len(c) > 3 and not _flat_convex(np.array([points[v - 1] for v, _, _ in c])):
+                    raise SystemExit(
+                        f"scene-to-mjcf: a double-sided object's polygons must be flat and convex, "
+                        f"and {src} has one that is not: {line.strip()} "
+                        "(triangulate it, or pass --single-sided)"
+                    )
+                tris += [(c[0], c[i], c[i + 1]) for i in range(1, len(c) - 1)]
+                continue
+            if key in counts:
+                counts[key] += 1
+                if key == "v":
+                    points.append([float(x) for x in line.split()[1:4]])
+                if key == "vn":
+                    normals.append([-float(x) for x in line.split()[1:4]])
+            lines.append(line if line.endswith("\n") else line + "\n")
+    base = counts["vn"]
+    lines += ["vn " + " ".join(repr(x) for x in n) + "\n" for n in normals]
+    lines += ["f " + " ".join(_corner(*c) for c in t) + "\n" for t in tris]
+    for t in tris:
+        twin = [(v, vt, None if vn is None else vn + base) for v, vt, vn in reversed(t)]
+        lines.append("f " + " ".join(_corner(*c) for c in twin) + "\n")
+    with open(dst, "w") as fh:
+        fh.writelines(lines)
+    return 2 * len(tris)
+
+
+def _flat_convex(p: np.ndarray) -> bool:
+    """Whether the polygon of corners *p* (in order) lies in one plane and turns one way round."""
+    n = np.zeros(3)
+    for a, b in zip(p, np.roll(p, -1, axis=0), strict=True):  # Newell's normal
+        n += np.cross(a, b)
+    size = float(np.ptp(p, axis=0).max())
+    if np.linalg.norm(n) <= 1e-12 * max(size, 1e-12) ** 2:
+        return False
+    n /= np.linalg.norm(n)
+    if np.abs((p - p[0]) @ n).max() > 1e-6 * size:
+        return False
+    turns = (
+        np.cross(np.roll(p, -1, axis=0) - p, np.roll(p, -2, axis=0) - np.roll(p, -1, axis=0)) @ n
+    )
+    return bool((turns >= -1e-12 * size**2).all())
+
+
+def _corner(v: int, vt: int | None, vn: int | None) -> str:
+    if vt is None and vn is None:
+        return str(v)
+    return f"{v}/{'' if vt is None else vt}/{'' if vn is None else vn}"
+
+
+def _absolute(corner: str, counts: dict) -> tuple:
+    """An OBJ face corner ``v[/vt][/vn]`` as absolute indices (``None`` where it has none); a
+    negative index counts back from the elements read so far."""
+    parts = corner.split("/") + ["", ""]
+    out = []
+    for value, key in zip(parts[:3], ("v", "vt", "vn"), strict=True):
+        if not value:
+            out.append(None)
+            continue
+        i = int(value)
+        out.append(i if i > 0 else counts[key] + 1 + i)
+    return tuple(out)
+
+
 def build_spec(
-    scene_json: str, config: dict, props: list[str], uv_scaler: UVScaler
+    scene_json: str,
+    config: dict,
+    props: list[str],
+    uv_scaler: UVScaler,
+    twin_dir: str | None = None,
 ) -> mujoco.MjSpec:
-    """Build the MjSpec for a scene + props. ``uv_scaler`` must outlive the caller's asset relocation."""
+    """Build the MjSpec for a scene + props. ``uv_scaler`` must outlive the caller's asset relocation,
+    as must *twin_dir*, where the meshes of double-sided objects are written with their twin faces;
+    without one (``None``), a double-sided object is drawn from its front only."""
     with open(scene_json) as fh:
         manifest = json.load(fh)
     scene_manifest_format.check(manifest, scene_json)
@@ -427,7 +595,9 @@ def build_spec(
     tex_names: dict[str, str] = {}
     mat_names: dict[int, str] = {}
     uv_scales: dict[int, float] = {}
-    src_mat_names: dict[str, str] = {}
+    src_mat_names: dict[tuple, str] = {}
+    pbr_mat_names: dict[tuple, str] = {}
+    sided: list[str] = []
 
     for obj in manifest["objects"]:
         name = f"scene_{obj['name']}"
@@ -441,6 +611,13 @@ def build_spec(
             )
         if mat_idx is not None and uv_scales[mat_idx] != 1.0:
             mesh_file = uv_scaler.scaled(mesh_file, uv_scales[mat_idx], name)
+        if obj.get("double_sided") and twin_dir is not None and obj.get("render", True):
+            # MuJoCo draws a face from its front only: the mesh holds each face again, reverse-
+            # wound, and stays one geom, so every reader sees one object (roqsim.double_sided).
+            twin_file = os.path.join(twin_dir, f"{name}{Path(mesh_file).suffix}")
+            twin_obj(mesh_file, twin_file)
+            mesh_file = twin_file
+            sided.append(name)
 
         m = spec.add_mesh()
         m.name = name
@@ -454,6 +631,7 @@ def build_spec(
         g.type = mujoco.mjtGeom.mjGEOM_MESH
         g.meshname = name
         g.pos = origin
+        pbr = {k: float(obj[k]) for k in _PBR_KEYS if k in obj}
         if mat_idx is not None:
             g.material = mat_names[mat_idx]
         elif obj.get("texture"):
@@ -465,6 +643,11 @@ def build_spec(
                 obj.get("rgba"),
                 tex_names,
                 src_mat_names,
+                pbr,
+            )
+        elif pbr:
+            g.material = _object_material(
+                spec, obj.get("rgba", [0.7, 0.7, 0.72, 1.0]), pbr, pbr_mat_names
             )
         else:
             g.rgba = [float(c) for c in obj.get("rgba", [0.7, 0.7, 0.72, 1.0])]
@@ -476,6 +659,7 @@ def build_spec(
             # collides and can be toggled on for debugging, but does not box in the mesh it stands for.
             g.group = 3
 
+    double_sided.record(spec, sided)
     _add_ground_plane(spec, manifest, origin, config, meshdir)
     _add_lights(spec, manifest, origin, config)
     for p in props:
@@ -513,6 +697,11 @@ def main(argv: list | None = None) -> None:
         default=[],
         help="prop to add: 'PATH,X,Y[,YAW]', footprint centre at X,Y, YAW in radians",
     )
+    ap.add_argument(
+        "--single-sided",
+        action="store_true",
+        help="draw a double-sided object from its front only, without its twin faces",
+    )
     args = ap.parse_args(argv)
 
     scene_json = _resolve_scene(args.scene)
@@ -525,7 +714,21 @@ def main(argv: list | None = None) -> None:
     )
 
     uv_scaler = UVScaler(prefix="scene_to_mjcf_uv_")  # kept alive until the assets are copied
-    spec = build_spec(scene_json, config, args.prop, uv_scaler)
+    twins = tempfile.TemporaryDirectory(prefix="scene_to_mjcf_twins_")
+    spec = build_spec(
+        scene_json, config, args.prop, uv_scaler, None if args.single_sided else twins.name
+    )
+    with open(scene_json) as fh:
+        sided = sum(1 for o in json.load(fh)["objects"] if o.get("double_sided"))
+    if sided:
+        print(
+            f"  {sided} double-sided object(s): "
+            + (
+                "drawn from their front only (--single-sided)"
+                if args.single_sided
+                else "drawn from both sides, each face twice (--single-sided: front only)"
+            )
+        )
 
     outdir = os.path.dirname(out)
     assets_dir = os.path.join(outdir, "assets")

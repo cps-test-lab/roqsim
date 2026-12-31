@@ -8,10 +8,9 @@ Sources:
 
 * SDK  -- github.com/boston-dynamics/spot-sdk @ 04537ddafe0641d1751af3eb9e76cb785fc18594 (5.2.0)
 * DRV  -- github.com/bdaiinstitute/spot_ros2 @ 949feb7b0d702d1923e5b5dd5c0a4a7728ddc88f
-* SUBT -- github.com/osrf/subt @ 083c6a8acb0c25aa1a35e34517e628cd3b52ae77,
-  submitted_models/bosdyn_spot/model.sdf: Boston Dynamics publishes no camera extrinsics or
-  intrinsics (the robot reports them at runtime, SDK docs/concepts/robot_services.md), and this
-  model's were estimated from real-robot data.
+* ROBOT -- what a Spot reported through DRV: the tf from `body` to each station's frames and each
+  stream's camera_info. Boston Dynamics publishes no camera extrinsics or intrinsics (the robot
+  reports them at runtime, SDK docs/concepts/robot_services.md).
 """
 
 from __future__ import annotations
@@ -27,70 +26,72 @@ from roqsim.context import SimContext
 from roqsim.engine import Engine
 from roqsim.plugin import Plugin
 
-SUBT = "SUBT model.sdf link camera_{station} (pose), converted to the optical frame"
+ROBOT = "ROBOT tf body -> {station}"
 ROLL = "SDK python/examples/get_image/get_image.py:21-27 ROTATION_ANGLE"
 
 #: Each station's optical frame (z out of the lens, x right, y down) relative to `body`.
-#: `level` is the rotation (degrees, counter-clockwise as scipy.ndimage.rotate takes it) that levels
-#: the raw image; `view` the optical axis's azimuth from body +x towards +y and its elevation.
+#: `level` is the SDK's rotation (degrees, counter-clockwise as scipy.ndimage.rotate takes it) that
+#: levels the raw image; `view` the optical axis's azimuth from body +x towards +y and its elevation.
 STATIONS = {
     "frontleft": {
-        "position": (0.415, 0.037, -0.010),
-        "quat_xyzw": (0.140744, 0.80838, -0.212978, 0.530427),
-        "view": (-31.75, -20.28),
+        "position": (0.414817, 0.037641, 0.024669),
+        "quat_xyzw": (0.142127, 0.812518, -0.225817, 0.518287),
+        "view": (-33.46, -21.15),
         "level": -78.0,
         "parent": "head",
-        "source": (SUBT.format(station="frontleft"), ROLL),
+        "source": (ROBOT.format(station="frontleft"), ROLL),
     },
     "frontright": {
-        "position": (0.415, -0.037, -0.010),
-        "quat_xyzw": (-0.140744, 0.80838, 0.212978, 0.530427),
-        "view": (31.75, -20.28),
+        "position": (0.415051, -0.036395, 0.024821),
+        "quat_xyzw": (-0.144145, 0.810713, 0.22732, 0.519897),
+        "view": (33.70, -20.86),
         "level": -102.0,
         "parent": "head",
-        "source": (SUBT.format(station="frontright"), ROLL),
+        "source": (ROBOT.format(station="frontright"), ROLL),
     },
     "left": {
-        "position": (-0.125, 0.120, 0.035),
-        "quat_xyzw": (-0.774167, 0.0, 0.0, 0.632981),
-        "view": (90.0, -11.46),
+        "position": (-0.162166, 0.110773, 0.037457),
+        "quat_xyzw": (-0.797777, 0.000892, 0.004716, 0.602934),
+        "view": (90.38, -15.84),
         "level": 0.0,
         "parent": "body",
-        "source": (SUBT.format(station="left"), ROLL),
+        "source": (ROBOT.format(station="left"), ROLL),
     },
     "right": {
-        "position": (-0.125, -0.120, 0.035),
-        "quat_xyzw": (0.774167, 0.0, 0.0, 0.632981),
-        "view": (-90.0, -11.46),
+        "position": (-0.170544, -0.108749, 0.035567),
+        "quat_xyzw": (0.797286, -0.000938, -0.001405, 0.6036),
+        "view": (-90.20, -15.74),
         "level": 180.0,
         "parent": "body",
-        "source": (SUBT.format(station="right"), ROLL),
+        "source": (ROBOT.format(station="right"), ROLL),
     },
     "back": {
-        "position": (-0.425, 0.0, 0.010),
-        "quat_xyzw": (-0.569105, -0.569105, 0.419666, 0.419666),
-        "view": (180.0, -17.19),
+        "position": (-0.41645, -0.038318, 0.010486),
+        "quat_xyzw": (0.561985, 0.564618, -0.426549, -0.428294),
+        "view": (-179.98, -15.62),
         "level": 0.0,
         "parent": "body",
-        "source": (SUBT.format(station="back"), ROLL),
+        "source": (ROBOT.format(station="back"), ROLL),
     },
 }
 
-#: `<station>_fisheye` in `<station>`: SUBT `<sensor name="<station>_fisheye_image"><pose>0 0.01 0`
-#: in its camera link, whose +y is the optical -x.
-FISHEYE_IN_STATION = (-0.01, 0.0, 0.0)
+#: `<station>_fisheye` in `<station>`: ROBOT tf <station> -> <station>_fisheye, averaged over the
+#: stations (each within 1 mm of it, turned by at most 1.1 deg, which the model leaves out).
+FISHEYE_IN_STATION = (0.0765, -0.0022, 0.0018)
 
 #: The streams of one station: size, K and wire format.
 STREAMS = {
-    # SUBT <station>_fisheye_image: 640x480, <lens><intrinsics> fx fy 257.487, cx 319.5, cy 239.5.
-    "image": {"size": (640, 480), "k": (257.487, 257.487, 319.5, 239.5), "encoding": "mono8"},
-    # SUBT <station>_depth: 424x240, fx fy 170.6, cx 211.5, cy 119.5.
-    "depth": {"size": (424, 240), "k": (170.6, 170.6, 211.5, 119.5), "encoding": "16UC1"},
+    # ROBOT camera/<station>/camera_info: 640x480, fx 330.1-331.6 and fy about 1 px less, averaged
+    # to one square-pixel fx = fy over the stations; the principal point, within 6 px of the centre
+    # on each, at the centre.
+    "image": {"size": (640, 480), "k": (330.27, 330.27, 319.5, 239.5), "encoding": "mono8"},
+    # ROBOT depth/<station>/camera_info: 424x240, fx = fy 212.9-214.6, averaged likewise.
+    "depth": {"size": (424, 240), "k": (213.585, 213.585, 211.5, 119.5), "encoding": "16UC1"},
     # depth_image_proc's registration (DRV spot_driver/launch/spot_image_publishers.launch.py:35-57)
     # puts depth into the fisheye image: its size and K.
     "registered_depth": {
         "size": (640, 480),
-        "k": (257.487, 257.487, 319.5, 239.5),
+        "k": (330.27, 330.27, 319.5, 239.5),
         "encoding": "16UC1",
     },
 }
@@ -299,11 +300,12 @@ def test_each_station_looks_where_the_fixture_says(spot, station):
 
 @pytest.mark.parametrize("station", sorted(STATIONS))
 def test_the_sdk_rotation_angle_levels_the_raw_image(spot, station):
-    """World-up, seen from the station, points where rotating by ROTATION_ANGLE turns it upright."""
+    """World-up, seen from the station, points where rotating by ROTATION_ANGLE turns it upright,
+    to within the 1.6 deg a robot's calibrated mounts differ from the SDK's nominal angles."""
     _, rot = _in_body(_static_tf(spot), station)
     up = rot.T @ np.array([0.0, 0.0, 1.0])  # body is level standing: its +z is world up
     level = math.degrees(math.atan2(up[0], -up[1]))
-    assert abs((level - STATIONS[station]["level"] + 180) % 360 - 180) < 0.01
+    assert abs((level - STATIONS[station]["level"] + 180) % 360 - 180) < 2.0
 
 
 @pytest.mark.parametrize("station", sorted(STATIONS))

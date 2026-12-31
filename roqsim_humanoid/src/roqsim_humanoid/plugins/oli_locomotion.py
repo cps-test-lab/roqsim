@@ -33,6 +33,7 @@ sits rather than a config key::
       max_lateral_vel: 0.3         # |vy| clamp (m/s)   -- vendor max_vy
       max_angular_vel: 0.5         # |yaw_rate| clamp (rad/s) -- vendor max_vz
       cmd_vel_timeout: 0.0         # s; > 0 stops the robot when no command arrives for this long
+      odom_orientation: planar     # planar: odom states heading only; full: roll and pitch too
       test_cmd: [0.3, 0.0, 0.0]    # optional [vx, vy, w] applied every tick (standalone demo)
 """
 
@@ -44,10 +45,11 @@ import yaml
 
 from roqsim import endpoint
 from roqsim.context import RobotHandle, SimContext
-from roqsim.odometry import CommandWatchdog, SpawnFrame, planar_odom
+from roqsim.odometry import CommandWatchdog, OdomOrientation, SpawnFrame, planar_odom
 from roqsim.plugin import Plugin
 from roqsim.types import AngularSpeed, JointState, Odometry, Speed, Twist
 
+from ..onnx_policy import OnnxPolicy
 from ..policy import OLI_CONFIG, OLI_POLICY
 
 # The 31 joints in the policy's PR order -- the exact index order of every walk_param.yaml array and
@@ -110,9 +112,10 @@ class OliLocomotionPlugin(Plugin):
         self._cmd = np.zeros(3, dtype=np.float32)
         self.watchdog = CommandWatchdog.from_config(self.config)
         self._odom_frame = SpawnFrame()
+        self._odom_orientation = OdomOrientation.from_config(self.config)
 
         # Resolved in configure().
-        self._session = self._in_name = None
+        self._policy = None
         self._kp = self._kd = self._default_angle = self._action_scale = self._tlim = None
         self._ang_vel_scale = self._dof_pos_scale = self._dof_vel_scale = 0.0
         self._clip_obs = self._clip_act = 100.0
@@ -139,6 +142,7 @@ class OliLocomotionPlugin(Plugin):
         if "test_cmd" in config and len(config["test_cmd"]) != 3:
             errors.append("'test_cmd' must be [vx, vy, w]")
         errors += CommandWatchdog.validate(config)
+        errors += OdomOrientation.validate(config)
         return errors
 
     def configure(self, ctx: SimContext) -> None:
@@ -172,18 +176,8 @@ class OliLocomotionPlugin(Plugin):
                 f"sim.timestep: {TRAINED_DT:g}"
             )
 
-        # -- ONNX policy (single-threaded: a small MLP at 100 Hz, cf. g1's torch.set_num_threads) -
-        # Imported here rather than with the module, so listing or describing the registered
-        # plugins does not load onnxruntime.
-        import onnxruntime as ort
-
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = 1
-        so.inter_op_num_threads = 1
-        self._session = ort.InferenceSession(
-            self.policy_path, sess_options=so, providers=["CPUExecutionProvider"]
-        )
-        self._in_name = self._session.get_inputs()[0].name
+        # -- ONNX policy, on one thread (roqsim_humanoid.onnx_policy) -----------------------------
+        self._policy = OnnxPolicy(self.policy_path)
 
         # -- resolve MuJoCo ids/addresses (prefixed) --------------------------------------------
         def jnt(n):
@@ -231,9 +225,12 @@ class OliLocomotionPlugin(Plugin):
 
     @endpoint.out(rate=50.0, ros2={"emit_tf": True})
     def odom(self) -> Odometry:
-        """The pelvis's pose and twist from the spawn pose; z is its height, about 0.9 m."""
-        x, y, yaw, vx, vy, w, z = self.read_odom()
-        return Odometry.planar(x, y, yaw, vx, vy, w, z=z)
+        """The pelvis's pose and twist from the spawn pose; z is its height, about 0.9 m. Level
+        unless ``odom_orientation`` is ``full``."""
+        ctx = self._ctx
+        return self._odom_orientation.odometry(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     @endpoint.out(rate=50.0)
     def joint_states(self) -> JointState:
@@ -251,11 +248,15 @@ class OliLocomotionPlugin(Plugin):
 
     def read_odom(self):
         # Computed on demand at the endpoint rate (cf. g1). Trailing z is the pelvis height (~0.9 m).
-        return planar_odom(self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr)
+        ctx = self._ctx
+        return planar_odom(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     def read_joint_states(self):
-        d = self._ctx.data
-        return (JOINTS, d.qpos[self._qadr], d.qvel[self._dadr])
+        # At the instant of the step's other outputs (ctx.step_start).
+        s = self._ctx.step_start
+        return (JOINTS, s.qpos[self._qadr], s.qvel[self._dadr])
 
     def on_reset(self, ctx: SimContext) -> None:
         # spawn_robot.on_reset (runs first) placed the base; set the default stance so the robot
@@ -314,7 +315,7 @@ class OliLocomotionPlugin(Plugin):
                 self._hist[self._num_obs :] = self._hist[: -self._num_obs]  # shift older back
                 self._hist[: self._num_obs] = obs  # newest at front
 
-            out = self._session.run(None, {self._in_name: self._hist[None]})[0].flatten()
+            out = self._policy(self._hist)
             self._action = np.clip(out, -self._clip_act, self._clip_act).astype(np.float32)
             self._target_q = self._action * self._action_scale + self._default_angle
 

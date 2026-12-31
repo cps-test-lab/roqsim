@@ -26,6 +26,8 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
 - `roqsim_humanoid/` — humanoids + RL locomotion. `roqsim_mobile`, `roqsim_manipulation`, `roqsim_sensors`.
 - `roqsim_quadruped/` — quadrupeds + RL locomotion. `roqsim_mobile`, `roqsim_sensors`.
 - `roqsim_aerial/` — aerial vehicles, flight control, wind, PX4 SITL (`[px4]`). `roqsim`, `roqsim_sensors`.
+- `roqsim_spot_sdk/` — Boston Dynamics' Spot SDK services (gRPC) for a simulated Spot; depends on the proprietary
+  `bosdyn-api` (`THIRD_PARTY.md`), so no other package depends on it and the images leave it out. `roqsim`, `roqsim_quadruped`, `roqsim_sensors`.
 - `roqsim_nav/` — shared 2D navigation and the `navigator`; no geometry, so any family may use it. `roqsim`.
   Embodiments and local planners plug in via `roqsim_nav.outputs` / `roqsim_nav.avoidance`; nothing branches on their names.
 - `roqsim_motion/` — the humanoid motion core (whole-body IK, hands) and the moves a humanoid's handle starts; no geometry. `roqsim`.
@@ -45,6 +47,11 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
   entity pool. Architecture §7, anti-patterns.
 - A plugin implements any subset of `build`, `build_late`, `configure`, `on_reset`, `pre_step`, `post_step`, `shutdown`
   and validates its own config in `validate_config`. Architecture §2–3.
+- **One instant per step.** Every output of a step describes the instant of the poses `mj_step`
+  leaves -- its start under every integrator but rk4, its end under rk4: `data`'s poses and
+  contacts, and `ctx.step_start` for joint state; never `data.qpos`, `qvel` or `act` in `post_step`
+  or an endpoint's reader, and no state write in `post_step`. Stamps stay the step's end.
+  `roqsim check` names what breaks it (`roqsim.instants`). Architecture §2.
 - **A capability is declared by the plugin, never listed in the core.** Consumers ask a class attribute
   (`transport_only`, `provides_world`, `parallel_safe`); a name list in core would silently serve only
   our own plugins. Architecture §3.
@@ -77,6 +84,9 @@ Role, then allowed roqsim dependencies (each `pyproject.toml` is authoritative).
   nothing damps a drone; a multirotor MJCF has no stabiliser, so an uncommanded drone falls, which is
   why its manifest pulls the controller in (unless an external flight stack flies it). Architecture §4,
   the `sim.density` note.
+- **A policy runs as ONNX on onnxruntime.** The one exception is the Spot policy: its NVIDIA asset
+  licence forbids modifying or redistributing it, so it is fetched, never committed or converted, and
+  loaded as TorchScript behind an optional torch extra (`roqsim_quadruped/THIRD_PARTY.md`).
 - Sensor noise is per-sensor config; there is no generic error-model framework, on purpose. Architecture §9.
 - `roqsim health` is a reader: a separate process tailing the run's CSVs, never inside the simulator or
   behind a bridge, so it does not share the failure modes it diagnoses. `docs/quickstart.rst`.
@@ -105,7 +115,8 @@ is loaded by `module:Class` / `file.py:Class` (Architecture §12).
 
 ```
 make venv            # .venv with --system-site-packages
-make test            # unit tests (+ ros2_ws tests when ROS is sourced); make test-<package> for one
+make test            # unit tests (+ ros2_ws tests when ROS is sourced); make test-<package> for one;
+                     # SHARD=I/N for one of N parts by file; make test-ros for the ros2_ws tests alone
 make lint | format   # ruff
 make smoke           # headless-run every shipped world; a scene must end (`# smoke-steps:`)
 make check | doc     # publication hygiene | Sphinx build

@@ -25,6 +25,8 @@ The YAML has two top-level sections::
       - floorplan:                                # a short-name ref is the entry's key
           size: 3.0                               # its config: opaque, validated by the plugin itself
         name: ground                              # reserved sibling key; identifies this instance
+                                                  # (`components:` and `enabled:` are reserved too;
+                                                  # `base_dir:` is written by `extends` only)
       - "my_pkg.mod:MyPlugin": { rays: 90 }       # a ref with a ':' MUST be a quoted key (see below)
       - "./plugins/custom.py:Foo": {}             # empty config; file refs are quoted too
 
@@ -102,7 +104,7 @@ from .document import check_version, refuse_unknown_keys
 from .plugin import VALIDATOR_RAISED, Plugin, PluginError
 from .registry import resolve_plugin
 from .render_api import DEFAULT_RENDERER, RENDER_MODES
-from .world import resolve_world_yaml_ref
+from .world import dir_ref, resolve_dir_ref, resolve_world_yaml_ref
 
 _logger = logging.getLogger("roqsim.config")
 
@@ -122,6 +124,18 @@ class PluginSpec:
     #: still addressable, still in the record, and still re-enablable by a later override -- which
     #: makes "is this sensor present" a value a campaign can sweep rather than a structural edit.
     enabled: bool = True
+    #: The directory of the document that declared this entry, where the paths in it resolve: a
+    #: model file, a plugin file, any file its config names. ``None`` is the world's own
+    #: (:attr:`SimConfig.base_dir`). An entry a world inherits through ``extends`` carries its own
+    #: document's directory, so a parent's relative path names the parent's file wherever the
+    #: child lives. Read it through :func:`entry_dir`.
+    base_dir: Path | None = None
+    #: :attr:`base_dir` as the ``<package>:<dir>`` ref it was inherited by, for a parent reached by
+    #: reference: what the record keeps, so a replay finds the package wherever it is installed.
+    base_ref: str | None = None
+    #: Where a config key an override set resolves (dotted path -> directory): the world being run,
+    #: for an entry whose :attr:`base_dir` is another document's. See :func:`entry_dir`.
+    key_dirs: dict = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -158,13 +172,16 @@ def with_document_entries(doc: dict, entries: list) -> dict:
 _NAME_KEY = "name"
 _CHILDREN_KEY = "components"
 _ENABLED_KEY = "enabled"
-_RESERVED_SIBLINGS = frozenset({_NAME_KEY, _CHILDREN_KEY, _ENABLED_KEY})
+#: Where the entry's paths resolve (:attr:`PluginSpec.base_dir`). ``extends`` writes it on every entry
+#: it brings in from a parent document; a document or an override stating it is refused.
+_BASE_DIR_KEY = "base_dir"
+_RESERVED_SIBLINGS = frozenset({_NAME_KEY, _CHILDREN_KEY, _ENABLED_KEY, _BASE_DIR_KEY})
 
 #: Reserved siblings that are refused when found INSIDE a plugin's config, where no plugin reads
 #: them. ``enabled`` is deliberately not one: a plugin may intercept it in its own config and say
 #: something better than "move it out one level" -- for a SUBTRACTIVE plugin such as ``ceiling``,
 #: the sibling means the opposite of what a reader writing it into the config intends.
-_MISPLACED_IN_CONFIG = frozenset({_NAME_KEY, _CHILDREN_KEY})
+_MISPLACED_IN_CONFIG = frozenset({_NAME_KEY, _CHILDREN_KEY, _BASE_DIR_KEY})
 
 
 def entry_ref(entry: dict) -> str:
@@ -195,6 +212,13 @@ def _refuse_reserved_in_config(ref: str, config: dict | None, where: str) -> Non
     misplaced = sorted(_MISPLACED_IN_CONFIG & set(config or {}))
     if not misplaced:
         return
+    if _BASE_DIR_KEY in misplaced:
+        # not one to move out: as a sibling it is refused too, since only `extends` writes it
+        raise PluginError(
+            f"{where}: '{_BASE_DIR_KEY}' is a reserved sibling key that only 'extends' writes, not "
+            f"config for '{ref}': an entry's paths resolve against the document that declares it. "
+            f"Take it out."
+        )
     key = misplaced[0]
     keys = ", ".join(repr(k) for k in misplaced)
     one = len(misplaced) == 1
@@ -207,7 +231,12 @@ def _refuse_reserved_in_config(ref: str, config: dict | None, where: str) -> Non
     )
 
 
-def parse_plugin_entry(entry: dict, where: str = "plugin entry") -> PluginSpec:
+def parse_plugin_entry(
+    entry: dict,
+    where: str = "plugin entry",
+    base_dir: Path | None = None,
+    base_ref: str | None = None,
+) -> PluginSpec:
     """Parse one ``components:`` entry -- ``<ref>: {config}`` plus its reserved siblings -- to a spec.
 
     A nested ``components:`` list is parsed with it, recursively: those entries belong to *this* one.
@@ -227,8 +256,20 @@ def parse_plugin_entry(entry: dict, where: str = "plugin entry") -> PluginSpec:
     enabled = entry.get(_ENABLED_KEY, True)
     if not isinstance(enabled, bool):
         raise PluginError(f"{where}: '{_ENABLED_KEY}:' must be true or false, got {enabled!r}")
+    stated = entry.get(_BASE_DIR_KEY)
+    if stated is not None and not isinstance(stated, str):
+        raise PluginError(f"{where}: '{_BASE_DIR_KEY}:' must be a directory, got {stated!r}")
+    # A nested entry belongs to the document its owner came from. The sibling is written by
+    # inheritance (`_resolve_inheritance`), never by a document: see `_refuse_stated_base_dirs`.
+    base_ref = _entry_base_ref(stated) if stated is not None else base_ref
+    base_dir = _entry_base_dir(stated) if stated is not None else base_dir
     spec = PluginSpec(
-        ref=str(ref), name=entry.get(_NAME_KEY), config=dict(config or {}), enabled=enabled
+        ref=str(ref),
+        name=entry.get(_NAME_KEY),
+        config=dict(config or {}),
+        enabled=enabled,
+        base_dir=base_dir,
+        base_ref=base_ref,
     )
     children = entry.get(_CHILDREN_KEY)
     if children is not None and not isinstance(children, list):
@@ -236,10 +277,67 @@ def parse_plugin_entry(entry: dict, where: str = "plugin entry") -> PluginSpec:
             f"{where}: '{_CHILDREN_KEY}:' must be a list of entries, got {type(children).__name__}"
         )
     spec.children = [
-        parse_plugin_entry(child, f"{where}.{_CHILDREN_KEY}[{i}]")
+        parse_plugin_entry(child, f"{where}.{_CHILDREN_KEY}[{i}]", base_dir, base_ref)
         for i, child in enumerate(children or [])
     ]
     return spec
+
+
+def entry_dir(spec: PluginSpec, base_dir: Path, key: str | None = None) -> Path:
+    """Where ``spec``'s paths resolve: the directory of the document that declared it, else
+    ``base_dir``, the world's own. With *key* (a dotted config path, ``model``), the world being run
+    where an override set that key or one enclosing it (:attr:`PluginSpec.key_dirs`)."""
+    if key is not None and spec.key_dirs:
+        parts = key.split(".")
+        for n in range(len(parts), 0, -1):
+            found = spec.key_dirs.get(".".join(parts[:n]))
+            if found is not None:
+                return found
+    return spec.base_dir if spec.base_dir is not None else base_dir
+
+
+def _resolve_where(sub: PluginSpec, owner: PluginSpec) -> None:
+    """Give *sub*, and each entry nested in it, *owner*'s directory where it states none: what an
+    entry expands into resolves, and is recorded, as that entry is -- by ``<package>:<dir>`` ref too."""
+    if sub.base_dir is None:
+        sub.base_dir, sub.base_ref = owner.base_dir, owner.base_ref
+    for child in sub.children:
+        _resolve_where(child, sub)
+
+
+def _is_dir_ref(value: str) -> bool:
+    return ":" in value and not Path(value).is_absolute() and not Path(value).exists()
+
+
+def _entry_base_dir(value: str | None) -> Path | None:
+    """The directory an entry's ``base_dir`` names: a path, or a ``<package>:<dir>`` ref."""
+    if not value:
+        return None
+    if _is_dir_ref(value):
+        try:
+            return resolve_dir_ref(value)
+        except FileNotFoundError as exc:
+            raise PluginError(str(exc)) from None
+    return Path(value)
+
+
+def _entry_base_ref(value: str | None) -> str | None:
+    return value if value and _is_dir_ref(value) else None
+
+
+def _refuse_stated_base_dirs(entries: list, where: str) -> None:
+    """Refuse ``base_dir:`` written on an entry, nested ones too: inheritance alone sets it."""
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            continue
+        if _BASE_DIR_KEY in e:
+            raise PluginError(
+                f"{where}: components[{i}] states '{_BASE_DIR_KEY}:', which only 'extends' sets: an "
+                f"entry's paths resolve against the document that declares it. Take it out."
+            )
+        children = e.get(_CHILDREN_KEY)
+        if isinstance(children, list):
+            _refuse_stated_base_dirs(children, f"{where}: components[{i}]")
 
 
 #: Characters a label may not contain, and why each is reserved. ``.`` separates address segments;
@@ -407,6 +505,18 @@ class SimConfig:
                     "entity": spec.entity,
                     "enabled": spec.enabled,
                     "config": spec.config,
+                    # only where it differs from the world's: an entry inherited from elsewhere,
+                    # by reference where it was reached by one
+                    **(
+                        {"base_dir": spec.base_ref or str(spec.base_dir)}
+                        if spec.base_dir is not None and spec.base_dir != self.base_dir
+                        else {}
+                    ),
+                    **(
+                        {"key_dirs": {k: str(v) for k, v in spec.key_dirs.items()}}
+                        if spec.key_dirs
+                        else {}
+                    ),
                 }
                 for spec in self.plugins
             ],
@@ -414,10 +524,12 @@ class SimConfig:
 
     @classmethod
     def from_record(cls, record: dict) -> SimConfig:
-        """Rebuild a config from :meth:`as_record`, without resolving anything.
+        """Rebuild a config from :meth:`as_record`.
 
         The components are already flat and in build order, and each already knows its entity -- so
-        this is a read, and nothing here can disagree with what the run actually had.
+        this is a read, and nothing here can disagree with what the run actually had. The one thing
+        it resolves is an entry's ``<package>:<dir>`` ``base_dir``, which raises ``PluginError``
+        where that package is not installed.
         """
         specs = [
             PluginSpec(
@@ -426,6 +538,9 @@ class SimConfig:
                 config=dict(c.get("config") or {}),
                 entity=c.get("entity"),
                 enabled=bool(c.get("enabled", True)),
+                base_dir=_entry_base_dir(c.get("base_dir")),
+                base_ref=_entry_base_ref(c.get("base_dir")),
+                key_dirs={k: Path(v) for k, v in (c.get("key_dirs") or {}).items()},
             )
             for c in record.get("components") or []
         ]
@@ -680,6 +795,8 @@ def _resolve_inheritance(
         raise PluginError("world config must be a mapping at the top level")
     _refuse_unknown_world_keys(raw, WORLD_KEYS, where)
     raw = _check_world_version(raw, where)
+    if isinstance(raw.get(_ENTRIES_KEY), list):
+        _refuse_stated_base_dirs(raw[_ENTRIES_KEY], where)
     ext = raw.get("extends")
     disable = raw.get("disable")
     if ext is None:
@@ -710,7 +827,25 @@ def _resolve_inheritance(
         )
     merged_sim = deep_merge(parent_sim, raw.get("sim") or {})
 
-    kept = _apply_disable(document_entries(parent_raw), disable or [])
+    # Each entry the parent brings keeps the directory of the document that declared it -- the
+    # parent's, or one further up that already said so -- so its relative paths keep naming that
+    # document's files from wherever the child lives. A parent reached by reference names it by
+    # reference, `<package>:<dir>`, as its `sim.world` is, so a record replays wherever the
+    # package is installed; one reached by path names it absolutely, like `SimConfig.base_dir`.
+    package = ext.partition(":")[0] if _is_package_ref(ext) else None
+
+    def tagged(e):
+        if not isinstance(e, dict):
+            return e
+        stated = e.get(_BASE_DIR_KEY)
+        if stated is None:
+            stated = str(parent_path.parent)
+        if package and not _is_dir_ref(stated):
+            stated = dir_ref(package, Path(stated)) or stated
+        return {**e, _BASE_DIR_KEY: stated}
+
+    parent_entries = [tagged(e) for e in document_entries(parent_raw)]
+    kept = _apply_disable(parent_entries, disable or [])
     merged = {k: v for k, v in raw.items() if k not in ("extends", "disable")}
     merged["sim"] = merged_sim
     return with_document_entries(merged, kept + document_entries(raw))
@@ -874,9 +1009,10 @@ def _plugin_sources(cfg, leaf: Path, problems: list) -> list:
     found: list = []
     for spec in getattr(cfg, "plugins", []) or []:
         try:
-            plugin_cls = resolve_plugin(spec.ref, base_dir=cfg.base_dir)
+            plugin_cls = resolve_plugin(spec.ref, base_dir=entry_dir(spec, cfg.base_dir))
             plugin = plugin_cls(spec.config, name=spec.name, entity=spec.entity, label=spec.label)
-            plugin.base_dir = cfg.base_dir
+            plugin.base_dir = entry_dir(spec, cfg.base_dir)
+            plugin.key_dirs = dict(spec.key_dirs)
             found.extend(plugin.sources() or [])
         except Exception as exc:  # noqa: BLE001 - see docstring: best-effort by design
             problems.append(
@@ -1082,11 +1218,18 @@ def _did_you_mean(rest: tuple[str, ...], specs: list[PluginSpec]) -> str:
     return f" This document has: {known}."
 
 
-def apply_assignments(cfg_raw: dict, specs: list[PluginSpec], assignments) -> list[Assignment]:
+def apply_assignments(
+    cfg_raw: dict, specs: list[PluginSpec], assignments, world_dir: Path | None = None
+) -> list[Assignment]:
     """Apply what these *specs* answer to; return the assignments that matched.
 
     Everything outside the component tree (``sim.*``, and any other top-level key) merges into the
     document dict, as it always did. A component assignment is resolved against the tree.
+
+    An override belongs to the run, so a relative path it gives resolves beside the world being run
+    (*world_dir*), also on an entry inherited from a document elsewhere: the entry keeps, for each
+    key an override set, the world's directory (:attr:`PluginSpec.key_dirs`), and a plugin resolves
+    that key there (:meth:`roqsim.plugin.Plugin.dir_for`). The value is kept as written.
     """
     matched: list[Assignment] = []
     for a in assignments:
@@ -1095,7 +1238,7 @@ def apply_assignments(cfg_raw: dict, specs: list[PluginSpec], assignments) -> li
             if not targets:
                 continue
             for spec, config_path in targets:
-                _assign_one(a, spec, config_path)
+                _assign_one(a, spec, config_path, world_dir)
             matched.append(a)
             continue
         node = cfg_raw
@@ -1111,7 +1254,9 @@ def apply_assignments(cfg_raw: dict, specs: list[PluginSpec], assignments) -> li
     return matched
 
 
-def _assign_one(a: Assignment, spec: PluginSpec, config_path: tuple) -> None:
+def _assign_one(
+    a: Assignment, spec: PluginSpec, config_path: tuple, world_dir: Path | None = None
+) -> None:
     """Apply one assignment to one component."""
     if not config_path:
         raise PluginError(
@@ -1136,6 +1281,9 @@ def _assign_one(a: Assignment, spec: PluginSpec, config_path: tuple) -> None:
                 f"override '{'.'.join(a.path)}' must be a list of entries to add under "
                 f"'{spec.address}', got {type(a.value).__name__}"
             )
+        # an added entry is the run's: it resolves beside the world being run, and cannot say
+        # otherwise
+        _refuse_stated_base_dirs(a.value, f"override {'.'.join(a.path)}")
         spec.children.extend(
             parse_plugin_entry(e, f"override {'.'.join(a.path)}[{i}]")
             for i, e in enumerate(a.value)
@@ -1148,6 +1296,12 @@ def _assign_one(a: Assignment, spec: PluginSpec, config_path: tuple) -> None:
             f"block has -- a mapping here is read as a path into it instead."
         )
     if config_path[0] in _RESERVED_SIBLINGS:
+        if config_path[0] == _BASE_DIR_KEY:
+            raise PluginError(
+                f"override '{'.'.join(a.path)}' would set '{_BASE_DIR_KEY}', which is where "
+                f"'{spec.address}' resolves its paths and only 'extends' sets: an override's own "
+                f"paths already resolve beside the world being run. Take it out."
+            )
         raise PluginError(
             f"override '{'.'.join(a.path)}' would set '{config_path[0]}', which is how "
             f"'{spec.address}' is addressed rather than something it configures. Change it in "
@@ -1171,6 +1325,8 @@ def _assign_one(a: Assignment, spec: PluginSpec, config_path: tuple) -> None:
             )
         node = nxt
     node[config_path[-1]] = a.value
+    if world_dir is not None and spec.base_dir is not None and spec.base_dir != world_dir:
+        spec.key_dirs[".".join(config_path)] = world_dir
 
 
 def overrides_from_files(paths) -> dict:
@@ -1575,15 +1731,21 @@ def _from_dict(raw: dict, base_dir: Path, assignments=None, where: str | None = 
     # `model:` -- and the second is what reaches a component a manifest supplied.
     declared_tree = [s for s in plugins if s.entity is None]
     keys_before = {id(s): set(s.config) for s in _subtrees(declared_tree)}
-    matched = apply_assignments(raw, declared_tree, component_assignments)
+    matched = apply_assignments(raw, declared_tree, component_assignments, base_dir)
     # Re-flatten: pass one may have ADDED components (`components:` on an address), and those have
     # to be wired, checked and ordered exactly like the ones the document declared -- so they go
     # back through the same walk rather than being spliced in beside it.
     plugins = flatten_specs(declared_tree)
+    # Every entry states where its paths resolve before anything expands, so an `expand` reading
+    # ANOTHER entry (a mount reading its carrier's model) resolves that entry's paths with its own
+    # directory rather than with the one it was handed for itself.
+    for spec in plugins:
+        if spec.base_dir is None:
+            spec.base_dir = base_dir
     effective, unresolved = expand_document(plugins, base_dir, where=where)
     _refuse_late_expansion_overrides(component_assignments, _as_tree(effective), plugins, base_dir)
     _refuse_late_additions(component_assignments, _as_tree(effective), plugins)
-    matched += apply_assignments(raw, _as_tree(effective), component_assignments)
+    matched += apply_assignments(raw, _as_tree(effective), component_assignments, base_dir)
     _drop_keys_that_named_injected_components(_as_tree(effective), keys_before)
     resolve_enabled(_as_tree(effective))
     unmatched = [a for a in component_assignments if a not in matched]
@@ -1630,7 +1792,7 @@ def _refuse_late_expansion_overrides(
             if id(spec) in written or not config_path:
                 continue
             try:
-                keys = resolve_plugin(spec.ref, base_dir=base_dir).expansion_keys
+                keys = resolve_plugin(spec.ref, base_dir=entry_dir(spec, base_dir)).expansion_keys
             except PluginError:
                 continue
             if config_path[0] in keys:
@@ -1717,7 +1879,7 @@ def _refuse_config_keys_naming_components(tree: list[PluginSpec], base_dir: Path
 
     for spec in _subtrees(tree):
         try:
-            cls = resolve_plugin(spec.ref, base_dir=base_dir)
+            cls = resolve_plugin(spec.ref, base_dir=entry_dir(spec, base_dir))
         except PluginError:
             continue  # refused by instantiate_plugins, with the rest of the unresolved refs
         schema = cls.CONFIG_SCHEMA
@@ -1769,8 +1931,9 @@ def _refuse_declared_beside_mounted_device(
         if not entries or not model or not owner.config.get("default_plugins", True):
             continue
         try:
-            model_file = resolve_model(str(model), base_dir=base_dir).path
-            supplied = {parse_plugin_entry(e).label for e in load_manifest(model_file, base_dir)}
+            own = entry_dir(owner, base_dir, "model")
+            model_file = resolve_model(str(model), base_dir=own).path
+            supplied = {parse_plugin_entry(e).label for e in load_manifest(model_file, own)}
         except (ModelError, PluginError):
             continue  # the owner's own validation reports an unresolvable model or manifest
         devices = []
@@ -1778,7 +1941,7 @@ def _refuse_declared_beside_mounted_device(
             if child.label not in supplied:
                 continue
             try:
-                if resolve_plugin(child.ref, base_dir=base_dir).provides_entity:
+                if resolve_plugin(child.ref, base_dir=entry_dir(child, base_dir)).provides_entity:
                     devices.append(child)
             except PluginError:
                 continue
@@ -1900,7 +2063,7 @@ def drop_transport_plugins(cfg: SimConfig) -> tuple[list[str], list[str]]:
     for spec in cfg.plugins:
         label = f"{spec.name} ({spec.ref})" if spec.name else spec.ref
         try:
-            cls = resolve_plugin(spec.ref, base_dir=cfg.base_dir)
+            cls = resolve_plugin(spec.ref, base_dir=entry_dir(spec, cfg.base_dir))
         except PluginError:
             unavailable.append(label)
             continue
@@ -1931,7 +2094,7 @@ def transport_rate_overrides(cfg: SimConfig) -> dict[str, float]:
     rates: dict[str, float] = {}
     for spec in cfg.plugins:
         try:
-            cls = resolve_plugin(spec.ref, base_dir=cfg.base_dir)
+            cls = resolve_plugin(spec.ref, base_dir=entry_dir(spec, cfg.base_dir))
         except PluginError:
             continue
         if cls.transport_only and isinstance((spec.config or {}).get("rates"), dict):
@@ -1965,7 +2128,9 @@ def drop_transport(cfg: SimConfig) -> list[str]:
     kept: list[PluginSpec] = []
     for spec in cfg.plugins:
         try:
-            is_transport = resolve_plugin(spec.ref, base_dir=cfg.base_dir).transport_only
+            is_transport = resolve_plugin(
+                spec.ref, base_dir=entry_dir(spec, cfg.base_dir)
+            ).transport_only
         except PluginError:
             is_transport = spec.ref in (_ROS_TRANSPORT, _ROS_CONTROL)
         if is_transport:
@@ -2059,7 +2224,7 @@ def expand_document(
             return
         landed.add(spec.address)
         try:
-            cls = resolve_plugin(spec.ref, base_dir=base_dir)
+            cls = resolve_plugin(spec.ref, base_dir=entry_dir(spec, base_dir))
         except PluginError as exc:
             # Tolerated, not raised: this runs while the document LOADS, and a consumer that only
             # wants the scene (`roqsim render`, the exporters, `roqsim scenes describe`) must still
@@ -2073,11 +2238,14 @@ def expand_document(
             # `place` below, and passes through here unchanged.
             try:
                 _check_ownership(spec, cls)
-                link = (spec.address, _expansion_model(spec, base_dir))
+                own = entry_dir(spec, base_dir)
+                link = (spec.address, _expansion_model(spec, entry_dir(spec, base_dir, "model")))
                 inner = (*chain, link)
-                subs = cls.expand(spec, world, base_dir)
+                subs = cls.expand(spec, world, own)
                 for sub in subs:
-                    _check_expansion_chain(inner, sub, base_dir)
+                    # what an entry expands into resolves where the entry itself does
+                    _resolve_where(sub, spec)
+                    _check_expansion_chain(inner, sub, entry_dir(sub, base_dir))
             except input_errors() as exc:
                 raise PluginError(_located(str(exc), where, spec.address)) from exc
             # All of them are visible before any is expanded: a mounted device's manifest must see
@@ -2267,7 +2435,7 @@ def instantiate_plugins(cfg: SimConfig) -> list[Plugin]:
     # `enabled: false` is the removal. The spec stays in `cfg.plugins` -- addressable, recorded,
     # and re-enablable by a later override -- but nothing is constructed for it.
     resolved = [
-        (spec, resolve_plugin(spec.ref, base_dir=cfg.base_dir))
+        (spec, resolve_plugin(spec.ref, base_dir=entry_dir(spec, cfg.base_dir)))
         for spec in cfg.plugins
         if spec.enabled
     ]
@@ -2288,8 +2456,10 @@ def instantiate_plugins(cfg: SimConfig) -> list[Plugin]:
     # Where this document lives, so a plugin resolving a FILE its config names does it relative to
     # the world rather than to whatever CWD happened to load it. Set here, before the validation
     # below, because `validate_config` is the first thing that resolves such a path.
-    for inst in instances:
-        inst.base_dir = cfg.base_dir
+    # An entry inherited through `extends` resolves against the document that declared it.
+    for inst, (spec, _cls) in zip(instances, resolved, strict=True):
+        inst.base_dir = entry_dir(spec, cfg.base_dir)
+        inst.key_dirs = dict(spec.key_dirs)
 
     errors: list[str] = []
     for i, (inst, (spec, _cls)) in enumerate(zip(instances, resolved, strict=True)):

@@ -83,9 +83,9 @@ class ScenarioFilePlugin(Plugin):
                 errors.append(f"scenario: {key!r} is a string")
         return errors
 
-    def _path(self, file: str) -> Path:
+    def _path(self, file: str, key: str = "file") -> Path:
         path = Path(file)
-        return path if path.is_absolute() else Path(self.base_dir or ".") / path
+        return path if path.is_absolute() else Path(self.dir_for(key) or ".") / path
 
     def sources(self) -> list:
         file = self.config.get("file")
@@ -147,7 +147,7 @@ class ScenarioFilePlugin(Plugin):
         file = str(self._path(self.config["file"]))
         output_dir = self.config.get("output_dir") or ""
         if output_dir:
-            output_dir = str(self._path(output_dir))
+            output_dir = str(self._path(output_dir, "output_dir"))
             Path(output_dir).mkdir(parents=True, exist_ok=True)
         execution = ScenarioExecution(
             debug=False,

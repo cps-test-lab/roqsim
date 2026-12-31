@@ -34,7 +34,9 @@ scene_to_mjcf.py  (scene.json + scene.yaml → <name>.xml)   ← venv (has mujoc
 Every importer stamps its `scene.json` with `"format": "roqsim_scenes.scene_manifest"` and a
 `"version"` (`roqsim_scenes.scene_manifest`); an unstamped one is version 1. Every reader (the bake,
 `scene-to-map`, `scene-to-floorplan`) refuses another format by name — `scene.json` is a common
-file name — and a version newer than it reads.
+file name — and a version newer than it reads. An object may state its `role` (`wall`, `column`,
+`door`, `window`, `frame`, `floor`, `ignore`) where its importer knows it; `meshes-to-floorplan` reads
+it, and nothing else depends on it.
 
 A world that is **generated rather than authored** takes a different route. Its input is a 2D
 occupancy grid — no source file, no meshes to convert, pin or hull — and there are two ways down from
@@ -129,6 +131,7 @@ behind it.
 | `scene-to-map` | a scene → Nav2 occupancy grid (`map.pgm` + `map.yaml`) | its `--help` |
 | `fuel-fetch` | resolve, download and pin the Fuel models an SDF world includes | below |
 | `cad-to-png`, `dxf-to-floorplan` | look at, then convert, a 2D CAD floorplan | [From a 2D CAD drawing](#from-a-2d-cad-drawing-dxf) |
+| `meshes-to-floorplan` | a building's meshes (any importer's `scene.json`) → floorplan JSON, doors map and a report | [From a building's meshes](#from-a-buildings-meshes-meshes-to-floorplan) |
 | `floorplan-to-png` | a floorplan JSON → PNG plan view with a scale bar | [Look at a floorplan](#look-at-a-floorplan-roqsim-floorplan-to-png) |
 | `mapimage-to-floorplan`, `gridmap-to-floorplan`, `gridmap-to-world` | a map picture or occupancy grid → floorplan JSON, or a grid → world + map | `docs/scene_builder.rst` |
 | `floorplan-to-world`, `scene-to-floorplan` | floorplan JSON → world, and back | `docs/scene_builder.rst` |
@@ -217,6 +220,14 @@ radians about its footprint centre, as a world's `pose:` reads its `yaw`). Textu
 `physical_size` sets true tile scale (the baker scales the UVs, since MuJoCo ignores `texrepeat` on
 a UV'd mesh).
 
+**Both sides.** MuJoCo's renderer shows a face from its front only. An object marked `double_sided`
+(by `usd-to-scene`, from USD's `doubleSided`) keeps one geom whose mesh holds each face twice: as the
+source has it, then wound the other way with its normal turned round. It stays one object to every
+reader (a segmentation camera gives it one label, a coverage estimate counts it once) and collides
+by its hull as before. The model text element `roqsim:double_sided` names such geoms
+(`roqsim.double_sided`), so the bake and the glTF export take each face once. The object's mesh
+must be an OBJ with a normal at every face corner, its polygons flat and convex. `--single-sided` draws such objects from their front only.
+
 **Collision** is convex per object by default (`collision: convex`); walls/columns/doors are near-convex
 so their hulls are exact, a concave prop collides as its filled hull. `collision: none` makes the scene
 visual/lidar-only (only the ground plane is solid); `collide: false` on an object in `scene.json` opts
@@ -224,15 +235,34 @@ one prim out.
 
 ## Importing another USD
 
-Stage 1 runs inside a **Blender 4.x** that ships a USD importer. The command finds Blender on `PATH`
+Stage 1 runs inside a **Blender 4.1 or later** that ships a USD importer. The command finds Blender on `PATH`
 and runs the tool inside it, so the incantation is not yours to remember:
 
 ```
-roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name> [--unit-scale 0.01]
+roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name>
 ```
 
-IsaacSim authors in centimetres, so `--unit-scale 0.01` converts to metres. Then bake with
-`roqsim scenes scene-to-mjcf --scene <name>`. See `THIRD_PARTY.md` for the depot import's provenance.
+The stage's `metersPerUnit` scales it to metres; a stage that does not author one is in centimetres,
+USD's fallback. `--unit-scale` overrides the stage. A mesh whose faces are
+bound to several materials becomes one object per material, split by the stage's `materialBind`
+subsets (a face in none takes the mesh's own binding; subsets claiming one face are listed under
+`overlapping_subsets`). A gprim such as a `Cube` or a `Plane` becomes an object as a mesh does
+when the running Blender makes a mesh of it; one it does not is listed under `not_imported`. Materials are told apart by prim path, and a colour is read where its input's
+connections lead; one a texture computes takes grey. A material whose surface is an MDL shader cannot
+be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given (a name or path the stage
+does not hold is an error), else the shader's own diffuse colour input, else grey, and the import
+names each such material and its stand-in. An object carries the `metallic` and `roughness` its
+material authors (a `UsdPreviewSurface`'s, or an `OmniSurface` or `OmniPBR` shader's own inputs),
+or those `--material-pbr NAME=METALLIC,ROUGHNESS` states; `scene-to-mjcf` puts them on its MuJoCo
+material, which the Filament renderer and a glTF export draw and the classic renderer does not.
+A mirrored mesh keeps its faces wound with their normals.
+Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under `hidden` in
+`scene.json`, and so are prims scaled to nothing, under `collapsed`. A `PointInstancer` is not
+imported; `scene.json` names it with its instance count, under `point_instancers`. An animated stage
+is read at its start time code, or at time 0 where it authors none. A mesh the stage marks
+`doubleSided` gives objects marked `double_sided`, which `scene-to-mjcf` draws from both sides. Then
+bake with `roqsim scenes scene-to-mjcf --scene <name>`.
+See `THIRD_PARTY.md` for the depot import's provenance.
 
 ### The cluttered variant
 
@@ -311,7 +341,7 @@ roqsim scenes floorplan-to-world \
 ### Roofing it: `--ceiling`
 
 By default a generated building has no ceiling — an open plan reads better from above, and that is
-what most worlds want. `--ceiling` adds a concrete slab over the whole plan with its **soffit at
+what most worlds want. `--ceiling` adds a concrete slab over the plan's floor with its **soffit at
 `--ceiling-h`** (`meshes/Ceiling.obj`, a `Ceiling` object in `scene.json`) and pulls the bake's
 overhead light under it, since a light left above a solid slab leaves the room black. Take the roof
 back off at run time with the core `ceiling` plugin, which deletes by height rather than by name:
@@ -323,6 +353,54 @@ back off at run time with the core `ceiling` plugin, which deletes by height rat
 List that plugin **last**: it can only remove what the plugins before it built, and what hangs under
 a soffit (`ceiling_panels`, `duct`, `strip_light` in `roqsim_assets`) is built by them.
 
+### The floor's extent: `--floor`
+
+By default the floor and the ceiling cover the walls' bounding rectangle. `--floor outline` makes
+them cover what the walls enclose instead, ending up to 8 cm past their outer faces (as measured;
+5 cm past a face along the 5 cm trace, down to flush where a face runs across it at an angle, and
+up to 11 cm past a wall thinner than 7.5 cm), with no ground plane drawn round them
+(the one under the scene still collides). The outline is traced over whole walls, doorways closed,
+and a wall is traced at least 7.5 cm thick, so a thinner one still closes it.
+
+The rule, which a plan can be checked against by hand:
+
+- **The floor** is everything the walls enclose (whole walls, doorways closed) and the walls
+  themselves: it ends at their outer faces.
+- **A room** is a part the walls enclose of at least 1 m² as traced, each wall grown by 5 cm a
+  side: a square room is one from about 1.1 m clear across. A smaller enclosure — a closet of
+  0.8 m, a cell trapped beside a fin — is floored with the rest, but is no room.
+- **Every wall and column lies within 2.6 m of a room, measured inside the floor**: the shortest
+  path from a room to its farthest corner that never leaves the floor. The reach is measured from
+  rooms only, so a small enclosure carries a wall no further. Nothing is let off — a corner, a
+  hairpin, a spike or a fin folded back onto itself is wall mass with a length like any other, so
+  drawing a fin as several short lines does not shorten it.
+
+The 2.6 m is the corner's own reach: two walls meeting at an angle form a solid wedge past the
+room's tip, and the sharpest corner the limit is set for, 10° between walls up to 0.23 m thick,
+reaches at most about 2.6 m (for a half-width `h` as traced, `max(t, 7.5 cm)/2 + 5 cm`, at most
+`(h + 0.025)/sin(θ/2) + 2h + 0.1` m). A wall run on 1.2 m past a corner reaches about 1.5 m and is
+floored under it. A corner sharper or of thicker walls than that bound allows may be refused like
+a fin: at 10°, walls from about 0.3 m thick are; at 15°, from about 0.5 m.
+
+What it cannot floor it refuses rather than guesses, in one line naming every line or column
+concerned:
+
+| Plan | Refused as |
+|---|---|
+| walls enclosing no room of at least 1 m² | `the walls enclose no room of at least 1 m²` |
+| an outline left open by a gap of up to about 1 m | `the outline is open: a gap of about 0.65 m at (x, y) …` |
+| lines standing apart, enclosing no room (a small kiosk) | `lines 7, 8, 9, 10 touch no room the walls enclose …` |
+| a fin, an open hall beside a room, a wall joining two buildings far apart | `line 5 reaches 3.10 m from every room the walls enclose, past the 2.6 m …` |
+| a column standing apart | `column 3 touches no room the walls enclose …` |
+
+A building of its own room stands as one: two buildings, a kiosk of 1 m² or more, are floored
+apart, and a wall joining them is floored where it stays within the 2.6 m. The check walks the
+cells of the trace, never pairs of lines, so its cost follows the walls' extent, not their number:
+a building of 1250 lines (24 × 25 rooms of 3 m) floors in a second or two.
+`--floor rect` builds all of these. A stated floor is kept in the scene's `floorplan.json`
+(`"floor"`), so a rebuild keeps it; scene.json records an outline floor (`"floor": "outline"`, scene
+manifest version 2, which an older bake refuses rather than draw a ground plane round it).
+
 ### The look: `--bake-config`
 
 The bake's materials/collision/lighting come from `--bake-config`, else the **scene dir's own
@@ -331,8 +409,13 @@ look, resolved beside the code that reads it so it ships with an installed copy)
 building its own `scene.yaml` beside its `floorplan.json` when its surfaces differ from the reference
 — carpet instead of plaster underfoot, a raw concrete soffit — instead of repainting the look every
 other generated room inherits. It is authored, so a rebake reads it and never overwrites it. A
-`materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (the last is
-what keeps a soffit, which faces away from every lamp below it, from rendering near-black). The bake
+`materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (what
+keeps a soffit, which faces away from every lamp below it, from rendering near-black) / `specular`
+and `shininess` (0 to 1, MuJoCo's 0.5 when left out: lower them for a matt wall that otherwise
+glares round its openings) / `metallic` and `roughness` (0 to 1, unset when left out: drawn by the
+Filament renderer and a glTF export, not by MuJoCo's classic renderer). The
+`light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
+round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with
 the nearest known one named: a misspelt key would otherwise bake the default in its place.
 
@@ -343,6 +426,44 @@ the 2D window (the marker's own `yaw_deg`) is honoured too; a `--markers-map` `y
 An unmapped marker is a hard error — props are never silently dropped. So is a map entry for a
 marker or door the floorplan does not have, or a key the generator does not read (`--doors-map`
 lists its keys in `--help`): nothing would read it, so it would be ignored.
+
+## From a building's meshes: `meshes-to-floorplan`
+
+A building imported as meshes — walls with holes cut in them, door leaves, glass, frames, columns —
+bakes to a world whose doors do not open and whose windows are meshes in the wall. `meshes-to-floorplan`
+reads the floorplan back out of the meshes, so `floorplan-to-world` can build it again with what a
+generated world has: doors on the `door` plugin, windows on the `window` plugin, walls of their own
+thickness, columns, a ceiling.
+
+```
+roqsim scenes meshes-to-floorplan --scene scenes/<name> --out-dir converted/
+roqsim-floorplan-to-png converted/floorplan.json --doors-map converted/doors_map.json \
+    --underlay scenes/<name> --ids --grid 1            # the plan over the building it came from
+```
+
+- **Walls** become lines with their `thickness_m`: the midline between two facing sides of the wall's
+  footprint (sides parallel within 0.6°, or within 6° for a wedge, reported as such). A curved wall
+  faceted in its mesh gives one line per facet; lines that continue one another merge; walls that meet
+  share a corner point, and a wall ending on another's side ends on its midline.
+- **Holes** — what is open at a wall's midline under solid wall — become openings with their width,
+  sill and head. Door leaves standing in a hole make a door (two leaves are one double door,
+  `leaves: 2` in the doors map). Glass makes windows, one per bay between the frame's full-height
+  mullions, with sill and head where the glass is less the `window` plugin's 5 cm frame. A pane inside
+  a leaf is that door's glazing. What of a hole its fills leave, and glass over a door, is closed by
+  the wall and reported.
+- **Columns** become column elements: a rectangle with its yaw, or round.
+- **Frames and the floor** are rebuilt by the plugins and the generator; the report lists them.
+
+Which mesh is which comes from the shapes, never from names: a thin upright slab on the floor of door
+size is a leaf, a thinner one a pane, a squarish prism to the top a column, a strip to the top a wall,
+whatever stands in a hole its frame. What the shapes cannot tell — glass at door height in a hole
+without a leaf: a glazed door or fixed glazing? — is listed as `ambiguous`; `--roles` (a JSON object
+of name glob → role, inline or a file) says it, and wins over everything, as a `role` in `scene.json`
+does over the shapes; a glob that matches no object is refused, naming it. `report.json` holds every object with its role and why, every line, opening and
+column with the objects it came from, and `not_mapped` with why; the command exits 5 when anything is
+not mapped, with the files written. Review the result in the sketch window
+(`roqsim-scene-builder sketch-floorplan --initial-json converted/floorplan.json`); hinge side and
+swing are not in the meshes, so they go in the doors map.
 
 ## Better light: baked lighting
 
@@ -356,7 +477,8 @@ add the core `baked_lighting` component and bake it once:
 ```
 
 `roqsim bake` path-traces the world's light (its emitting materials, else its `<light>`s, else an
-overcast default) with Blender into light maps of a few MB, on a CPU in minutes; the world then draws
+overcast default) with Blender into light maps of a few MB, on a CPU in minutes for a room and up to an
+hour for a furnished building (a bake that fails goes on where it stopped when run again); the world then draws
 bounced light, soft contact shadows and ambient occlusion, and a robot in it is lit live. A world
 whose bake is missing or stale still loads, unbaked, and says so. [Baked
 lighting](../docs/baked_lighting.rst) has the rest.
@@ -381,7 +503,13 @@ roqsim-floorplan-to-png <src> --grid 1 --axes           # metre grid + x/y axes,
 roqsim-floorplan-to-png <src> --font-scale 2.6 --width-px 2200   # for a slide
 roqsim-floorplan-to-png <src> --highlight "hall,workshop" --area-only "4-9" --area-decimals 0 --no-legend
 roqsim-floorplan-to-png <src> --room-color 'meeting room=#d8e8d0' --room-color '7=#f6d6d0'
+roqsim-floorplan-to-png <src> --underlay path/to/scene --ids    # over the meshes it was converted from
 ```
+
+Each wall is drawn as thick as its line's `thickness_m` (`--wall-thickness` for a line without one), and
+each column as a filled shape. `--underlay <scene dir>` traces a horizontal section of that scene's meshes
+in light grey over the walls' fill and under the openings and labels, cut at `--underlay-z` (1.6 m by default: above a parapet window's sill, below a
+door head), so a floorplan converted from a building's meshes is checked against the building itself.
 
 The scale bar is the point of the metre annotation — a PNG has no units, so without it you cannot tell
 whether a 0.9 m door or a 2 m robot fits. It is positionable (`--scale-bar` takes a corner, `X,Y` in

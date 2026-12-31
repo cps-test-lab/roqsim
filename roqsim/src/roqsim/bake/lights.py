@@ -18,6 +18,10 @@ records which (``rule``):
    geometry's footprint, :data:`DEFAULT_BELOW_TOP` under its highest point, facing down, and a dim
    uniform sky (:data:`DEFAULT_SKY`), as an overcast skylight would light a room without a lamp.
 
+The sky is the rule's (:data:`DEFAULT_SKY` with the default light, else none) unless ``sky`` gives
+its radiance: a uniform white sky lights every face open to it, as an environment's dome light does;
+a face open to all of it receives pi times its radiance (W/m²).
+
 ``emitters`` adds light sources no material declares, by geom name (fnmatch): the world's own lamps
 drawn without emission (a photographer's LED panel). An ``emitters`` entry also sets the strength of a
 fixture it matches. ``lights`` as a list replaces rules 2 and 3 with the lights it states (fixtures
@@ -35,6 +39,7 @@ import math
 import mujoco
 import numpy as np
 
+from ..schema import finite
 from .export import geom_key, is_static, resolved_rgba
 
 #: A material at least this emissive is a light source (a ceiling panel drawn glowing is 1; a ceiling's
@@ -48,9 +53,9 @@ POINT_W_PER_DIFFUSE = 300.0
 SUN_PER_DIFFUSE = 3.0
 #: The default light's distance under the top of the static geometry, in metres.
 DEFAULT_BELOW_TOP = 0.1
-#: The default light's radiant exitance (W/m²) and the sky's strength.
+#: The default light's radiant exitance (W/m²) and the sky's radiance.
 DEFAULT_W_M2 = 40.0
-DEFAULT_SKY = 0.05
+DEFAULT_SKY = 0.0025
 
 LIGHT_TYPES = ("area", "point", "spot", "sun")
 
@@ -148,7 +153,7 @@ def model_lights(m: mujoco.MjModel, d: mujoco.MjData) -> list[dict]:
 
 
 def default_lights(bounds) -> tuple[list[dict], float]:
-    """Rule 3: the area light over the static footprint, and the sky's strength."""
+    """Rule 3: the area light over the static footprint, and the sky's radiance."""
     lo, hi = np.asarray(bounds[0], float), np.asarray(bounds[1], float)
     size = np.maximum(hi[:2] - lo[:2], 0.5)
     centre = (lo[:2] + hi[:2]) / 2
@@ -189,11 +194,81 @@ def check_lights(lights: list) -> list[str]:
         missing = [k for k in need if k not in light]
         if missing:
             errors.append(f"lights[{i}] ({t}): missing {missing}")
+        unknown = sorted(k for k in light if k not in _LIGHT_SHAPES and k not in _LIGHT_OTHER_KEYS)
+        if unknown:
+            known = ", ".join((*_LIGHT_OTHER_KEYS, *_LIGHT_SHAPES))
+            errors.append(f"lights[{i}] ({t}): unknown key(s) {unknown}; a light has {known}")
+        foreign = sorted(k for k in light if k in _LIGHT_SHAPES and k not in _TYPE_KEYS[t])
+        if foreign:
+            has = ", ".join((*_LIGHT_OTHER_KEYS, *_TYPE_KEYS[t]))
+            article = "an" if t == "area" else "a"
+            errors.append(f"lights[{i}] ({t}): {article} {t} light has no {foreign}; it has {has}")
+        if t == "area" and "dir" in light and "yaw_deg" in light:
+            errors.append(
+                f"lights[{i}] (area): yaw_deg turns an area light that faces down, and one given "
+                "dir is aimed by it alone: give one of the two"
+            )
+        for key, shape in _LIGHT_SHAPES.items():
+            if key in light and not shape[0](light[key]):
+                errors.append(f"lights[{i}].{key}: {shape[1]}, not {light[key]!r}")
     return errors
 
 
-def resolve(m: mujoco.MjModel, d: mujoco.MjData, lights, sources: list[dict], bounds) -> dict:
-    """The bake's light: ``{"rule", "lights", "sky", "emitters", "stand_ins"}``."""
+def _number(v) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool) and finite(v)
+
+
+def _numbers(n: int, positive: bool = False, negative: bool = True):
+    def ok(v) -> bool:
+        return (
+            isinstance(v, list | tuple)
+            and len(v) == n
+            and all(_number(x) and (x > 0 or not positive) and (x >= 0 or negative) for x in v)
+        )
+
+    return ok
+
+
+#: What each key of a light holds, checked when the world loads: Blender reads them a minute later.
+_LIGHT_SHAPES = {
+    "pos": (_numbers(3), "three numbers, metres"),
+    "dir": (
+        lambda v: _numbers(3)(v) and any(x != 0 for x in v),
+        "three numbers, not all zero",
+    ),
+    "size": (_numbers(2, positive=True), "two positive numbers, metres (an area light's sides)"),
+    # Blender clamps a negative component to 0 and a spot cone below 1 degree to 1: both are refused.
+    "colour": (_numbers(3, negative=False), "three numbers of 0 or more, linear RGB"),
+    "power_w": (lambda v: _number(v) and v > 0, "a positive number, watts"),
+    "strength": (lambda v: _number(v) and v > 0, "a positive number"),
+    "spot_deg": (lambda v: _number(v) and 1 <= v <= 180, "a number of degrees from 1 to 180"),
+    "yaw_deg": (_number, "a number of degrees (an area light's turn about its axis)"),
+}
+#: The keys of :data:`_LIGHT_SHAPES` each type of light reads; another type's key is refused.
+_TYPE_KEYS = {
+    "area": ("pos", "size", "dir", "yaw_deg", "power_w", "colour"),
+    "point": ("pos", "power_w", "colour"),
+    "spot": ("pos", "dir", "spot_deg", "power_w", "colour"),
+    "sun": ("dir", "strength", "colour"),
+}
+#: The keys a light may have besides what :data:`_LIGHT_SHAPES` checks.
+_LIGHT_OTHER_KEYS = ("type", "name")
+
+
+def resolve(
+    m: mujoco.MjModel, d: mujoco.MjData, lights, sources: list[dict], bounds, sky=None
+) -> dict:
+    """The bake's light: ``{"rule", "lights", "sky", "sky_given", "emitters", "stand_ins"}``. *sky*,
+    when given, is the sky's radiance in W/(m² sr) in place of the rule's, and ``sky_given`` says
+    whether it was."""
+    light = _by_rule(m, d, lights, sources, bounds)
+    light["sky_given"] = sky is not None
+    if sky is not None:
+        light["sky"] = float(sky)
+    return light
+
+
+def _by_rule(m, d, lights, sources, bounds) -> dict:
     fixtures = [s for s in sources if s["from"] == "fixture"]
     declared = model_lights(m, d)
     if isinstance(lights, list):

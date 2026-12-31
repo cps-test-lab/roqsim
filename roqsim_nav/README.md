@@ -157,7 +157,9 @@ The test worlds of the cases it was built for are in `tests/data/carry_*.xml`.
 ## Routes, and stopping
 
 `route_mode: plan` (default) runs A\* between the given points — they are goals. `route_mode: exact`
-makes the path *be* the polyline: straight legs, no planner, for replaying a scripted trajectory.
+makes the path *be* the polyline: straight legs, no planner, for replaying a scripted trajectory;
+a world that also steers the mover by a model (`avoidance.steer`) is refused at load, and is to use
+`route_mode: plan` with `tracker: pure_pursuit` instead.
 `autostart: false` holds the mover until something starts it, so a world can own the trajectory
 while a scenario owns its timing (`entity_navigate_start`).
 
@@ -186,9 +188,15 @@ a world's own key wins.
 A mover whose embodiment declares what it perceives (`NavOutput.perception`; the walker does) meets,
 with its probe and its model alike, only what it can see from its eye, within its field of view and
 after its reaction time, and keeps what went out of sight for its memory (`roqsim_nav.perception`).
-What already reaches into its body is in its way all the same. A model that cannot limit an agent to
-what its mover perceives (`AvoidanceModel.perceive`) is refused at load for a mover that perceives and
-steers by it; `perception: false` keeps a mover seeing everything, as one that declares none does.
+What already reaches into its body is in its way all the same. Steered by a model that drifts an
+agent it holds (`orca`), and with an output that turns it on the spot while it holds (the walker),
+it looks before it sets off after the model held it or pushed it aside: it goes only along a way
+that has been in its view for its reaction time, the path it sweeps included, turning on the spot to
+look along one it has not seen along. While what it perceives comes at it, its model answers at
+once; a look as long as its memory becomes a hold, reported, that the waiting rule bounds. A model
+that cannot limit an agent to what its mover perceives (`AvoidanceModel.perceive`) is refused at
+load for a mover that perceives and steers by it; `perception: false` keeps a mover seeing
+everything, as one that declares none does.
 
 `reroute` remembers where it was stopped, as a disc that expires after `forget_after`, and plans
 around it. The memory is what makes it work at all: the grid is static, so a mover that only
@@ -200,19 +208,19 @@ going round where it happened to be.
 `recovery` is separate again, for a mover that is wedged rather than merely blocked: after
 `stuck_time` without progress it backs away from the blocker and re-plans. Progress is `stuck_eps`,
 or for a mover whose speed covers less than that in `stuck_time`, half what it does cover: a slow
-mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one waiting for
-traffic: held by its probe, held back by its model for another agent (`AvoidanceModel.holds`; `orca`
-tells), or slowed or held by its probe to let a crosser go first (`margin`). One rule for all of
-them: without `reroute` a mover that waits never recovers, however long it waits; with `reroute`
-the wait does not count for `yield_time`, after which what it waits for may stand there for good
-and recovery is how it gets round (`docs/plugins.rst`). **Nothing in the
-navigator's path is random** — give_way, the probe, recovery and the planner are all deterministic
-functions of the world, and the only draw anywhere here is a walker's dwell at a waypoint. Two runs
-of the same world are identical to the bit. What an opponent's path is *not* independent of is the
-robot under test: a mover that stops will stop for it, and one that steers will steer around it.
-That coupling is the point of having opponents at all, and
-`avoidance: {stop: false, steer: none}` + `route_mode: exact` is the configuration for a mover that
-must ignore the subject entirely.
+mover walking its route is not wedged, and one at speed 0 is never stuck. Nor is one standing out
+its dwell. Nor is one waiting for traffic: held by its probe, held back by its model for another
+agent (`AvoidanceModel.holds`; `orca` tells), or slowed or held by its probe to let a crosser go
+first (`margin`). One rule for all of them: without `reroute` a mover that waits never recovers,
+however long it waits; with `reroute` the wait does not count for `yield_time`, after which what it
+waits for may stand there for good and recovery is how it gets round (`docs/plugins.rst`). **Nothing
+in the navigator's path is random** — give_way, the probe, recovery and the planner are all
+deterministic functions of the world, and the only draw anywhere here is a walker's dwell at a
+waypoint. Two runs of the same world are identical to the bit. What an opponent's path is *not*
+independent of is the robot under test: a mover that stops will stop for it, and one that steers
+will steer around it. That coupling is the point of having opponents at all, and `avoidance: {stop:
+false, steer: none}` + `route_mode: exact` is the configuration for a mover that must ignore the
+subject entirely.
 
 `tracker: pure_pursuit` follows the path rather than chasing goal endpoints. It is **not** an
 improvement for a pose-written body and the numbers say so — round a right-angle corner it cuts by

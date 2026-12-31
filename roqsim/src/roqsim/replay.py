@@ -472,6 +472,7 @@ def run_replay(
     recording; the provenance check still refuses one that does not match. Returns ``0`` once the
     window has been open, :data:`~roqsim.exit_status.NO_GL` with no display for it.
     """
+    from .rendering import RenderLimitError
     from .viewer import (
         GL_HELP,
         DisplayError,
@@ -505,6 +506,8 @@ def run_replay(
                 key_callback=handler.key_callback,
                 key_sources=(handler,),
             )
+        except RenderLimitError:
+            raise
         except Exception as err:  # noqa: BLE001 - any GL init failure maps to the same guidance
             raise DisplayError(GL_HELP.format(err=err)) from err
 

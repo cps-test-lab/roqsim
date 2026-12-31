@@ -150,7 +150,10 @@ class RealsenseD435Plugin(DepthCameraPlugin):
             return
         super()._capture_extra(ctx, frames)
         if self.points:
-            self._cloud = PointCloud(points=self._reproject(self._depth))
+            # No depth drawn this tick (only colour asked for): no cloud, never the last tick's.
+            self._cloud = (
+                None if self._depth is None else PointCloud(points=self._reproject(self._depth))
+            )
 
     def _reset_extra(self, ctx: SimContext) -> None:
         super()._reset_extra(ctx)

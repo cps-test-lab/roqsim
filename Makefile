@@ -103,6 +103,8 @@ EXTRAS_roqsim_scenes  := [test,preview]
 # `roqsim assets collision` measures a prop against its own mesh; its tests exercise the measurement,
 # so the dev venv carries the extra even though placing a prop never needs it.
 EXTRAS_roqsim_assets  := [test,collision]
+# torch for the fetched Spot policy, the one policy that is not ONNX (roqsim_quadruped/THIRD_PARTY.md).
+EXTRAS_roqsim_quadruped := [test,spot]
 # The GPU ray-cast backend's parity tests need MuJoCo Warp and Warp; with them in the venv they run
 # wherever a CUDA device and a driver for PyPI's Warp build are, and skip with the reason elsewhere.
 EXTRAS_roqsim_raycast_mjwarp := [test,mjwarp]
@@ -124,12 +126,12 @@ venv:  ## Create .venv (--system-site-packages) and install packages + dev tooli
 		python3 -m venv --system-site-packages --without-pip --clear $(VENV) && \
 		$(PY) -m pip install --upgrade pip; }
 	$(PIP) install --upgrade pip
-	# Install PyTorch from the CPU wheel index first. roqsim_quadruped/roqsim_humanoid depend on
-	# torch, and the default PyPI wheel drags in multi-GB CUDA libraries this MuJoCo/EGL sim never uses
-	# (rendering is GL, policies run fine on CPU). Preinstalling the CPU build satisfies that dependency
-	# so the editable installs below stay lean -- and so every models package (incl. spot / unitree_g1)
-	# actually installs and shows up in the docs model catalog.
-	$(PIP) install torch --index-url https://download.pytorch.org/whl/cpu
+	# PyTorch from the CPU wheel index, for one thing only: roqsim_quadruped's `spot` extra (below),
+	# which loads the Spot policy this target fetches at its end. That policy is TorchScript and its
+	# licence forbids converting it; every other policy runs on onnxruntime. The default PyPI wheel
+	# drags in multi-GB CUDA libraries this MuJoCo/EGL sim never uses, so the CPU build goes in first
+	# and satisfies the extra. Below 2.16, which has no torch.jit.load (the extra's own bound).
+	$(PIP) install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
 	# roqsim_sensors also gets its markers (fiducials) + coverage (matplotlib heatmap) extras; see
 	# EXTRAS_<pkg> above for why this is a lookup and not an inline conditional.
 	$(PIP) install $(foreach p,$(PKGS),-e "$(p)$(or $(EXTRAS_$(p)),$(EXTRAS_DEFAULT))")
@@ -172,27 +174,39 @@ venv-ready:
 		else echo "make test: PY=$(PY) does not exist"; exit 1; fi; \
 	fi
 
-.PHONY: test
+.PHONY: test test-ros
 # A package not installed with everything it declares is left out by name, never silently: its tests
 # cannot pass for a reason that is the installation's, and run anyway they stop the whole suite at
 # collection (conftest.py). tools/test_packages.py names each one and what it lacks, before the run
 # and again after it. Without pytest-xdist the run is serial, and says so.
+# SHARD=I/N runs the I-th of N parts of the package tests, split by file (conftest.py), and leaves
+# out the ros2_ws tests: CI runs the parts side by side, and `make test-ros` beside them.
+SHARD ?=
 test: venv-ready  ## Run unit tests; also the ros2_ws tests (incl. nav2 integration) when ROS is sourced
 	@pkgs="$$($(PY) tools/test_packages.py $(PKGS))" || exit 1; \
 	xdist="$(XDIST)"; \
 	if [ -n "$$xdist" ] && ! $(PY) -c "import xdist" 2>/dev/null; then \
 		echo "make test: pytest-xdist is not installed -> running serially"; xdist=""; \
 	fi; \
-	$(PYTEST) $$pkgs tools/tests -q -rs $$xdist --ignore=$(FRANKA_TESTS); status=$$?; \
+	$(PYTEST) $$pkgs tools/tests -q -rs $$xdist --ignore=$(FRANKA_TESTS) \
+		$(if $(SHARD),--shard $(SHARD)); status=$$?; \
 	$(PY) tools/test_packages.py $(PKGS) >/dev/null; \
 	exit $$status
-	@if [ -n "$$ROS_DISTRO" ]; then \
-		echo "ROS sourced -> building ros2_ws and running its tests"; \
-		$(MAKE) build-ros; \
-		. ros2_ws/install/setup.sh && $(PYTEST) $(ROS_TESTS) -q; \
+	@if [ -n "$(SHARD)" ]; then \
+		echo "SHARD=$(SHARD) -> the ros2_ws tests are left to make test-ros."; \
+	elif [ -n "$$ROS_DISTRO" ]; then \
+		$(MAKE) test-ros; \
 	else \
 		echo "ROS not sourced -> skipped the ros2_ws tests (source ROS to include them)."; \
 	fi
+
+test-ros: venv-ready  ## Build ros2_ws and run its tests (incl. nav2 integration); fails without ROS sourced
+	@if [ -z "$$ROS_DISTRO" ]; then \
+		echo "make test-ros: ROS is not sourced (source /opt/ros/<distro>/setup.bash)"; exit 1; \
+	fi
+	@echo "ROS sourced -> building ros2_ws and running its tests"
+	@$(MAKE) build-ros
+	@. ros2_ws/install/setup.sh && $(PYTEST) $(ROS_TESTS) -q
 
 # The libfranka in-sync test builds Franka's own client library at its pinned release and runs it
 # against the simulated FR3's FCI (roqsim_manipulation/tests/franka_build.py). That needs a C++

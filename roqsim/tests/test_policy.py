@@ -17,7 +17,7 @@ LEGS = [f"leg_{i}" for i in range(12)]
 
 
 def _write(tmp_path, name, body):
-    (tmp_path / "x.pt").write_bytes(b"")
+    (tmp_path / "x.onnx").write_bytes(b"")
     path = tmp_path / name
     path.write_text(yaml.safe_dump(body))
     return path
@@ -25,12 +25,12 @@ def _write(tmp_path, name, body):
 
 def test_observed_joints_widen_the_observation(tmp_path):
     """The stand policy's shape: legs actuated, arms observed but not commanded."""
-    (tmp_path / "stand.pt").write_bytes(b"")
+    (tmp_path / "stand.onnx").write_bytes(b"")
     spec_file = tmp_path / "stand.spec.yaml"
     spec_file.write_text(
         yaml.safe_dump(
             {
-                "checkpoint": "stand.pt",
+                "checkpoint": "stand.onnx",
                 "joints": {
                     "actuated": LEGS,
                     "observed": [f"arm_{i}" for i in range(14)],
@@ -56,12 +56,12 @@ def test_observed_joints_widen_the_observation(tmp_path):
 
 
 def test_unknown_term_is_refused(tmp_path):
-    (tmp_path / "x.pt").write_bytes(b"")
+    (tmp_path / "x.onnx").write_bytes(b"")
     spec_file = tmp_path / "x.spec.yaml"
     spec_file.write_text(
         yaml.safe_dump(
             {
-                "checkpoint": "x.pt",
+                "checkpoint": "x.onnx",
                 "joints": {"actuated": ["a"]},
                 "observation": [{"term": "base_ang_vel"}, {"term": "moon_phase"}],
             }
@@ -73,12 +73,12 @@ def test_unknown_term_is_refused(tmp_path):
 
 def test_per_joint_scale_arrays_are_supported(tmp_path):
     """Oli uses per-joint action_scale arrays, so the schema has to accept them, not just scalars."""
-    (tmp_path / "x.pt").write_bytes(b"")
+    (tmp_path / "x.onnx").write_bytes(b"")
     spec_file = tmp_path / "x.spec.yaml"
     spec_file.write_text(
         yaml.safe_dump(
             {
-                "checkpoint": "x.pt",
+                "checkpoint": "x.onnx",
                 "joints": {"actuated": ["a", "b", "c"]},
                 "control": {"action_scale": [0.1, 0.2, 0.3]},
                 "observation": [{"term": "prev_action"}],
@@ -93,7 +93,7 @@ def test_per_joint_scale_arrays_are_supported(tmp_path):
     short.write_text(
         yaml.safe_dump(
             {
-                "checkpoint": "x.pt",
+                "checkpoint": "x.onnx",
                 "joints": {"actuated": ["a", "b", "c"]},
                 "control": {"action_scale": [0.1, 0.2]},
                 "observation": [{"term": "prev_action"}],
@@ -106,12 +106,12 @@ def test_per_joint_scale_arrays_are_supported(tmp_path):
 
 def test_envelope_flags_an_out_of_range_payload(tmp_path):
     """The point of recording the envelope: outside it the policy degrades silently, it does not error."""
-    (tmp_path / "x.pt").write_bytes(b"")
+    (tmp_path / "x.onnx").write_bytes(b"")
     spec_file = tmp_path / "x.spec.yaml"
     spec_file.write_text(
         yaml.safe_dump(
             {
-                "checkpoint": "x.pt",
+                "checkpoint": "x.onnx",
                 "joints": {"actuated": ["a"]},
                 "observation": [{"term": "prev_action"}],
                 "envelope": {"payload_kg": [0.0, 1.0], "payload_frame": "left_grasp"},

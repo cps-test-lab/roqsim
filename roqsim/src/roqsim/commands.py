@@ -232,7 +232,7 @@ class BlenderToolCommand(ToolCommand):
         exe = shutil.which("blender")
         if not exe:
             raise click.ClickException(
-                f"'{self.name}' runs inside Blender, which is not on PATH. Install Blender 4.x "
+                f"'{self.name}' runs inside Blender, which is not on PATH. Install Blender 4.1 or later "
                 f"(https://www.blender.org/download/) and re-run; every other tool in this group "
                 f"runs without it."
             )

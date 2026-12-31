@@ -62,9 +62,12 @@ sketch_floorplan_by_human(message="", initial=None, timeout_s=None, title="", si
     -> {"comment": str,                                            # unbounded canvas -> no dimensions
         "description"?: str,                                      # placement intent; only when non-empty
         "rooms":  [{"id", "name", "line_ids", "description"?}],    # closed loops, default "room N"
-        "lines":  [{"id", "x0_m","y0_m","x1_m","y1_m"}],           # independent wall segments, stable ids
+        "lines":  [{"id", "x0_m","y0_m","x1_m","y1_m",             # independent wall segments, stable ids
+                    "thickness_m"?}],                              # its own wall thickness, else the default
         "doors":  [{"id", "line_id", "t", "width_m",               # openings attached to a wall;
                     "height_m"?, "sill_m"?, "kind"?}],             # a window: kind "window", sill + head
+        "columns"?: [{"id", "x_m","y_m", "width_m","depth_m","yaw_deg"?} # a rectangular column,
+                     | {"id", "x_m","y_m", "diameter_m"}],          # or a round one
         "markers": [{"id", "x_m","y_m", "comment", "in_room", "yaw_deg"?}]}  # props; in_room computed,
                                                                    # yaw_deg only if a heading was dragged
 

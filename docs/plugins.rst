@@ -37,7 +37,10 @@ tell apart from another mesh. Naming both sources, or neither, is refused. The w
 shared with the mesh baker and the plan-view renderer, so a preview, a baked world and this plugin
 cut the same openings, and walls meet as the baker joins them: where walls meet at a corner, a T, a
 crossing or a lintel, no two boxes show a face in one place (``roqsim.floorplan_geometry.wall_pieces``);
-two lines drawn over each other along their length still do.
+two lines drawn over each other along their length still do. Each wall is as thick as its line's
+``thickness_m`` (``thickness`` for a line without one), and a sketch's ``columns`` stand as boxes,
+or cylinders where round, from the floor to ``height``. A sketch whose ``floor`` is ``outline``
+is refused by name: this plugin lays its ground plane under the whole layout, and an outline floor is baked by ``roqsim scenes floorplan-to-world``.
 
 Any endpoint-producing plugin below accepts an optional ``topics:`` map to set an endpoint's ROS
 topic. An absolute name **hardwires** it, overriding the namespace+default — e.g. ``topics: {image:
@@ -498,11 +501,33 @@ and a robot given a goal beyond an obstacle its planner cannot see. Add a ``spaw
 stack of its own and they carry on around it.
 
 **Routes.** ``route_mode: plan`` (the default) runs A\* between the given points -- they are goals.
-``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing that
-routes around anything, for replaying a recorded or scripted trajectory. ``autostart: false`` holds
+``route_mode: exact`` makes the path *be* the given polyline: straight legs, no planner, nothing
+that routes around anything, for replaying a recorded or scripted trajectory. A mover a model steers
+(``avoidance.steer``: ``orca``, ``give_way`` or any other) cannot walk one, and a world asking for
+it is refused at load: the model pushes it off the given legs, and with no planner nothing takes it
+back round a wall or a body it was pushed past. Steer it on ``route_mode: plan`` with ``tracker:
+pure_pursuit``, which plans round the walls and passes each point on crossing it. A goal inside the
+body of something standing is reported, once per run, as a warning and the event ``goal_covered``
+(its ``goal`` and what stands on it, ``by``), by a mover that looks ahead (``avoidance.stop``, the
+default; one with ``stop: false`` looks at nothing and reports nothing); it is never counted as
+reached by that, so a route is to place its points clear of what stands. ``autostart: false`` holds
 the mover at its first point until something starts it, so a world can own the trajectory --
 identical in every repetition, visible in a campaign's config diff -- while a scenario owns only its
 timing (``entity_navigate_start``).
+
+**Dwell.** ``dwell`` is how long a mover stands at a route point: one number for every point,
+``[lo, hi]`` for a random pause at every point drawn from the run's seed, or one entry per route
+point, the mover's start first (``[3, 0, 0]`` on a route of two goals). On a route of one goal,
+two bare numbers are read as ``[lo, hi]`` for every point, so its per-point list is nested:
+``[[3, 3], [0, 0]]``. The start's entry is a wait before the mover sets off, once a run, counted
+from its route's first tick (after ``start_route`` with ``autostart: false``), in every route mode
+and tracker, on its route or steered by a model. On a looping route it is also the dwell on coming
+back to the start, so a ``0`` there removes both; to set off at once and still pause on coming
+back, end the route at the start and dwell there: ``goals: [A, start]``, ``dwell: [0, 2, 2]``. That
+is for ``tracker: waypoint``: ``pure_pursuit`` slows to a stop short of a goal the next leg starts
+from, and may never pass it. A route that gives the start again as its first goal has two entries
+for it, and stands out both. With no goals the start is the route's one goal and its dwell is stood
+once. A route sent to the mover, and the configured one it resumes afterwards, start with no wait.
 
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
 driven along a straight leg through the wall the planner could not get round. A goal given up on
@@ -639,19 +664,160 @@ that of a stop in the gap left, and never stood for. Once the way has cleared an
 has passed, the speed rises to the set speed with the time constant ``tau``.
 
 **A crosser seen coming** is ``margin``. Without it (the default) a mover judges a crosser only once
-it is in its corridor, by who reaches the crossing first. With it, it judges every thing it
-perceives that moves across its way, before it is in the corridor: the mover going along its route
-ahead, round its turns as the corridor follows it, and the thing going on as it goes, the least
-distance, centre to centre, the two would come to within ``horizon`` seconds. Where that is at least
-``margin`` it walks on, going first or letting the other pass well ahead; where it is not, it takes
-the highest speed that keeps ``margin``, the crosser then passing ahead of it, and slows to it at
-``decel`` from the speed it has, rather than at once. Where only standing keeps ``margin``, once it
-has slowed to a crawl it is held, as for what is in its way, and sets off after the settle. A
-crosser already in the corridor it passes first only with ``margin`` to spare, and otherwise stands
-``wait_gap`` short of it. While a model steers the mover, the model judges what crosses, and
-``margin`` is not read. The ``walker`` output declares ``margin: 0.8``. A ``margin`` without
-``decel`` would do nothing, and is refused at load; a world that sets ``decel: 0`` and no ``margin``
-takes no ``margin`` from its embodiment.
+it is in its corridor, by who reaches the crossing first. With it, it judges a crosser before it is
+in the corridor by one model, the same function wherever a crosser is judged
+(``CautionProbe.clearance``, ``CautionProbe._anticipate``).
+
+*Bodies.* Both are discs: the mover's of radius r_m, half its ``width``; the crosser's of radius
+r_o, the farthest its collidable geoms reach from its root body in the plane (a mesh by its own
+bounding box, which can reach further than it), measured the first time the mover's probe meets it
+in a run (a person's 0.23 m until then; the walker measures about 0.33 m as a crosser).
+
+*Motion.* The crosser is at p with velocity u, as the mover perceives it, and is taken to hold u.
+The mover walks along its route ahead, the polyline γ(σ) of arc length σ from where it is, and is
+taken to change from its pace v_0 to a speed v at the rate a = ``decel`` and then hold it:
+
+.. math::
+
+   \sigma_v(t) =
+   \begin{cases}
+     v_0\,t + \tfrac{1}{2}\,\operatorname{sgn}(v - v_0)\,a\,t^2, & t < t_1 = |v - v_0| / a,\\
+     v_0\,t_1 + \tfrac{1}{2}\,\operatorname{sgn}(v - v_0)\,a\,t_1^2 + v\,(t - t_1), & t \ge t_1,
+   \end{cases}
+   \qquad x_v(t) = \gamma\big(\max(\sigma_v(t), 0)\big),
+
+so v = 0 is the mover standing where it would stop, not where it is (with a = 0, σ_v(t) = v t).
+
+*Clearance.* The predicted least gap, edge to edge, within the horizon H, taken on the times
+t_k = k Δt:
+
+.. math::
+
+   d(v) = \min_{0 \le t_k \le H} \big\lVert p + u\,t_k - x_v(t_k) \big\rVert - (r_m + r_o)
+
+*Crosser.* A thing is judged when it is perceived (:mod:`roqsim_nav.perception`: from
+``eye_height``, within ``fov``, after ``reaction``, kept in mind ``memory``) and, with
+t^* = argmin_t ‖p + u t − γ(v_set t)‖ the time of the closest approach of the centres at the
+mover's set speed, e the unit direction of the route there, u_∥ = u·e and u_⊥ = e × u:
+
+.. math::
+
+   \lVert u \rVert \ge v_{min}, \qquad
+   |u_\perp| > \max\!\big(v_{min},\ \tfrac{1}{2}\,|u_\parallel|\big), \qquad
+   0 < t^* < H.
+
+*Decision.* Over the speeds V = {v_set · k / N : k = 0..N},
+
+.. math::
+
+   v^* =
+   \begin{cases}
+     v_{set}, & d(v_{set}) \ge s,\\
+     \max\{v \in V : d(v) \ge s\}, & \text{if that set is not empty},\\
+     \operatorname{argmax}_{v \in V}\, d(v), & \text{otherwise},
+   \end{cases}
+
+the least v* over every crosser, eased to at ``decel``. Where v* ≤ v_hold and the mover has slowed
+to v_hold, it is held, as for what is in its way, and sets off after ``clear_time``. A crosser
+already in the corridor it passes first only where d(v_set) ≥ s, taken with v_0 = v_set (the mover
+going on at its set speed, not at the pace it has slowed to), and otherwise stands ``wait_gap``
+short of it.
+
+*Tie.* With σ_c the mover's arc length and τ_c the crosser's time to where their ways cross (both
+going straight on), the mover does not slow for the crosser where
+
+.. math::
+
+   \big|\,\sigma_c / v_0 - \tau_c\,\big| \le \tau_{tie}
+   \quad\text{and}\quad
+   h \times (p - x_0) > 0
+   \quad\text{and}\quad
+   o \in K,
+
+h its heading and x_0 its position: at a tie the one with the other on its left goes first, as
+people do. A rule between two binds only where both keep it, so K holds the movers that keep it
+themselves: those whose navigator perceives, looks out for crossers (``stop``), judges them at a
+``margin`` and is steered by no model (``NavigatorPlugin.keeps_tie_rule``). A scripted robot is not
+in K and is given way to at a tie as at any other time. A crosser that gives way shows it only in u;
+nothing else is read for it, a robot and a walker alike.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 20 44 8 18
+
+   * - Symbol
+     - Name
+     - Meaning
+     - Unit
+     - The ``walker`` declares
+   * - s
+     - ``margin``
+     - the gap, edge to edge, kept from a crosser
+     - m
+     - 0.4
+   * - H
+     - ``horizon``
+     - how far ahead the prediction runs
+     - s
+     - 3.0
+   * - a
+     - ``decel``
+     - the rate the mover changes speed at, in the model and when it slows
+     - m/s²
+     - 1.0
+   * - r_m
+     - ``width`` / 2
+     - the mover's disc
+     - m
+     - 0.23
+   * - r_o
+     - (measured)
+     - the crosser's disc: the farthest its collidable geoms reach from its root, in the plane
+     - m
+     - per body; 0.23 until measured
+   * - v_min
+     - ``_CROSSING``
+     - slower than this, a thing is standing, the corridor's to meet
+     - m/s
+     - 0.05
+   * - Δt
+     - ``_PREDICT_STEP``
+     - the step the prediction is taken at
+     - s
+     - 0.05
+   * - N
+     - ``_EASE_STEPS``
+     - speeds tried between standing and v_set
+     - --
+     - 20
+   * - v_hold
+     - ``_EASE_HOLD``
+     - eased this slow, the mover is held
+     - m/s
+     - 0.05
+   * - τ_tie
+     - ``_TIE``
+     - within this of each other at the crossing, a tie
+     - s
+     - 0.1
+   * - K
+     - ``keeps_tie_rule``
+     - the movers that keep the tie rule themselves
+     - --
+     - walkers on their route; no steered or scripted mover
+   * - v_set, v_0
+     - ``speed``, pace
+     - the mover's set speed, and the speed it is paced at now
+     - m/s
+     - the world's
+
+What is perceived follows perception's own parameters (``reaction`` 0.4 s, ``memory`` 4 s, ``fov``
+75°, ``eye_height`` 1.64 m for the walker, and ``GRACE``, 0.2 s out of sight that does not restart
+a sighting). While a model steers the mover, the model judges what crosses, and ``margin`` is not
+read. The walker's 0.4 m is 0.8 m centre to centre between a person (0.23 m) and a TurtleBot
+(0.164 m), the predicted distance at which pedestrians keep going first before a robot. A
+``margin`` without ``decel`` would do nothing, and is refused at load; a world that sets
+``decel: 0`` and no ``margin`` takes no ``margin`` from its embodiment.
 
 .. code-block:: yaml
 
@@ -662,7 +828,7 @@ takes no ``margin`` from its embodiment.
      wait_gap: 0.85      # m: ...and this short of a mover crossing ahead (default: stop_gap)
      clear_time: 0.39    # s: the way stays clear this long before it walks off
      tau: 0.54           # s: walking off, its speed rises with this time constant (0: at once)
-     margin: 0.8         # m: a crosser passes no nearer, as predicted, or it slows to let it go first
+     margin: 0.4         # m: the predicted gap, edge to edge, it keeps from a crosser, or it slows
 
 While a model steers the mover (``steer``), the probe looks only ``lookahead`` ahead, whatever
 ``horizon`` says, and stands ``stop_gap`` short of a mover crossing as of anything else, not
@@ -740,15 +906,39 @@ merely re-planned would return the same path and drive into the same obstacle fo
 deliberately not a costmap: a handful of discs, stamped onto a copy of the raster at plan time and
 nowhere else. A thing crossing its way is not remembered: it is passing, and the mover waits for it
 rather than going round where it happened to be. ``recovery`` is separate again, for a mover that
-is wedged rather than merely blocked.
+is wedged rather than merely blocked. Standing out a dwell is not being wedged.
 Waiting for traffic is not being wedged: the probe holding a mover, its model holding it back for
 another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it wants,
-not only a wall), and the probe slowing or holding it to let a crosser go first (``margin``) are all
-waiting. One rule for all of them. Without ``reroute`` a mover that waits never recovers, however
-long it waits: its progress clock is rebased for as long as it waits, as a mover that promised its
-path is never talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
+not only a wall), the probe slowing or holding it to let a crosser go first (``margin``), and a
+mover standing to look along its way before it sets off (below) are all waiting. One rule for
+all of them. Without ``reroute`` a mover that waits never recovers, however long it waits: its
+progress clock is rebased for as long as it waits, as a mover that promised its path is never
+talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
 not count toward ``stuck_time`` for that long, after which what it waits for may stand there for
 good and recovery is how it gets round.
+
+A mover that perceives and is steered by a model **looks before it sets off** after its model held
+it or pushed it aside. A model that keeps moving an agent it holds (``AvoidanceModel.drifts_held``:
+``orca``) drifts it, and it faces where it drifts, which can turn its back on what it gave way to
+for longer than ``memory``; neither its model nor its probe gives way to what it does not perceive.
+So once the model lets it go, it goes only along a way that has been in its view for ``reaction``,
+the time a thing there needs to be perceived: a way it has not seen along it turns to on the spot,
+and the time restarts whenever the way leaves the view, as a person turns and looks before stepping
+off. The way is in view when the path its body sweeps is: within ``fov`` of its heading less that
+path's angular half width where it would stand short of a thing (``atan(width / 2 / stop_gap)``, 37
+degrees for a walker). A push aside is the model turning its way more than ``fov`` less that half
+width (38 degrees for a walker) from its route's while something it perceives is within the
+probe's ``lookahead`` plus its width; a wall alone pushes nothing. A way it already sees as it is
+let go, it takes at once, and having gone along it, it goes as before until it is held or pushed
+again: at its corners, with nobody near, it never looks. While a thing it
+perceives comes at it, it does not stand to look: its model answers for it. A look that has gone on
+as long as ``memory`` becomes a hold, said once as a warning and the event ``look_held``; it is a
+wait like the others (above), which ``reroute`` bounds at ``yield_time``, and the mover never walks
+off along a way it has not seen. Only a mover whose output turns it on the spot while it holds does
+so (``NavOutput.turns_in_hold``: the ``walker``); a ``mocap`` or ``drive`` mover, which holds still,
+goes as before, as do a mover on its route, one steered by ``give_way``, which holds a held agent
+still, and one backing off in a recovery. A ``fov`` no wider than that half width would never show
+it a way, and is refused when the world loads.
 
 ``steer`` names the local model, resolved from the ``roqsim_nav.avoidance`` registry -- ORCA is one
 implementation, RVO2's solve ported to Python, walls included. Every mover joins the model whether or not it
@@ -792,7 +982,8 @@ In process, the handle's ``send_goals(goals, exact=True)`` sends one route that 
 -- straight legs between its points, the planner not asked and the avoidance model's steering not
 applied, its forward probe still stopping the mover; no recovery, no corner cut by the tracker, and
 its last point stopped at within 1 cm rather than at ``arrival_radius`` -- for a caller that has checked the legs
-itself, as a way of :mod:`roqsim_nav.lattice` is checked. The next route is planned again.
+itself, as a way of :mod:`roqsim_nav.lattice` is checked. The next route is planned again. A mover
+a model steers says once, as a warning, that the model does not steer it on such a route.
 
 Carrying the route in their names, the navigator's commands stay apart from a machine's ``start`` and
 ``cancel`` on an entity that has both -- a walker with hands, moved by its navigator and running its
@@ -2119,7 +2310,8 @@ computed.
 
 **Transport hints are deviations.** ``ros2=`` gives only what the type's mapping does not: a frame
 id (``frame_id``, ``child_frame_id``), ``stamped`` (``TwistStamped`` for a ``Twist``, ``Pose``
-rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, a ``topic`` other than the
+rather than ``PoseStamped``), ``emit_tf``, a ``static_tf``, ``static``, ``tf`` (a robot's own
+moving frames, on the bridge's TF topic with both ends namespaced), a ``topic`` other than the
 endpoint's name, a ``qos``, a ``field`` of a structure to publish alone, or ``type`` naming a message the type
 maps to by field name (see below). A dict, a callable of the plugin returning one -- for a value
 ``configure`` resolves -- or ``None`` to keep the endpoint off ROS. The control socket
@@ -2158,12 +2350,31 @@ is added with ``ctx.interface.add(Endpoint(...))``. The method never posts to th
 itself: marshalling is the framework's.
 
 **The world renames and tunes.** A plugin's ``topics:`` renames an endpoint (absolute with a leading
-``/``, else under its namespace) and its ``qos:`` sets its quality of service; both are keyed by
-endpoint name and applied by the bridge, so no plugin reads them::
+``/``, else under its namespace), its ``qos:`` sets its quality of service, and its ``frame_ids:``
+the ROS frames it is stamped in -- ``frame_id``, and for an odometry ``child_frame_id`` too, both
+under the namespace. All three are keyed by endpoint name and applied by the framework and the
+bridge, so no plugin reads them::
 
    diff_drive:
      topics: {cmd_vel: /teleop/cmd_vel}
      qos: {odom: sensor_data, cmd_vel: {reliability: best_effort, depth: 1}}
+     frame_ids: {odom: {frame_id: vision, child_frame_id: body}}
+
+``frame_ids:`` wins over a plugin's own key for the same frame, such as a wheeled drive's
+``odom_child_frame``. An odometry's ``child_frame_id`` -- set either way -- may name a frame inside
+the robot's own static chain, as a driver whose odometry places ``body`` rather than ``base_link``
+does. The chain is then rooted there: each static transform from that frame up to the robot's root
+is published the other way round (``body -> base_link``), the same rigid link, and the odometry
+states that frame's pose and twist rather than the root's, so no frame has two parents and every
+frame stands where it did; the log says which chain was turned. An odometry that implies no
+transform only has its pose and twist stated for the frame it names. This happens in the
+simulator, so an in-process reader, a recording and the ROS bridge all see the same tree. A child
+that no transform of the robot places -- a frame another publisher owns -- changes nothing, and a
+``frame_id`` is not checked against any tree. A ``frame_ids:`` naming an endpoint the plugin does not
+register, a ``child_frame_id`` for one that places no child, and one for an endpoint kept off ROS
+fail the world, and so do a child that a sensor's mount transform places, a turn that would give
+such a mount's frame a second parent, and a child away from the root of an odometry whose value is
+not an ``Odometry``.
 
 Custom types and QoS
 ~~~~~~~~~~~~~~~~~~~~
@@ -2262,8 +2473,8 @@ own transport thread (``px4_sitl``'s socket reader posts what it received; that 
      - --
    * - ``roqsim_humanoid``, ``roqsim_quadruped``, ``roqsim_aerial``, ``roqsim_walker``,
        ``roqsim_nav``, ``roqsim_assets``
-     - ``g1_locomotion``, ``oli_locomotion``, ``spot_locomotion`` (``cmd_vel``; ``odom``,
-       ``joint_states``), ``agibot_g2_controller`` (``joint_states``; ``joint_command``),
+     - ``g1_locomotion``, ``oli_locomotion``, ``spot_locomotion`` (``cmd_vel``, ``stand``, ``sit``,
+       ``motor_power``; ``odom``, ``joint_states``, ``posture``), ``agibot_g2_controller`` (``joint_states``; ``joint_command``),
        ``quadrotor_controller`` (``cmd_pos``; ``odom``), ``multirotor_motors`` (``motor_cmd``),
        ``walker`` (``play``, ``stop_clip``, ``look_at``;
        ``body_poses``, ``clips``), ``navigator`` (its route commands), ``conveyor`` (``speed``,
@@ -2371,13 +2582,26 @@ exists for the consumer that needs a passive joint -- a suspension travel, a cas
 the **same** message as the wheels: the core ``joint_state_publisher`` publishes every hinge and
 slide joint of the entity in one message, the way ``ros2_control``'s ``joint_state_broadcaster``
 does, and the base's own two-joint message is then switched off rather than left to interleave
-with it::
+with it. Either message carries the joints as the step started (``ctx.step_start``), the instant
+of the step's odometry, poses and scan::
 
    - spawn_robot: {model: turtlebot4}
      name: robot
      components:
        - diff_drive: {publish_joint_states: false}
        - joint_state_publisher: {rate_hz: 62}      # every joint, names without the spawn prefix
+
+A robot's moving links reach TF through the core ``link_tf``: every body of the entity with a joint
+of its own, each as a transform from its parent, live, on the bridge's TF topic with both frames
+under the robot's namespace -- what a driver or ``robot_state_publisher`` would publish, without a
+URDF. ``links`` renames a body to the frame a stack expects; Spot's manifest uses it for
+``spot_ros2``'s leg names. A world that runs its own ``robot_state_publisher`` switches it off
+(``enabled: false``), since two publishers of one link conflict::
+
+   - spawn_robot: {model: my_robot}
+     name: robot
+     components:
+       - link_tf: {rate_hz: 50, links: {base_link: body, fl_hip: front_left_hip}}
 
 The command's message type is the stack's choice, not the base's, so it stays a world key:
 ``stamped_cmd_vel: true`` where the stack publishes a ``TwistStamped`` -- a TurtleBot 4's own nav2
@@ -2549,9 +2773,23 @@ first ``odom`` message reads ``(0, 0, 0)`` whatever the world's ``pose:``, and d
 as ``+x`` whatever the spawn heading. A wheeled base integrates its wheels from zero, so its
 odometry drifts as wheel odometry does. A legged controller reads its base pose from the simulator
 and states it relative to the spawn pose, so its odometry is exact, and its ``z`` stays the base
-height, so ``base_link`` stands where the robot does. The true pose is not in ``odom``: it is the
+height, so ``base_link`` stands where the robot does. Its ``odom`` is level by default, heading only,
+as a 2D stack expects; ``odom_orientation: full`` on a legged controller (``spot_locomotion``,
+``g1_locomotion``, ``oli_locomotion``) states the body's roll and pitch as well, and the twist in
+the body frame, for a 3D mapping stack whose sensors see the body tilt
+(:class:`roqsim.odometry.OdomOrientation`). The true pose is not in ``odom``: it is the
 core pose endpoint ``sim/entities/<name>/pose`` and the run's recording (:doc:`ground_truth`). A ``map -> odom`` identity is therefore right
 only for a robot spawned at the map origin facing ``+x``.
+
+**Odometry describes the instant of its stamp's other outputs** (architecture §2, "One instant per
+step"): the step's start, or its end under ``rk4``. A wheeled base reads its wheels and steering at
+that instant (``ctx.step_start``) and adds each step's velocity of it times ``dt``. Every
+integrator but ``rk4`` updates positions semi-implicitly, reaching the start pose the same way, so
+``odom``, ``joint_states``, the scan and the ground truth of one stamp describe one instant, one
+physics step before the stamp; under ``rk4`` the sum reaches the poses' instant to first order in
+``dt``. A legged base's pose is the body pose ``mj_step`` left and its twist that instant's
+(:func:`roqsim.odometry.planar_odom` takes both), and the quadrotor senses its ``odom`` after the
+step for the same reason.
 
 **A command expires.** ``cmd_vel_timeout`` (seconds of sim time) is how long a command holds; once
 the last one is older, the robot stops, through the same limits as any command to zero; a
@@ -3238,7 +3476,10 @@ What a program has:
   each actuator is held where its joint stands (its servo's standing offset under load kept), and
   each setpoint keeps its value;
 - ``self.value(name)``, ``self.goal(name)``, ``self.position(name)``, ``self.reached(name)``,
-  ``self.at_home(*names)``.
+  ``self.at_home(*names)``. A program runs in ``post_step``, so ``position``, ``reached`` and
+  ``at_home`` -- and every wait built on them -- judge the instant that step's outputs describe
+  (``ctx.step_start``: its start, its end under rk4); a program reading a joint itself
+  reads ``ctx.step_start.qpos``/``qvel`` too (architecture §2, "One instant per step").
 
 ``SETPOINTS = {"speed": "m/s"}`` declares a quantity the plugin applies itself -- read
 ``self.value("speed")`` in its ``pre_step`` after ``super().pre_step(ctx)`` -- that ramps, homes and
@@ -3366,7 +3607,9 @@ scenario-execution, in its own loop, with its recording, viewer and control sock
      name: scene
 
 ``scenario:`` says which one of a file holding several, ``stop_at_end`` (default true) ends the run with
-the scenario, and ``output_dir``, relative to the world file, is where its ``test.xml`` goes. A scenario
+the scenario, and ``output_dir`` is where its ``test.xml`` goes. Both paths are relative to the world
+file that declares the entry (for an inherited one, its parent's), and one an override sets, to the
+world being run. A scenario
 that fails stops the run with a non-zero exit, and one the run ends before is written to ``test.xml``
 as failed and makes ``roqsim sim`` exit ``6``, as for a Python scenario. ``done`` and ``scenario_end`` are as for a Python
 scenario. One entry serves a world. scenario-execution is needed only to run: rendering, replaying,
@@ -3547,14 +3790,16 @@ look through the sensor. ``CameraPlugin`` implements it for every camera in ``ro
 with ``sources``, the plugin declares it; the exporters never guess a sensor from the model's
 ``<camera>`` list.
 
-**And resolve it against ``self.base_dir``, not the CWD.** That attribute is the directory of the
-world document the entry was declared in, so a path written beside the world resolves the same
-wherever the world is opened from. That matters more than it sounds: the working directory is not
+**And resolve it against ``self.dir_for(key)``, not the CWD**, with ``key`` the config key that
+names the file (``model``, ``avoidance.steer``). That is the directory of the document the entry was
+declared in (``self.base_dir``), or the world being run's where an override set that key, so a path
+written beside its document resolves the same wherever the world is opened from. That matters more than it sounds: the working directory is not
 the document's directory in general, and need not be the same twice. A world may be opened by
 absolute path from somewhere unrelated, or copied under a different root by a tool that stages its
 inputs — and a CWD-relative path then names a different file, or none. ``resolve_model`` and
-``load_manifest`` both take a ``base_dir`` for this; pass ``self.base_dir``. A bundled model *name*
-is a provider lookup and is unaffected.
+``load_manifest`` both take a ``base_dir`` for this; pass ``self.dir_for(key)``. Code in ``expand``,
+which reads a spec rather than a plugin, passes ``roqsim.config.entry_dir(spec, base_dir, key)``. A
+bundled model *name* is a provider lookup and is unaffected.
 
 A *spawn* plugin can bundle a model's default plugins by implementing ``expand`` via
 ``roqsim.manifest.expand_manifest`` (see the manifest mechanism in the :doc:`developer_guide` /

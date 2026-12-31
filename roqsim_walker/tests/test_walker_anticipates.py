@@ -1,8 +1,8 @@
 """A walker on its route judges a crosser from its motion before it is in its way, as a person does.
 
-With ``margin`` (the walker declares 0.8 m) it goes first only where the two would pass that far
-apart, centre to centre, and otherwise slows at ``decel`` to let the crosser go first, from as far
-ahead as its ``horizon``, rather than slowing once the crosser is in its corridor.
+With ``margin`` (the walker declares 0.4 m) it goes first only where the two would keep that gap
+between them, edge to edge, and otherwise slows at ``decel`` to let the crosser go first, from as
+far ahead as its ``horizon``, rather than slowing once the crosser is in its corridor.
 """
 
 from __future__ import annotations
@@ -126,7 +126,8 @@ def test_it_slows_early_and_gently_to_let_a_robot_crossing_ahead_go_first(tmp_pa
 
 
 def test_it_does_not_slow_for_a_robot_it_passes_well_ahead_of(tmp_path):
-    # the robot reaches the walker's line 2.5 s after the walker: they pass more than 0.8 m apart
+    # the robot reaches the walker's line 2.5 s after the walker: they pass more than 0.4 m apart,
+    # edge to edge
     engine, reach_line = _world(tmp_path, 2.5)
     try:
         speeds, gap = _run(engine, reach_line + 3.0)
@@ -160,8 +161,8 @@ def test_a_margin_without_decel_is_refused_at_load(tmp_path):
 
 
 def test_a_world_that_turns_decel_off_does_not_take_the_walkers_margin(tmp_path):
-    # the walker declares margin 0.8 m, which slows at decel: a world that turns decel off loads,
-    # as it did before margin, and takes no margin
+    # the walker declares margin 0.4 m, which slows at decel: a world that turns decel off loads,
+    # and takes no margin
     engine, _ = _world(tmp_path, 0.0, avoidance={"decel": 0.0})
     try:
         nav = next(

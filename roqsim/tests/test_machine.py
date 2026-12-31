@@ -1152,3 +1152,31 @@ def test_a_machine_names_its_start_state_in_its_own_quantity():
 def test_a_start_state_outside_the_machines_home_keys_is_refused(config, said):
     with pytest.raises(Exception, match=said):
         _engine([{"machine_fixtures:FractionLift": config, "name": "lift"}])
+
+
+def test_arrival_is_judged_on_the_state_the_step_started_from():
+    """A program step completes on the instant the step's outputs describe (ctx.step_start), not on
+    the step's end, so the joint state published with the completing step shows the arrival."""
+    engine = _press()
+    try:
+        press = engine.ctx.blackboard.require("machine:press")
+        plugin = next(p for p in engine.plugins if p.name == "press")
+        m = engine.ctx.model
+        door = m.joint("p1_door_joint")
+        door_dof, door_q = int(door.dofadr[0]), int(door.qposadr[0])
+        seq = press.start("stroke")
+        seen = 0
+        while not (press.status().seq == seq and press.status().finished):
+            engine.step()
+            start = engine.ctx.step_start
+            assert plugin.position("door") == float(start.qpos[door_q])
+            events = _events(engine)
+            if len(events) > seen and any(e["event"] == "approach" for e in events[seen:]):
+                # The door was waited on with until_stopped: the step that moves on has it at rest.
+                assert abs(float(start.qvel[door_dof])) <= plugin.STOPPED_SPEED
+                break
+            seen = len(events)
+        else:
+            pytest.fail("the stroke never reached its approach")
+    finally:
+        engine.shutdown()

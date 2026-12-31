@@ -252,6 +252,11 @@ def _machine_start(engine: Engine, endpoint) -> tuple:
 #: What to write into an ``in`` endpoint, by endpoint name: a value, or ``f(engine, endpoint)``.
 PAYLOADS: dict[str, Any] = {
     "cmd_vel": (0.2, 0.0, 0.3),
+    # spot_locomotion: the motors cut (written first, so the stand and the sit after it are
+    # refused) -- the reset puts it back walking, motors on.
+    "sit": None,
+    "stand": None,
+    "motor_power": False,
     "ackermann_cmd": ({"steering_angle": 0.3, "speed": 0.2},),
     "follow_joint_trajectory": _joint_command,
     "joint_command": _joint_command,
@@ -523,6 +528,7 @@ CASES: dict[str, Case] = {
     "energy_monitor": Case(lambda _: _mobile({"energy_monitor": {}})),
     "step_timers": Case(lambda tmp: _world({"step_timers": {"path": str(tmp / "timers.csv")}})),
     "joint_state_publisher": Case(lambda _: _mobile({"joint_state_publisher": {}})),
+    "link_tf": Case(lambda _: _mobile({"link_tf": {}})),
     "pose_publisher": Case(lambda _: _world(_robot("turtlebot4"))),
     "bumper": Case(lambda _: _mobile({"bumper": {"zones": {"front": [-0.8, 0.8]}}})),
     "payload": Case(lambda _: _mobile({"payload": {"mass": 0.5}})),
@@ -832,6 +838,10 @@ _FCI_MESSAGE_ID = (
 )
 
 EXEMPT: dict[str, dict[str | None, str]] = {
+    "spot_sdk_server": {
+        None: "a Spot SDK client outlives the run: its token, its lease, its e-stop endpoint, its "
+        "time sync and the robot's clock carry over a reset, as they do over a real robot's sit",
+    },
     "px4_sitl": {
         None: "an autopilot in another process does not reset with the simulation, and the bridge "
         "keeps its link, arming and last controls across the run boundary to match it",

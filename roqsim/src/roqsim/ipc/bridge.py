@@ -20,7 +20,9 @@ attribute or config key its rate and presence come from -- and what each other b
 * an XPUB at :func:`roqsim.ipc.pub_uri` publishes the ``out`` endpoints some client subscribed to,
   from ``post_step`` at the endpoint's rate. ZeroMQ reports each subscription prefix to this
   socket, so the bridge publishes exactly the endpoints under a subscribed prefix and nothing when
-  there is none. An endpoint's ``has_subscribers`` also answers yes for an IPC subscription.
+  there is none. A subscribed endpoint is claimed (``Endpoint.claim``) while the subscription
+  lasts, so a producer that works only when asked -- an ``on_demand`` camera, a ``lazy`` ray sensor
+  under another transport -- works for an IPC client as it does for an in-process reader.
 
 A command may name an ``out`` endpoint that confirms it (``Endpoint.confirm``): the reply then
 carries that endpoint's value as read in the ``post_step`` of the step that applied the command.
@@ -126,6 +128,9 @@ class IpcBridge(BridgeBase):
         # Read on the physics thread every step, replaced whole by the server thread.
         self._active: list = []
         self._subscribed: frozenset[str] = frozenset()
+        # The endpoints claimed for the subscribers, kept by the physics thread alone.
+        self._claimed: dict[str, Endpoint] = {}
+        self._claimed_for: frozenset[str] = frozenset()
         self._prefixes: set[str] = set()
         self._confirms: collections.deque[_Confirmation] = collections.deque()
         self._zmq = None
@@ -208,14 +213,6 @@ class IpcBridge(BridgeBase):
                         "does not publish as an out endpoint"
                     )
                 self._confirm_of[path] = sibling
-        # An IPC subscriber is a subscriber: a producer that skips work nobody asked for (a camera
-        # render) asks has_subscribers, which another transport may already have set.
-        for out in self._outputs:
-            prev = out.endpoint.has_subscribers
-            if prev is not None:
-                out.endpoint.has_subscribers = lambda p=prev, path=out.handle: (
-                    p() or path in self._subscribed
-                )
         for thread in self._threads:
             thread.start()
 
@@ -232,6 +229,7 @@ class IpcBridge(BridgeBase):
                 if uri.startswith("ipc://"):
                     Path(uri[len("ipc://") :]).unlink(missing_ok=True)
         unregister(self._registration)
+        self._claim(frozenset())
         self._registration = None
 
     # -- binding hooks ------------------------------------------------------------------------------
@@ -265,6 +263,8 @@ class IpcBridge(BridgeBase):
 
     # -- per step (physics thread) ------------------------------------------------------------------
     def post_step(self, ctx: SimContext) -> None:
+        if self._subscribed is not self._claimed_for:
+            self._claim(self._subscribed)
         active = self._active
         if active:
             t = ctx.sim_time
@@ -276,6 +276,17 @@ class IpcBridge(BridgeBase):
                         self._push.send_multipart([b"P", out.handle.encode(), *frames], copy=False)
         if self._confirms:
             self._settle_confirmations()
+
+    def _claim(self, subscribed: frozenset[str]) -> None:
+        """Hold one claim on each subscribed endpoint and none on the rest. On the physics thread,
+        where a producer reads its claims; the server thread only replaces ``_subscribed``."""
+        for handle in [h for h in self._claimed if h not in subscribed]:
+            self._claimed.pop(handle).release()
+        for out in self._outputs:
+            if out.handle in subscribed and out.handle not in self._claimed:
+                out.endpoint.claim()
+                self._claimed[out.handle] = out.endpoint
+        self._claimed_for = subscribed
 
     def _settle_confirmations(self) -> None:
         keep = []

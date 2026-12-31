@@ -13,6 +13,7 @@ import logging
 
 import mujoco
 import pytest
+from engine_step import engine_step
 from test_bridge import FakeBridge
 
 from roqsim.capture import StateRecorder, snap_fps
@@ -274,7 +275,7 @@ def test_the_realised_rate_reaches_a_recording(tmp_path):
     ctx, _ = _bound(30)
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, _DT), world="w.yaml")
     for _ in range(50):
-        mujoco.mj_step(ctx.model, ctx.data)
+        engine_step(ctx)
         recorder.sample(ctx)
     path = recorder.close()
     rates = open_recording(path).meta["endpoint_rates"]
@@ -289,6 +290,6 @@ def test_a_run_with_no_bridge_records_no_rates(tmp_path):
     ctx.data = mujoco.MjData(ctx.model)
     recorder = StateRecorder(ctx, tmp_path / "run.mcap", snap_fps(25, _DT), world="w.yaml")
     for _ in range(50):
-        mujoco.mj_step(ctx.model, ctx.data)
+        engine_step(ctx)
         recorder.sample(ctx)
     assert open_recording(recorder.close()).meta["endpoint_rates"] == []

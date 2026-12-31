@@ -15,7 +15,7 @@ device_name: frontleft
 frame_id: "{device_name}_fisheye"
 frames:
   - {name: "{device_name}", parent: mount}
-  - {name: "{frame_id}", parent: "{device_name}", pose: {position: {x: -0.01}}}
+  - {name: "{frame_id}", parent: "{device_name}", pose: {position: {x: 0.0765, y: -0.0022, z: 0.0018}}}
 
 components:
   - spot_body_camera:

@@ -343,6 +343,12 @@ class QuadrotorControllerPlugin(Plugin):
         self._planar_vel = (float(c * vel[0] + s * vel[1]), float(-s * vel[0] + c * vel[1]))
         return pos, rot, vel, omega
 
+    def post_step(self, ctx: SimContext) -> None:
+        # What odom reports: the pose and twist mj_step left, the instant of the step's other
+        # outputs (the step's start, its end under rk4). Sensed in pre_step alone, it would be the
+        # previous step's instant. The next pre_step senses the same.
+        self._sense(ctx.model, ctx.data)
+
     def pre_step(self, ctx: SimContext) -> None:
         model, data = ctx.model, ctx.data
         pos, rot, vel, omega = self._sense(model, data)

@@ -21,6 +21,7 @@ If you just want to see it run, start with :doc:`getting_started`.
    quickstart
    interfaces
    control
+   spot_sdk
    plugins
    models
    textures

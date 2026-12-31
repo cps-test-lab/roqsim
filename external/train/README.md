@@ -7,9 +7,9 @@ package — `roqsim_humanoid/src/roqsim_humanoid/policy/<name>/`.
 
 **Nothing under `roqsim_*` imports this**, and nothing here is installed into the sim venv. That is not
 tidiness, it is a hard requirement: `make venv` installs every `roqsim_*` package editable, so declaring
-`jax[cuda]`/`brax` in one would drag multi-GB CUDA wheels into a venv that is deliberately CPU-only
-(the Makefile says exactly this about torch). Training gets its own disposable venv, `.venv-train`,
-mirroring how `external/.venv-tools` isolates the mesh-conversion toolchain.
+`jax[cuda]`/`brax` in one would drag multi-GB CUDA wheels into a venv that is deliberately CPU-only.
+Training gets its own disposable venv, `.venv-train`, mirroring how `external/.venv-tools` isolates the
+mesh-conversion toolchain.
 
 Training is **explicitly invoked** and never wired into `external_assets.yaml`: that manifest is driven
 by `make venv` and is fail-soft for *network* errors, whereas a training run is a long GPU job that must
@@ -48,6 +48,9 @@ Two things that silently invalidate a run, both learned the hard way here:
 2. **Emit a spec next to the checkpoint, and verify the export numerically.** The spec
    (`roqsim.policy.PolicySpec`) is what the runtime uses to assemble the observation, so trainer and
    runtime cannot disagree about the layout — an observation mismatch does not error, it just makes the
-   robot twitch. After export, feed the same 200 random observations through the JAX policy and the
-   TorchScript one and assert they agree to <1e-5; a subtly wrong export is indistinguishable from a
-   badly trained policy, and that confusion is expensive.
+   robot twitch. `export_policy.py` writes the checkpoint as ONNX, built from the weights with no
+   torch. Call its `export(..., reference=<the JAX policy>)` from the training process: it feeds the
+   same 200 random observations through the JAX policy and the ONNX one on onnxruntime, and refuses to
+   write unless they agree to <1e-5. Run as a script it has only the weights, so it writes the model
+   **unverified** and says so. A subtly wrong export is indistinguishable from a badly trained policy,
+   and that confusion is expensive.

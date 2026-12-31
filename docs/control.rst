@@ -177,8 +177,12 @@ With the ROS bridge
 Both bridges can serve one world: ``roqsim sim --ros`` still serves the control socket. Commands from
 either run in the order they arrive, on the physics thread. A stream written by both within a second
 is logged once as a WARNING naming both transports; the latest value wins, so they overwrite each
-other. An IPC subscription counts as a subscriber for a producer that renders only when someone is
-listening (a camera under ROS); without the ROS bridge such a producer renders as it always does.
+other.
+
+An IPC subscription claims what it subscribes to, as an in-process reader does
+(``Endpoint.claim``), so a producer that works only when asked works for it, with the ROS bridge or
+without: a camera with ``on_demand: true`` renders while a client subscribes to one of its streams,
+and a ``lazy`` ray sensor casts.
 
 Performance
 -----------

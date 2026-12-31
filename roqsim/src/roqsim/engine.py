@@ -9,7 +9,8 @@ Lifecycle::
                  spec.compile(); make data;
                  plugin.configure(ctx); mj_forward (the initial state's poses, no time advance)
     reset()   -> mj_resetData; plugin.on_reset(ctx); mj_forward; report an interpenetrating start
-    step()    -> drain posted commands; plugin.pre_step; mj_step; plugin.post_step; snapshot
+    step()    -> drain posted commands; plugin.pre_step; keep the poses' instant (ctx.step_start:
+                 before mj_step, after it under RK4); mj_step; plugin.post_step; snapshot
                  (mj_step1, GravityReaction, mj_step2 when a drive holds a mechanism on a moving base);
                  refused until a reset() has run since setup()
     idle()    -> drain posted commands; mj_forward if any ran (a paused driver, no time advance)
@@ -67,8 +68,9 @@ from .config import (
     instantiate_plugins,
 )
 from .context import SimContext
-from .endpoint import apply_world_qos
+from .endpoint import apply_world_frame_ids, apply_world_qos
 from .flex import AUTO, IntegratorChoice, check_flex_options, resolve_integrator
+from .frames import reroot_at_odometry_children
 from .interpenetration import Interpenetration, interpenetrations, summary
 from .lights import summary as lights_summary
 from .lights import undrawn_lights
@@ -220,6 +222,9 @@ class Engine:
         # Timing is strictly opt-in: with profile=False neither hooks, the physics step nor load
         # phases pay for a perf_counter call (pre_step/post_step run once per plugin per step).
         self._profile = profile
+        # The plugins that override pre_step and post_step, worked out per plugin list (`_stepping`).
+        self._stepping_of: tuple[int, int] | None = None
+        self._stepping: dict[str, list[Plugin]] = {}
         # timing[group][label] -> [total_seconds, call_count, max_seconds]; groups are plugin
         # names plus the reserved _ENGINE_GROUP and PHYSICS_GROUP. Max is tracked at record time
         # because unnamed plugin instances share their class name as key (240 spawn_models -> one
@@ -313,6 +318,7 @@ class Engine:
         # built-in name (ground + lighting) or a path to an MJCF file (a baked scene, e.g.
         # depot/depot.xml) loaded as the base scene. A scene plugin that provides its own
         # ground+light (provides_world, e.g. the mobile floorplan) fills the same slot instead.
+        self.ctx.report_progress("Loading the world")
         with self._span("world_load"):
             world_name = self.config.sim.get("world")
             self._check_one_world(world_name)
@@ -331,25 +337,33 @@ class Engine:
             if world_path is None and not self._world_plugins():
                 build_world(spec, world_name)  # a built-in name (or None -> empty_room)
 
-        for plugin in self.plugins:
+        # Each plugin is told the cut of the plugins after it that remove what was built before them
+        # (an opened ceiling), so it can leave out what they would delete one by one from the world.
+        cuts = _cuts_after(self.plugins)
+        for plugin, cut in zip(self.plugins, cuts, strict=True):
+            self.ctx.cut_above = cut
+            self._loading(plugin, "build", "Building")
             self._timed(plugin, "build", plugin.build, spec, self.ctx)
+        self.ctx.cut_above = None
+
+        # Merge the identical assets that attach duplicated per instance (e.g. 240 copies of one
+        # prop's mesh + texture). On by default; ``sim.dedup_assets: false`` opts out for debugging.
+        # Once every model is in the spec and before ``build_late``: a plugin there (baked lighting)
+        # compiles a copy of the world, which then pays for no duplicate, and adds assets of its own
+        # (a bake's composed textures) that are its to keep. Before compile, which is what pays for
+        # the duplicates.
+        dedup = self.config.sim.get("dedup_assets", True)
+        if dedup:
+            self.ctx.report_progress("Merging duplicate assets")
+            self._dedup_assets(spec, "dedup_assets")
+        files = _file_assets(spec) if dedup else set()
         # Every model is in the spec now, so a plugin can link its own to another's.
         for plugin in self.plugins:
+            self._loading(plugin, "build_late", "Building")
             self._timed(plugin, "build_late", plugin.build_late, spec, self.ctx)
-
-        # Merge byte-identical file-backed assets that attach duplicated per instance (e.g. 240
-        # copies of one prop's mesh + texture). On by default; ``sim.dedup_assets: false`` opts out
-        # for debugging. Runs before compile, which is what pays for the duplicates.
-        if self.config.sim.get("dedup_assets", True):
-            with self._span("dedup_assets"):
-                removed = deduplicate_assets(spec)
-            if any(removed.values()):
-                self.logger.info(
-                    "dedup_assets: removed %d meshes, %d materials, %d textures",
-                    removed["meshes_removed"],
-                    removed["materials_removed"],
-                    removed["textures_removed"],
-                )
+        # A ``build_late`` that brought in file-backed assets gets them merged as well.
+        if dedup and _file_assets(spec) - files:
+            self._dedup_assets(spec, "dedup_assets_late")
 
         # Apply configured physics options before compile, and after every build hook: a stated
         # `sim.timestep` wins over whatever a plugin or the world MJCF wrote, and the integrator is
@@ -416,10 +430,12 @@ class Engine:
         # say how the world loaded. After every build hook, which is where conditions are raised.
         write_conditions(spec, self.ctx.conditions)
 
+        self.ctx.report_progress("Compiling the model")
         with self._span("compile"):
             self.ctx.model = spec.compile()
         with self._span("make_data"):
             self.ctx.data = mujoco.MjData(self.ctx.model)
+            self.ctx.step_start.bind(self.ctx.model)
         # Before configure, where every camera registers its view; nothing renders until one is due.
         self.ctx.render = RenderService.for_config(self.ctx.model, self.config, logger=self.logger)
         # Lights past the renderer's eight compile and are never drawn; every image of the world is
@@ -449,6 +465,7 @@ class Engine:
                 # Stamps the endpoints this plugin registers with its address.
                 self.ctx.interface.producer = plugin.address
                 before = len(self.ctx.interface.all())
+                self._loading(plugin, "configure", "Configuring")
                 self._timed(plugin, "configure", plugin.configure, self.ctx)
                 # After its configure, so an endpoint's options read what configure resolved, and
                 # before the next plugin's: a bridge binds the interface in its own configure, and
@@ -457,6 +474,8 @@ class Engine:
                 self.ctx.interface.producer = ""
                 # The world's `qos:` for what this plugin registered, hand-built endpoints included.
                 apply_world_qos(plugin, self.ctx.interface.all()[before:])
+                # Its `frame_ids:` likewise, before a bridge binds the frame names.
+                apply_world_frame_ids(plugin, self.ctx.interface.all()[before:])
                 # Each entity the plugin registered gets its core pose endpoint, likewise before a
                 # bridge listed next binds.
                 entity_pose.register(self.ctx)
@@ -465,6 +484,10 @@ class Engine:
                 # gets the world's `present:` honoured by declaring that it registers one.
                 plugin.apply_declared_presence(self.ctx)
                 plugin.check_topic_keys()
+            # Every frame chain has registered: an odometry whose child is a frame inside one roots
+            # that chain there, before a bridge sends the first static transform.
+            for note in reroot_at_odometry_children(self.ctx.interface.all()):
+                self.logger.info(note)
             # Every camera has registered: a renderer that cannot give what one asks for fails the
             # load here, naming it, rather than at its first frame.
             self.ctx.render.check()
@@ -473,6 +496,7 @@ class Engine:
             # poses, sensor data and contacts of the initial state, not MjData's zeros, which put
             # every part at the origin. No time passes, and reset() starts from mj_resetData.
             mujoco.mj_forward(self.ctx.model, self.ctx.data)
+            self.ctx.step_start.take(self.ctx.data)
         except BaseException:
             self._shutdown_plugins(configured, " after a configure failed")
             self.ctx.render.close()
@@ -587,6 +611,7 @@ class Engine:
         # command, a presence: until the next step, the derived quantities (site poses, sensor data,
         # contacts) must describe that state and not the one before the plugins ran.
         mujoco.mj_forward(self.ctx.model, self.ctx.data)
+        self.ctx.step_start.take(self.ctx.data)
         # That state is what the trial starts from, so it is where an overlap the solver will blow
         # apart on the first steps is visible -- and the run's own log is where it must be said,
         # since what follows looks like a controller or protocol fault. Reported, never refused.
@@ -607,10 +632,14 @@ class Engine:
         # 1) apply all externally-posted mutations on this (physics) thread.
         self.ctx.drain_commands()
         # 2) controllers write actuators.
-        for plugin in self.plugins:
-            self._timed(plugin, "pre_step", plugin.pre_step, self.ctx)
+        self._run_step_hook("pre_step")
         # Between the controllers and the physics: the state this step starts from, as mj_step
-        # receives it, for whoever asked to see it (a recorder's extra state samples).
+        # receives it -- for whoever asked to see it (a recorder's extra state samples) and, unless
+        # the integrator leaves the poses at the step's end, as the instant every output of this
+        # step describes (ctx.step_start).
+        start = self.ctx.step_start
+        if not start.after_step:
+            start.take(self.ctx.data)
         for observe in self.ctx.before_physics:
             observe(self.ctx)
         # 3) physics. In two halves when a drive holds a mechanism on a moving base, so its weight
@@ -629,6 +658,11 @@ class Engine:
             self._timed_physics("mj_step1", mujoco.mj_step1, m, d)
             self._timed_physics("gravity_reaction", self._gravity_reaction.apply, m, d)
             self._timed_physics("mj_step2", mujoco.mj_step2, m, d)
+        # Under RK4 mj_step leaves the poses at the step's end, and the outputs describe that.
+        if start.after_step:
+            start.take(d)
+        for observe in self.ctx.after_physics:
+            observe(self.ctx)
         # 4) the cameras due this tick, as one batch per renderer, read in post_step.
         render = self.ctx.render
         if render.views:
@@ -639,8 +673,7 @@ class Engine:
             else:
                 render.tick(d)
         # 5) sensors/transport/recording read state.
-        for plugin in self.plugins:
-            self._timed(plugin, "post_step", plugin.post_step, self.ctx)
+        self._run_step_hook("post_step")
         # 6) snapshot for cross-thread readers.
         self.ctx.publish_snapshot({"time": self.ctx.sim_time})
 
@@ -657,6 +690,7 @@ class Engine:
         ran = self.ctx.drain_commands()
         if ran:
             mujoco.mj_forward(self.ctx.model, self.ctx.data)
+            self.ctx.step_start.take(self.ctx.data)
         return ran
 
     def shutdown(self) -> None:
@@ -754,6 +788,49 @@ class Engine:
         return "\n".join(lines)
 
     # -- internals ----------------------------------------------------------------------------
+    def _dedup_assets(self, spec: mujoco.MjSpec, label: str) -> None:
+        with self._span(label):
+            merged = deduplicate_assets(spec)
+        if any(merged.values()):
+            self.logger.info(
+                "%s: removed %d meshes and %d textures, merged %d materials",
+                label,
+                merged["meshes_removed"],
+                merged["textures_removed"],
+                merged["materials_merged"],
+            )
+
+    def _run_step_hook(self, hook: str) -> None:
+        """Run *hook* (``pre_step`` or ``post_step``) of every plugin that overrides it, in order.
+
+        A world of furniture has hundreds of plugins that do nothing per step; asking each of them
+        on every step costs more than the physics of a small robot, so the ones that override the
+        hook are listed once per plugin list.
+        """
+        key = (id(self.plugins), len(self.plugins))
+        if self._stepping_of != key:
+            self._stepping = {
+                name: [
+                    p for p in self.plugins if getattr(type(p), name) is not getattr(Plugin, name)
+                ]
+                for name in ("pre_step", "post_step")
+            }
+            self._stepping_of = key
+        ctx = self.ctx
+        if self._profile:
+            for plugin in self._stepping[hook]:
+                self._timed(plugin, hook, getattr(plugin, hook), ctx)
+            return
+        for plugin in self._stepping[hook]:
+            getattr(plugin, hook)(ctx)
+
+    def _loading(self, plugin: Plugin, hook: str, verb: str) -> None:
+        """Report a loading hook of *plugin* (:meth:`SimContext.report_progress`) when it has one."""
+        if self.ctx.progress is not None and getattr(type(plugin), hook) is not getattr(
+            Plugin, hook
+        ):
+            self.ctx.report_progress(f"{verb} {plugin.address}")
+
     def _timed(self, plugin: Plugin, hook: str, fn, *args) -> None:
         # Skip hooks the plugin did not override (no cost, keeps the timing table clean).
         if getattr(type(plugin), hook) is getattr(Plugin, hook):
@@ -797,3 +874,20 @@ class Engine:
                 "Engine.step() on an engine that was set up but not reset: call engine.reset() "
                 "first, so every plugin's on_reset has put the world in its initial state"
             )
+
+
+def _file_assets(spec: mujoco.MjSpec) -> set[str]:
+    """The names of the meshes and textures of ``spec`` read from a file."""
+    return {m.name for m in spec.meshes if m.file} | {t.name for t in spec.textures if t.file}
+
+
+def _cuts_after(plugins) -> list[float | None]:
+    """For each plugin, the lowest :meth:`~roqsim.plugin.Plugin.removes_above` of those after it."""
+    out: list[float | None] = []
+    lowest: float | None = None
+    for plugin in reversed(plugins):
+        out.append(lowest)
+        cut = plugin.removes_above()
+        if cut is not None:
+            lowest = cut if lowest is None else min(lowest, cut)
+    return out[::-1]

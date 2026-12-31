@@ -16,11 +16,13 @@ dependencies = [
     "mujoco>=4.0,<4.1",
     "numpy>=1.24",
     "pyyaml>=6.0",
-    "torch>=2.0",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=7.0"]
+# The fetched Spot policy is TorchScript, and its NVIDIA licence forbids converting it
+# (THIRD_PARTY.md). Only spot_locomotion needs this; 2.16 has no torch.jit.load.
+spot = ["torch>=2.0,<2.16"]
 
 # Quadruped controller plugins, registered into the shared roqsim.plugins group. lidar comes from
 # roqsim_sensors (a dependency above) -- spot's manifest pulls it in by name.

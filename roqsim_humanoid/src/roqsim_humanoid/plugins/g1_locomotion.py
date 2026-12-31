@@ -4,7 +4,7 @@ The legged analogue of :mod:`roqsim_mobile.plugins.diff_drive`. Consumes a body-
 (set via the published :class:`RobotHandle` -- e.g. by the ROS bridge -- or a scripted ``test_cmd``
 for standalone demos), and every physics step applies a PD torque loop to the 12 leg actuators. Every
 ``control_decimation`` steps (-> 50 Hz) it builds the 47-dim observation and evaluates the pretrained
-TorchScript policy to update the leg position targets. Reports the floating base as ``odom`` and the
+ONNX policy to update the leg position targets. Reports the floating base as ``odom`` and the
 leg joints as ``joint_states``.
 
 ``odom`` starts at zero at the spawn pose, and ``cmd_vel_timeout`` zeroes a stale command so the
@@ -28,13 +28,14 @@ sits rather than a config key::
                                    #   (roqsim.policy.PolicySpec). The spec carries the observation layout,
                                    #   gains and trained envelope, so adding a policy edits no Python.
                                    #   Omitted -> the bundled walk policy, unchanged.
-      policy_path: <bundled>       # override the TorchScript policy (default: policy/motion.pt)
+      policy_path: <bundled>       # override the ONNX policy (default: policy/motion.onnx)
       config_path: <bundled>       # override the deploy config (default: policy/g1.yaml)
       gait_period: 0.8             # gait-phase period (s) feeding the sin/cos phase obs
       max_linear_vel: 1.0          # |vx| clamp (m/s)
       max_lateral_vel: 0.5         # |vy| clamp (m/s)
       max_angular_vel: 1.0         # |yaw_rate| clamp (rad/s)
       cmd_vel_timeout: 0.0         # s; > 0 stops the robot when no command arrives for this long
+      odom_orientation: planar     # planar: odom states heading only; full: roll and pitch too
       test_cmd: [0.4, 0.0, 0.0]    # optional [vx, vy, w] applied every tick (standalone demo)
       station_keeping: true        # hold position when commanded to stop (see below)
       station_gain: [2.5, 2.5, 2.0]  # P gains on [x, y, yaw] error -> body-frame twist
@@ -83,12 +84,13 @@ import yaml
 
 from roqsim import endpoint
 from roqsim.context import RobotHandle, SimContext
-from roqsim.odometry import CommandWatchdog, SpawnFrame, planar_odom
+from roqsim.odometry import CommandWatchdog, OdomOrientation, SpawnFrame, planar_odom
 from roqsim.plugin import Plugin
 from roqsim.policy import ObservationState, PolicySpec
 from roqsim.pose import yaw_of
 from roqsim.types import AngularSpeed, JointState, Odometry, Speed, Twist
 
+from ..onnx_policy import OnnxPolicy
 from ..policy import DEFAULT_CONFIG, DEFAULT_POLICY, find_spec
 
 # The 12 leg joints in policy order -- matches the g1.yaml kps/kds/default_angles ordering and the
@@ -126,27 +128,6 @@ def _gravity_orientation(quat: np.ndarray) -> np.ndarray:
     )
 
 
-def _torchscript_policy(path: str):
-    """Load a TorchScript policy as a numpy-in, numpy-out callable.
-
-    ``torch`` is imported here rather than with the module, so listing or describing the registered
-    plugins does not load it. One thread: the policy is a small MLP run at 50 Hz, and fanning out
-    across every core oversubscribes the host against MuJoCo's physics thread and any co-running
-    policies or nav stacks.
-    """
-    import torch
-
-    torch.set_num_threads(1)
-    policy = torch.jit.load(path)
-    policy.eval()
-
-    def infer(obs: np.ndarray) -> np.ndarray:
-        with torch.no_grad():
-            return policy(torch.from_numpy(obs).unsqueeze(0)).numpy().squeeze()
-
-    return infer
-
-
 class G1LocomotionPlugin(Plugin):
     #: Drives an entity's actuators, so it cannot function without one: it belongs inside that
     #: entity's ``components:`` block. (A *sensor* may be world-mounted and does not set this.)
@@ -174,6 +155,7 @@ class G1LocomotionPlugin(Plugin):
         self._cmd = np.zeros(3, dtype=np.float32)
         self.watchdog = CommandWatchdog.from_config(self.config)
         self._odom_frame = SpawnFrame()
+        self._odom_orientation = OdomOrientation.from_config(self.config)
 
         # Station keeping: hold the pose the robot was standing at when the command went to zero.
         self.station_keeping = bool(self.config.get("station_keeping", False))
@@ -226,6 +208,7 @@ class G1LocomotionPlugin(Plugin):
         if "test_cmd" in config and len(config["test_cmd"]) != 3:
             errors.append("'test_cmd' must be [vx, vy, w]")
         errors += CommandWatchdog.validate(config)
+        errors += OdomOrientation.validate(config)
         if "station_gain" in config and len(config["station_gain"]) != 3:
             errors.append("'station_gain' must be [x, y, yaw] gains")
         if "station_deadband" in config and len(config["station_deadband"]) != 2:
@@ -270,9 +253,10 @@ class G1LocomotionPlugin(Plugin):
                     f"{self.config_path}); set sim.timestep: {trained_dt:g}"
                 )
 
-        # -- load the TorchScript policy -------------------------------------------------------
+        # -- load the ONNX policy -------------------------------------------------------------
+        # The bundled walk is an LSTM: OnnxPolicy carries its memory, and on_reset clears it.
         if self._spec is None:
-            self._policy = _torchscript_policy(self.policy_path)
+            self._policy = OnnxPolicy(self.policy_path)
 
         # -- resolve MuJoCo ids/addresses (prefixed) -------------------------------------------
         def jnt(n):
@@ -324,7 +308,7 @@ class G1LocomotionPlugin(Plugin):
                     f"{self._spec.checkpoint}. Train it with `make train-{self._spec.name}` (see "
                     f"external/train/README.md), or point `policy:` at one that exists."
                 )
-            self._policy = _torchscript_policy(str(self._spec.checkpoint))
+            self._policy = OnnxPolicy(self._spec.checkpoint)
             self._obs = np.zeros(self._spec.num_obs, dtype=np.float32)
             self._action = np.zeros(len(LEG_JOINTS), dtype=np.float32)
             self._kps = self._spec.kp
@@ -356,9 +340,12 @@ class G1LocomotionPlugin(Plugin):
 
     @endpoint.out(rate=50.0, ros2={"emit_tf": True})
     def odom(self) -> Odometry:
-        """The pelvis's pose and twist from the spawn pose; z is its height, about 0.7 m."""
-        x, y, yaw, vx, vy, w, z = self.read_odom()
-        return Odometry.planar(x, y, yaw, vx, vy, w, z=z)
+        """The pelvis's pose and twist from the spawn pose; z is its height, about 0.7 m. Level
+        unless ``odom_orientation`` is ``full``."""
+        ctx = self._ctx
+        return self._odom_orientation.odometry(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     @endpoint.out(rate=50.0)
     def joint_states(self) -> JointState:
@@ -411,14 +398,18 @@ class G1LocomotionPlugin(Plugin):
         )
 
     def read_odom(self):
-        # Computed on demand at the endpoint rate, from the post-mj_step data. Returns
-        # (x, y, yaw, vx, vy, w, z); z is the pelvis height (~0.7 m), nav2 stays 2D.
-        return planar_odom(self._odom_frame, self._ctx.data, self._base_bid, self._base_dadr)
+        # Computed on demand at the endpoint rate, at the instant of the step's poses (planar_odom).
+        # Returns (x, y, yaw, vx, vy, w, z); z is the pelvis height (~0.7 m), nav2 stays 2D.
+        ctx = self._ctx
+        return planar_odom(
+            self._odom_frame, ctx.data, ctx.step_start, self._base_bid, self._base_dadr
+        )
 
     def read_joint_states(self):
-        # Computed on demand (see read_odom). Fancy-indexing qpos/qvel returns fresh arrays.
-        d = self._ctx.data
-        return (LEG_JOINTS, d.qpos[self._leg_qadr], d.qvel[self._leg_dadr])
+        # Computed on demand (see read_odom), at the outputs' instant (ctx.step_start).
+        # Fancy-indexing qpos/qvel returns fresh arrays.
+        s = self._ctx.step_start
+        return (LEG_JOINTS, s.qpos[self._leg_qadr], s.qvel[self._leg_dadr])
 
     def on_reset(self, ctx: SimContext) -> None:
         # spawn_robot.on_reset (runs first) placed the base; put the legs in the default standing
@@ -434,6 +425,9 @@ class G1LocomotionPlugin(Plugin):
         self._action[:] = 0.0
         self._target_q = self._default_angles.copy()
         self._counter = 0
+        # A run starts from the policy's empty memory, so two runs from one reset act alike.
+        if self._policy is not None:
+            self._policy.reset()
         # Re-arm on the next tick at the freshly placed base pose, not the previous run's.
         self._hold = None
 

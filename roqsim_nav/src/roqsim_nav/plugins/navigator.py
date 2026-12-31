@@ -25,11 +25,14 @@ grouped by what reads them::
       goals:                  # the route, world metres
         - [4.0, 3.0]          #   [x, y] or [x, y, yaw]
         - [0.0, 3.0]
-      dwell: 0.0              # seconds to stand still on reaching a goal: one number, `[lo, hi]`
+      dwell: 0.0              # seconds to stand still at a route point: one number, `[lo, hi]`
                               #   for a random pause, or a list of either -- one per route point,
-                              #   the mover's own start included, so it lines up with `goals`
-                              #   preceded by where the mover began
-      route_mode: plan        # plan -> A* between the points; exact -> the points ARE the path
+                              #   the mover's own start first, so it lines up with `goals`
+                              #   preceded by where the mover began. The start's entry is a wait
+                              #   before it sets off, once a run, and on a loop also the dwell on
+                              #   coming back to the start
+      route_mode: plan        # plan -> A* between the points; exact -> the points ARE the path,
+                              #   and no `avoidance.steer` model may push the mover off it
       tracker: waypoint       # waypoint -> steer at the goal, advance within `arrival_radius`
                               # pure_pursuit -> steer at a carrot `lookahead` along the route and
                               #   advance on crossing a goal; bounds cross-track error by the
@@ -156,6 +159,9 @@ _MARGIN_NEEDS_DECEL = (
 #: person's free walking speed, 1.34 m/s, rounded up.
 _PACE = 1.5
 
+#: How often (s) a mover looks whether its goal lies inside the body of something standing.
+_COVER_EVERY = 0.5
+
 #: How the planned path is turned into motion.
 #:
 #: ``waypoint`` steers at the active goal and advances when within ``arrival_radius`` -- the
@@ -216,7 +222,7 @@ _PROBE_FIELDS = {
         float,
         default=0.0,
         unit="m",
-        doc="with decel: a crosser passes no nearer, as predicted, or it slows to let it go first",
+        doc="with decel: the predicted gap, edge to edge, kept from a crosser, or it slows for it",
     ),
 }
 
@@ -546,7 +552,7 @@ class NavigatorPlugin(Plugin):
             object,
             default=0.0,
             unit="s",
-            doc="pause on reaching a point: s, [lo, hi], or one per route point, start included",
+            doc="pause at a point: s, [lo, hi], or one per route point; the start's waits first",
         ),
         "route_mode": Field(str, default="plan", choices=ROUTE_MODES, doc="exact: no planner"),
         "tracker": Field(str, default="waypoint", choices=TRACKERS),
@@ -611,6 +617,11 @@ class NavigatorPlugin(Plugin):
         #: Since when its avoidance model has held it back for traffic, or ``None``.
         self._held_since: float | None = None
         self._sight: Sight | None = None
+        #: Whether it has said that a route sent exact is not steered by its model.
+        self._warned_exact = False
+        #: The goals it has said lie inside something standing this run (:meth:`_report_covered`).
+        self._covered: set = set()
+        self._cover_looked = -math.inf
         self._bid = -1
         self._seq = Sequencer()
         self._plan_pending = True
@@ -628,6 +639,14 @@ class NavigatorPlugin(Plugin):
         self._last_pose: tuple[float, np.ndarray] | None = None
         #: The speed the probe's pace has reached (m/s), or ``None`` while nothing paces it.
         self._paced_speed: float | None = None
+        #: Whether its model held it or pushed it aside since it last went along a way it has
+        #: seen along; since when that way has been in its view (``None`` while it is not); since
+        #: when it has stood to look; and whether it said its look became a hold
+        #: (:meth:`_looks_first`).
+        self._setting_off = False
+        self._seen_since: float | None = None
+        self._looking_since: float | None = None
+        self._said_held = False
         self._pose_snapshot = (0.0, 0.0, 0.0)
         self._failure_logged = ""
 
@@ -675,7 +694,7 @@ class NavigatorPlugin(Plugin):
         for key in actions if isinstance(actions, list) else ():
             if key not in self.ACTIONS:
                 errors.append(f"'actions' names {key!r}; the actions are {', '.join(self.ACTIONS)}")
-        errors += _validate_avoidance(config, self.base_dir)
+        errors += _validate_avoidance(config, self.dir_for("avoidance.steer"))
         perception = config.get("perception")
         if isinstance(perception, Mapping):
             errors += Sight.validate(perception)
@@ -692,6 +711,18 @@ class NavigatorPlugin(Plugin):
                 "'avoidance.reroute' cannot be used with 'route_mode: exact'. An exact route IS the "
                 "given polyline, so planning around something means not walking it; stopping is the "
                 "only response that keeps that promise."
+            )
+
+        steer = avoid_spec.get("steer", "none")
+        if exact and isinstance(steer, str) and steer != "none":
+            # A model steers a mover off its legs, and an exact route has no planner to bring it
+            # back round what stands between it and its next point -- a wall it was pushed past,
+            # a body standing on the point -- so it would steer straight into it.
+            errors.append(
+                f"'avoidance.steer: {steer}' cannot be used with 'route_mode: exact': the model "
+                f"pushes the mover off the given polyline, and an exact route has no planner to "
+                f"take it round a wall or a body back to it. Use 'route_mode: plan' (with "
+                f"'tracker: pure_pursuit' to pass each point on crossing it), or 'steer: none'."
             )
 
         recovery = config.get("recovery")
@@ -712,7 +743,7 @@ class NavigatorPlugin(Plugin):
         if not isinstance(ref, str) or ref == "auto":
             return []
         try:
-            cls = resolve_output(ref, self.base_dir)
+            cls = resolve_output(ref, self.dir_for("output"))
         except RegistryError as exc:
             return [f"'output': {exc}"]
         reads = set(cls.config_keys)
@@ -833,7 +864,7 @@ class NavigatorPlugin(Plugin):
             # Created here, joined at reset. Configure order is deterministic and every configure
             # precedes every reset, so a mover that only opts OUT still finds the model at reset
             # time and can register as something the others must avoid.
-            service = service_for(ctx, spec, self.base_dir)
+            service = service_for(ctx, spec, self.dir_for("avoidance.steer"))
 
         self._caution = CautionProbe(
             {
@@ -858,6 +889,20 @@ class NavigatorPlugin(Plugin):
                     f"agent's steering to what its mover perceives, so this mover's `perception` "
                     f"cannot apply to its steering. Steer it with a model that can (give_way, "
                     f"orca), or set `perception: false`."
+                )
+            margin = self._in_view_margin()
+            looks = self._yields and self._output.turns_in_hold
+            if looks and getattr(service.model, "drifts_held", False) and self._sight.fov <= margin:
+                # It moves only along a way in its view by this margin (`_looks_first`): with a
+                # narrower field of view no way ever is, and it would stand looking for good.
+                raise RegistryError(
+                    f"navigator {self.address!r}: 'perception.fov' "
+                    f"{math.degrees(self._sight.fov):.1f} degrees is not wider than the half width "
+                    f"of the path its body sweeps where it stands short of a thing, "
+                    f"{math.degrees(margin):.1f} degrees (atan(avoidance.width / 2 / "
+                    f"avoidance.stop_gap)): a steered mover that turns to look along its way would "
+                    f"never see along it. Widen 'perception.fov', or narrow 'avoidance.width' or "
+                    f"lengthen 'avoidance.stop_gap'."
                 )
         # `sidestep: false` keeps it off, whatever its embodiment declares: a world's own key wins.
         side = avoid.get("sidestep")
@@ -960,13 +1005,13 @@ class NavigatorPlugin(Plugin):
         """The embodiment, named or probed. ``auto`` reports every reason it tried, not the first."""
         ref = self.config.get("output", "auto")
         if ref != "auto":
-            output = resolve_output(ref, self.base_dir)(self.config)
+            output = resolve_output(ref, self.dir_for("output"))(self.config)
             output.attach(ctx, entity)
             return output
         reasons = []
         for name in _AUTO_ORDER:
             try:
-                output = resolve_output(name, self.base_dir)(self.config)
+                output = resolve_output(name, self.dir_for("output"))(self.config)
                 output.attach(ctx, entity)
                 return output
             except RegistryError as exc:
@@ -1060,7 +1105,10 @@ class NavigatorPlugin(Plugin):
         self._state.pos = np.array([x, y], dtype=float)
         self._state.yaw = yaw
         self._last_pose = None
+        self._covered = set()  # the goals reported as covered this run (_report_covered)
+        self._cover_looked = -math.inf
         self._paced_speed = None  # a run starts as its world says, not as the last one ended
+        self._end_look()
         self._aside, self._side, self._chosen = 0.0, 0, None
         self._boxed = None
         self._state.waypoints[0] = (x, y)
@@ -1070,6 +1118,13 @@ class NavigatorPlugin(Plugin):
         # First point at which every entity in the document has registered, so `caution.ignore` can
         # name one declared after this mover.
         self._caution.resolve_ignored(ctx)
+        # Which things keep the tie rule themselves, by what each mover's navigator declares:
+        # every navigator has configured by now.
+        self._caution.tie_keepers = {
+            thing
+            for thing, name in self._caution.owner_names.items()
+            if getattr(ctx.blackboard.get(f"nav:{name}"), "keeps_tie_rule", False)
+        }
         self._caution.reset()
         self._held_since = None
         if self._sight is not None:
@@ -1086,6 +1141,8 @@ class NavigatorPlugin(Plugin):
         # at one point would otherwise leave the first goal skipped.
         self._core.reset()
         self._core.exact = False
+        # The run starts from the configured route's start: its dwell there comes first.
+        self._core.wait_at_start()
         # What `status()` and the handle's `pose` answer before the first tick.
         self._core.observe(ctx.sim_time, (x, y), None)
         self._seq.apply(0)
@@ -1191,9 +1248,12 @@ class NavigatorPlugin(Plugin):
         # once at a crawl, as for a crosser no speed keeps the margin for, the settle after.
         self._caution.stand = self._boxed
         held = self._caution.check(ctx, self._state.pos, 0.0, wanted, path, steering=steering)
+        self._report_covered(ctx)
         # Waiting for traffic -- held back by its model, or slowed by its probe to let a crosser go
         # first -- is not being stuck, as a hold of the probe is not (below), by the same rule.
-        self._wait(ctx, model_holds or (not held and self._caution.ease is not None))
+        # Set off by its model from a hold or a push aside, it first turns to look along its way.
+        looking = not held and self._looks_first(ctx, wanted, model_holds)
+        self._wait(ctx, model_holds or looking or (not held and self._caution.ease is not None))
         if held:
             # Hold: do NOT advance along the path. Whether the progress clock is rebased with it
             # depends on what is in the way. Traffic will move, so waiting for it must never look
@@ -1217,14 +1277,185 @@ class NavigatorPlugin(Plugin):
             self._paced_speed = 0.0
             return
 
+        if looking:
+            # Turning to the way it is to go, and looking along it: waiting, as `_wait` counts it.
+            self._output.hold(ctx, step_dt, wanted)
+            self._paced_speed = 0.0
+            return
+
         self._output.emit(ctx, self._paced(wanted, step_dt), yaw, step_dt)
+
+    def _looks_first(self, ctx, wanted, model_holds: bool) -> bool:
+        """Whether a steered mover that perceives, set off by its model from a hold or a push
+        aside, stands this tick to turn to the way it is to go and look along it.
+
+        Held or pushed aside by a model that keeps moving a held agent
+        (:attr:`~roqsim_nav.avoidance.AvoidanceModel.drifts_held`: ``orca``), a mover drifts as
+        the model moves it and faces where it drifts, which can turn its back on what it gave way
+        to for longer than its memory; neither its model nor its probe gives way to what it does
+        not perceive. So once the model lets it go, it goes only along a way that has been in its
+        view for ``perception.reaction``, the time a thing there needs to be perceived: one it has
+        not seen along it turns to on the spot, and the time restarts whenever the way leaves the
+        view, as a person turns and looks before stepping off. The way is in view where the path
+        its body sweeps is: within ``perception.fov`` of its heading less that path's angular half
+        width where it would stand short of a thing (:meth:`_in_view_margin`). A way it already
+        sees as the model lets it go, it takes at once; having gone along its way, it does not look
+        again until its model holds or pushes it again.
+
+        While a thing it perceives comes at it, it does not stand to look: its model, which
+        perceives that thing, answers for it. A look that has gone on as long as a person keeps a
+        thing in mind (``perception.memory``) becomes a hold, said once as a warning and the event
+        ``look_held``: it is a wait like any other (:meth:`_wait`), which ``reroute`` bounds at
+        ``yield_time``, and it never walks off along a way it has not seen. Only a mover whose
+        output turns it on the spot while it holds
+        (:attr:`~roqsim_nav.outputs.NavOutput.turns_in_hold`) looks: one that cannot turn would
+        never come to face the way. A mover on its route (not steered), one steered by a model
+        that holds a held agent still (``give_way``), one that perceives everything, one with
+        nobody near it, and one backing off in a recovery never look."""
+        now = float(ctx.sim_time)
+        sight = self._sight
+        if (
+            sight is None
+            or self._avoid is None
+            or not self._yields
+            or self._core.exact
+            or not self._output.turns_in_hold
+            or not getattr(self._avoid.model, "drifts_held", False)
+            or self._core.recovery_active()
+        ):
+            self._end_look()
+            return False
+        if float(np.hypot(*self._core.pref_vel)) < STOPPED:
+            self._end_look()  # its route asks no speed (a dwell, a goal reached): no set-off
+            return False
+        if float(np.hypot(wanted[0], wanted[1])) < STOPPED:
+            return False  # its model gives no way this tick: nothing to look along yet
+        heading = math.atan2(float(wanted[1]), float(wanted[0]))
+        off = abs((heading - float(self._state.yaw) + math.pi) % (2.0 * math.pi) - math.pi)
+        clear = sight.fov - self._in_view_margin()
+        if model_holds or self._pushed(wanted, clear):
+            # Held, or pushed aside by its model for someone near: what follows is a set-off.
+            self._setting_off, self._seen_since = True, None
+            self._looking_since, self._said_held = None, False
+            return False
+        if not self._setting_off:
+            return False
+        if self._approached():
+            self._looking_since = None
+            return False
+        in_view = off <= clear
+        if self._looking_since is None and in_view:
+            self._end_look()  # it sees its way already as the model lets it go: it takes it
+            return False
+        if not in_view:
+            self._seen_since = None
+        elif self._seen_since is None:
+            self._seen_since = now
+        if in_view and now - self._seen_since >= sight.reaction - 1e-9:
+            self._end_look()
+            return False
+        if self._looking_since is None:
+            self._looking_since = now
+        if now - self._looking_since >= sight.memory - 1e-9 and not self._said_held:
+            # As long as a person would look: it stands, as a wait the waiting rule bounds, and
+            # says so; it never walks off along a way it has not seen.
+            self._said_held = True
+            logger.warning(
+                "navigator %s: looked %.1f s without seeing along its way; holds",
+                self.entity,
+                now - self._looking_since,
+            )
+            ctx.events.emit(self.entity, "look_held", seconds=now - self._looking_since)
+        return True
+
+    def _pushed(self, wanted, clear: float) -> bool:
+        """Whether its model pushes it aside for someone near: the way the model gives is more than
+        ``clear`` (``perception.fov`` less :meth:`_in_view_margin`) off the way its route asks
+        for, while a thing it perceives is within its probe's ``lookahead`` plus its width, in any
+        direction (a wall alone does not count)."""
+        pref = np.asarray(self._core.pref_vel, dtype=float)
+        if float(np.hypot(pref[0], pref[1])) < STOPPED:
+            return False
+        turn = math.atan2(float(wanted[1]), float(wanted[0])) - math.atan2(pref[1], pref[0])
+        if abs((turn + math.pi) % (2.0 * math.pi) - math.pi) <= clear:
+            return False
+        return self._near(lambda xy, v, rel, dist: True)
+
+    def _in_view_margin(self) -> float:
+        """The angular half width (rad) of the path the mover's body sweeps where it would stand
+        short of a thing: ``atan(avoidance.width / 2 / avoidance.stop_gap)``. A way is in its view
+        where it lies within ``perception.fov`` of its heading less this."""
+        probe = self._caution
+        return math.atan2(0.5 * probe.width, max(probe.stop_gap, 1e-6))
+
+    def _approached(self) -> bool:
+        """Whether a thing it perceives comes at it within its probe's ``lookahead`` plus its
+        width, in any direction, closing at :data:`~roqsim_nav.caution._CROSSING` or more: then
+        its model, which perceives that thing, answers for it, and it does not stand to look."""
+        return self._near(lambda xy, v, rel, dist: -float(v @ rel) / dist >= _CROSSING)
+
+    def _near(self, test) -> bool:
+        """Whether a thing it perceives within its probe's ``lookahead`` plus its width of it, in
+        any direction, passes ``test(xy, v, rel, dist)``."""
+        probe = self._caution
+        perceived = probe.perceived if probe.perceived is not None else ()
+        pos = np.asarray(self._state.pos, dtype=float)
+        for thing in perceived:
+            seen = probe._motion(thing)
+            if seen is None:
+                continue
+            xy, v = seen
+            rel = xy - pos
+            dist = float(np.hypot(rel[0], rel[1]))
+            if dist < 1e-6 or dist > probe.lookahead + probe.width:
+                continue
+            if test(xy, v, rel, dist):
+                return True
+        return False
+
+    def _end_look(self) -> None:
+        """Nothing to look for: the state :meth:`_looks_first` keeps, cleared, its way unseen."""
+        self._setting_off, self._seen_since = False, None
+        self._looking_since, self._said_held = None, False
+
+    def _report_covered(self, ctx) -> None:
+        """Say, once per goal and run, that its goal lies inside the body of something standing:
+        a warning, and the event ``goal_covered`` with the goal and what covers it. Nothing is
+        changed: the goal counts as reached only as any goal does (within its radius, or crossed
+        under ``tracker: pure_pursuit``), which a body standing on it may never let it -- a route
+        is to place its points clear of what stands.
+        Looked at every :data:`_COVER_EVERY` seconds, from what the probe saw; a mover with
+        ``avoidance.stop: false`` has a probe that looks at nothing, and reports nothing."""
+        now = float(ctx.sim_time)
+        st = self._state
+        if st.done or not len(st.waypoints) or now - self._cover_looked < _COVER_EVERY:
+            return
+        self._cover_looked = now
+        key = (int(st.goal_idx), tuple(float(v) for v in st.waypoints[st.goal_idx][:2]))
+        if key in self._covered:
+            return
+        by = self._caution.standing_on(ctx, key[1])
+        if not by:
+            return
+        self._covered.add(key)
+        logger.warning(
+            "navigator %s: goal %d at (%.2f, %.2f) lies inside %s, standing; it counts as reached "
+            "only as any goal does, which a body standing on it may never let it",
+            self.entity,
+            key[0],
+            key[1][0],
+            key[1][1],
+            ", ".join(by),
+        )
+        ctx.events.emit(self.entity, "goal_covered", goal=list(key[1]), by=by)
 
     def _wait(self, ctx, waiting: bool) -> None:
         """Rebase the progress clock while the mover waits for traffic its probe does not hold it
-        for: held back by its model, or eased by its probe for a crosser. As for a hold of the
-        probe: without ``reroute`` always, since a mover that promised its path is never talked into
-        a recovery; with it, for ``yield_time``, after which what it waits for may stand there for
-        good and recovery is how it gets round."""
+        for: held back by its model, eased by its probe for a crosser, or turning to look along a
+        way it has not seen along (:meth:`_looks_first`). As for a hold of the probe: without
+        ``reroute`` always, since a mover that promised its path is never talked into a recovery;
+        with it, for ``yield_time``, after which what it waits for may stand there for good and
+        recovery is how it gets round."""
         if not waiting:
             self._held_since = None
             return
@@ -1685,6 +1916,23 @@ class NavigatorPlugin(Plugin):
     # stamp a sequence number and marshal the actual change onto the physics thread with `ctx.post`,
     # which is the substrate's single-writer rule.
     @property
+    def keeps_tie_rule(self) -> bool:
+        """Whether this mover keeps the tie rule of the crosser model (``docs/plugins.rst``, "A
+        crosser seen coming"): it perceives (``perception``), looks out for what crosses its way
+        (``avoidance.stop``), judges a crosser at a ``margin`` and is steered by no model, which
+        would judge what crosses in its place, so it waits at a tie for one on its right. Another
+        mover takes the right of way at a tie only from such a mover; a walker on its route keeps
+        the rule, a scripted robot does not."""
+        probe = self._caution
+        return bool(
+            self._sight is not None
+            and not self._yields
+            and probe is not None
+            and probe.enabled
+            and probe.margin > 0.0
+        )
+
+    @property
     def started(self) -> bool:
         """Whether the configured route is running. ``autostart: false`` holds it until started."""
         return self._started
@@ -1715,7 +1963,8 @@ class NavigatorPlugin(Plugin):
         stopped at within 1 cm rather than at ``arrival_radius``
         (:meth:`~roqsim_nav.behavior.NavCore.follow_exact`). For a caller that has checked the
         legs itself, as a footprint way (:mod:`roqsim_nav.lattice`) is checked: a planned, steered
-        or cut leg would leave the way that was checked. It holds for this route only."""
+        or cut leg would leave the way that was checked. It holds for this route only. A mover a
+        model steers says once, as a warning, that the model does not steer it on such a route."""
         route = [tuple(float(v) for v in g)[:2] for g in goals]
         if not route:
             raise ValueError(_NO_GOALS.format(entity=self.entity))
@@ -1766,6 +2015,16 @@ class NavigatorPlugin(Plugin):
         self._commanded = True
         self._core.reset()
         self._core.exact = exact
+        if exact and self._yields and not self._warned_exact:
+            # Once: a route sent exact is walked as given, so the model the world asks to steer
+            # this mover is not applied to it for that route.
+            self._warned_exact = True
+            logger.warning(
+                "navigator %s: a route sent exact is walked as given, so its avoidance model "
+                "%r does not steer it on that route; only its probe stops it",
+                self.entity,
+                (self.config.get("avoidance") or {}).get("steer"),
+            )
         self._caution.reset()
         self._paced_speed = None  # a new route starts as one never held, as its probe does
         self._started = True

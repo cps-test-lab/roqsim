@@ -38,6 +38,11 @@ FORMAT_VERSION = 1
 
 #: Where a surface's class decides its resolution.
 CLASSES = ("shell", "floor", "props")
+#: The largest texture a bake draws with (texels across): within what every OpenGL 4 device draws.
+#: A light map is composed into a texture at least its size (:mod:`.compose`), so no cap is larger.
+MAX_TEXTURE = 4096
+#: A light map's cap, in texels across: a multiple of the smallest map, at most :data:`MAX_TEXTURE`.
+CAP_MIN, CAP_MAX = 64, MAX_TEXTURE
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,13 @@ class BakeSettings:
     bounces: int = 6
     #: Open Image Denoise over each pass, guided by the normal pass.
     denoise: bool = True
+    #: A shell face whose outward ray meets nothing (a wall's outside, the ceiling's top) is laid out
+    #: at a twentieth of the resolution: the cameras of a world seen from inside never see it.
+    shrink_unseen: bool = True
+    #: How the light maps are laid out, raised when a layout of before would bake differently: 2
+    #: keeps every face on texel centres of its own. A bake recording an older one, or none, is
+    #: stale, and its layout is not reused.
+    layout: int = 2
 
     def as_record(self) -> dict:
         return asdict(self)
@@ -74,7 +86,13 @@ PRESETS = {
 
 
 def settings_for(
-    quality: str, texels_per_m: dict | None = None, samples=None, denoise=None
+    quality: str,
+    texels_per_m: dict | None = None,
+    samples=None,
+    denoise=None,
+    shrink_unseen=None,
+    prop_cap=None,
+    map_cap=None,
 ) -> BakeSettings:
     """The preset *quality* with any of the overrides a world sets."""
     if quality not in PRESETS:
@@ -91,6 +109,16 @@ def settings_for(
         s = replace(s, samples=int(samples))
     if denoise is not None:
         s = replace(s, denoise=bool(denoise))
+    if shrink_unseen is not None:
+        s = replace(s, shrink_unseen=bool(shrink_unseen))
+    for key, value in (("prop_cap", prop_cap), ("map_cap", map_cap)):
+        if value is None:
+            continue
+        if int(value) != value or not CAP_MIN <= value <= CAP_MAX or value % CAP_MIN:
+            raise ValueError(
+                f"{key}: a multiple of {CAP_MIN} from {CAP_MIN} to {CAP_MAX} texels, not {value!r}"
+            )
+        s = replace(s, **{key: int(value)})
     return s
 
 

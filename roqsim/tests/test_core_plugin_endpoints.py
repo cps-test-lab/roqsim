@@ -12,6 +12,7 @@ from roqsim.plugins.contact_location import ContactLocationPlugin
 from roqsim.plugins.contact_monitor import ContactMonitorPlugin
 from roqsim.plugins.energy_monitor import EnergyMonitorPlugin
 from roqsim.plugins.joint_state_publisher import JointStatePublisherPlugin
+from roqsim.plugins.link_tf import LinkTfPlugin
 from roqsim.plugins.model_override import ModelOverridePlugin
 from roqsim.plugins.pose_publisher import PosePublisherPlugin
 from roqsim.plugins.spawn_model import SpawnModelPlugin
@@ -28,6 +29,7 @@ EXPECTED = {
     ContactMonitorPlugin: {"contact": ("out", "ContactReport")},
     EnergyMonitorPlugin: {"battery": ("out", "EnergyReport")},
     JointStatePublisherPlugin: {"joint_states": ("out", "JointState")},
+    LinkTfPlugin: {"links": ("out", "Transforms")},
     ModelOverridePlugin: {
         "override": ("command", None),
         "override_state": ("out", "OverrideReport"),
