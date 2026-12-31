@@ -8,7 +8,8 @@
                 [--blender PATH] [--work DIR] [--dry-run] [--set key=value ...]
 
 The world names how it is baked: its ``baked_lighting`` component (``quality``, ``texels_per_m``,
-``samples``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``, ``max_mb``, ``path``).
+``samples``, ``shrink_unseen``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``,
+``max_mb``, ``path``).
 This command loads the world exactly as ``roqsim sim`` does, takes from that component the world as it
 loads (its export, lights and fingerprint, :mod:`roqsim.bake.analysis`), hands it to Blender
 (:mod:`roqsim.bake.blender_bake`, ``--jobs`` processes side by side, largest first) and writes the bake
@@ -65,9 +66,11 @@ from PIL import Image
 
 from .. import exit_status
 from . import fingerprint as fp
+from . import islands
 from .analysis import Analysis
 from .compose import rasterize
-from .settings import FORMAT_VERSION, SHELL_P95
+from .export import separate_sheets
+from .settings import CAP_MAX, FORMAT_VERSION, SHELL_P95
 from .store import (
     INDIRECT_DIVISOR,
     LUMA,
@@ -128,6 +131,26 @@ def blender_script() -> str:
 # -- the work directory -----------------------------------------------------------------------------
 
 
+def sheets_apart(entities: dict) -> dict[str, np.ndarray]:
+    """The triangles Blender bakes of each of *entities*: its own, with each geom's coincident,
+    opposite triangles pushed apart (:func:`roqsim.bake.export.separate_sheets`), so each side of a
+    sheet is lit as itself. A geom is taken whole, across the entities its triangles lie in: a
+    two-sided floor's top goes to the floor's light map and its underside to the shell's. The
+    world's visual meshes keep the triangles where they are."""
+    pos = {name: np.array(ent.pos, float) for name, ent in entities.items()}
+    parts: dict[int, list] = {}
+    for name, ent in entities.items():
+        for g in np.unique(ent.geom):
+            parts.setdefault(int(g), []).append((name, np.flatnonzero(ent.geom == g)))
+    for pieces in parts.values():
+        moved = separate_sheets(np.concatenate([pos[n][rows] for n, rows in pieces]))
+        at = 0
+        for n, rows in pieces:
+            pos[n][rows] = moved[at : at + len(rows)]
+            at += len(rows)
+    return pos
+
+
 def write_work(analysis: Analysis, work: Path) -> None:
     """What Blender reads (see :mod:`roqsim.bake.blender_bake`)."""
     export = analysis.export
@@ -145,12 +168,13 @@ def write_work(analysis: Analysis, work: Path) -> None:
             entry["texture_file"] = name
         materials.append(entry)
     entities = {}
+    apart = sheets_apart(export.entities)
     for name, ent in export.entities.items():
         uv1 = ent.uv1.copy()
         uv1[..., 1] = 1.0 - uv1[..., 1]
         np.savez_compressed(
             work / "entities" / f"{name}.npz",
-            pos=ent.pos.astype(np.float32),
+            pos=apart[name].astype(np.float32),
             nrm=ent.nrm.astype(np.float32),
             uv1=uv1.astype(np.float32),
             mat=ent.mat,
@@ -187,6 +211,7 @@ def write_work(analysis: Analysis, work: Path) -> None:
         "emitters": sources if export.emitters else [],
         "light": light,
         "settings": analysis.settings.as_record(),
+        "cap_max": CAP_MAX,  # the largest cap a world may set: a map at it has no larger to take
     }
     (work / "manifest.json").write_text(json.dumps(manifest, indent=1))
 
@@ -527,6 +552,17 @@ def choose_sides(light, back, uv, size, outward=None) -> tuple[np.ndarray, np.nd
     return flip, side
 
 
+def keeps_front(analysis: Analysis, ent) -> np.ndarray:
+    """Per triangle of *ent*, whether it keeps its front whatever its back sees: a primitive's
+    (:func:`primitive_triangles`), and on a map that is not a prop's, every triangle but those of a
+    geom drawn from both sides -- a wall sharing a shell map with a sheet stays single-sided."""
+    keep = primitive_triangles(analysis, ent)
+    if ent.cls != "props":
+        both = np.array([g.double_sided for g in analysis.export.geoms], bool)[ent.geom]
+        keep = keep | ~both
+    return keep
+
+
 def primitive_triangles(analysis: Analysis, ent) -> np.ndarray:
     """Per triangle of *ent*, whether it belongs to a primitive geom (a box, a cylinder, ...), whose
     triangles :mod:`.export` winds to face out; only a mesh's winding is not known."""
@@ -573,14 +609,25 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
         }
         if ent.two_sided:
             back = _load(passes, name, "light_back")
-            flip, side = choose_sides(
-                light, back, uv, light.shape[0], primitive_triangles(analysis, ent)
-            )
+            flip, side = choose_sides(light, back, uv, light.shape[0], keeps_front(analysis, ent))
             for k in ("light", "direct", "ao"):
                 b = _load(passes, name, f"{k}_back")
                 m[k] = np.where(side[..., None], b, m[k])
             m["normal"] = np.where(side[..., None], 1.0 - m["normal"], m["normal"])
             m["flip"] = flip
+        # A face holding no baked texel (narrower than one) takes its neighbours' (islands.py).
+        normal_map = np.asarray(_load(passes, name, "normal"), np.float32)
+        m["uv"], lent_by = islands.borrow_texels(
+            m["uv"], ent.pos, ent.geom, normal_map, np.asarray(ent.nrm, float).mean(1)
+        )
+        lends = lent_by >= 0
+        m["flip"] = np.asarray(m["flip"]).copy()
+        m["flip"][lends] = m["flip"][lent_by[lends]]
+        # A layout taken over already lays its borrowers on their lenders' texels, where they now
+        # stand: the earlier bake's count is theirs, and any newly borrowing face adds to it.
+        done = json.loads((passes / f"{name}.done.json").read_text())
+        earlier = int(done.get("faces_borrowing", 0)) if done.get("uv_reused") else 0
+        m["borrowing"] = int(lends.sum()) + earlier
         raw[name] = m
     exposure = exposure_of(raw)
     files, entries = {}, {}
@@ -595,8 +642,11 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
             flip=m["flip"],
         )
         f, entry = encode_entity(name, maps)
+        entry["size_asked"] = int(export.entities[name].size)  # before its layout grew it
+        entry.update(_layout_terms(analysis, m["class"]))
         entry["class"] = m["class"]
         entry["faces_turned"] = int(m["flip"].sum())
+        entry["faces_borrowing"] = m["borrowing"]
         files.update(f)
         entries[name] = entry
     return files, entries, {"exposure": exposure}
@@ -651,19 +701,41 @@ def estimate_bytes(analysis: Analysis, root: Path) -> tuple[float, float, dict[s
     return low, high, per
 
 
+def _layout_terms(analysis: Analysis, cls: str) -> dict:
+    """What a light map's layout was made for besides its geometry: the size it may grow to and
+    the texels per metre asked."""
+    s = analysis.settings
+    return {
+        "cap": int(s.prop_cap if cls == "props" else s.map_cap),
+        "texels_per_m_asked": float(s.texels_per_m[cls]),
+    }
+
+
 def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
     """Write the old bake's lightmap UVs of every entity whose geometry and size are unchanged, as
     Blender's ``--uv-from`` reads them; the entities they are for."""
     meta = read_meta(root) if root.is_dir() else None
     if not meta or meta.get("format") != FORMAT_VERSION:
         return []
+    if meta.get("settings", {}).get("layout") != analysis.settings.layout:
+        return []  # laid out by an older layout, whose faces may share texels
     old_geoms = meta.get("fingerprint", {}).get("geoms", {})
     cur_geoms = analysis.fingerprint["geoms"]
+    # A shell's layout shrank its unseen faces, or did not: not reused where that changed.
+    old_shrink = meta.get("settings", {}).get("shrink_unseen")
+    shrink_changed = old_shrink != analysis.settings.shrink_unseen
     reused = []
     into.mkdir(parents=True, exist_ok=True)
     for name, ent in analysis.export.entities.items():
         entry = meta.get("entities", {}).get(name)
-        if not entry or entry.get("size") != ent.size:
+        # A map its layout grew is laid out for the size the export asks: reused at the grown one.
+        if not entry or entry.get("size_asked", entry.get("size")) != ent.size:
+            continue
+        if shrink_changed and ent.cls == "shell":
+            continue
+        # Laid out for another cap or density, a layout may have grown otherwise: laid out afresh.
+        terms = _layout_terms(analysis, ent.cls)
+        if any(entry.get(k) != v for k, v in terms.items()):
             continue
         keys = {analysis.export.geoms[int(g)].key for g in np.unique(ent.geom)}
         if keys != {k for k, v in old_geoms.items() if name in v.get("entities", {})}:
@@ -673,6 +745,11 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
             for k in keys
         ):
             continue
+        times = entry.get("times", {})
+        # A map at its cap is judged against what the cap holds of its area: laid out afresh where
+        # its bake did not record it.
+        if times.get("capped") and "texels_per_m_at_cap" not in times:
+            continue
         try:
             maps = read_entity(root, name, entry)
         except Exception:  # noqa: BLE001 - an unreadable old bake is laid out afresh
@@ -680,6 +757,24 @@ def reusable_uvs(analysis: Analysis, root: Path, into: Path) -> list[str]:
         if len(maps.uv) != len(ent.pos):
             continue
         np.save(into / f"{name}.uv2.npy", maps.uv.astype(np.float32))
+        # What the layout reached, said again by the bake that takes it over.
+        carried = {"size": int(entry["size"])}
+        carried.update(
+            {
+                k: times[k]
+                for k in (
+                    "texels_per_m",
+                    "capped",
+                    "texels_per_m_at_cap",
+                    "islands_before_packing",
+                    "faces_overlapping",
+                )
+                if k in times
+            }
+        )
+        if "faces_borrowing" in entry:  # their texels are their lenders' in the layout taken over
+            carried["faces_borrowing"] = int(entry["faces_borrowing"])
+        (into / f"{name}.layout.json").write_text(json.dumps(carried))
         reused.append(name)
     return reused
 
@@ -709,6 +804,19 @@ def bake(
     times = {"analyse_s": round(getattr(plugin, "analysis_seconds", 0.0), 2)}
     if not analysis.export.entities:
         raise BakeRunError("the world has no static, drawn geometry to bake")
+    # Refused before anything is path-traced: a light map Blender bakes, and the search for its
+    # faces' lenders (islands.py) could not then take.
+    vast = [
+        n
+        for n, e in analysis.export.entities.items()
+        if not islands.lenders_searchable(e.pos.mean(1))
+    ]
+    if vast:
+        raise BakeRunError(
+            f"light map(s) {', '.join(sorted(vast))} span more than the search for a narrow face's "
+            f"lender keys at {islands.BORROW_REACH[0] * 1000:g} mm cells (about 1.6 km across): "
+            "bake the world in parts, leaving the far geoms out (exclude:)"
+        )
     # Cycles spreads a pass over a process's threads, and the passes are most of a bake: a few
     # processes of several threads each keep every core busy without one large light map waiting on
     # a single thread.
@@ -745,6 +853,7 @@ def bake(
         )
     t0 = time.perf_counter()
     write_work(analysis, work)
+    old_meta = read_meta(root) if root.is_dir() else None
     reused = reusable_uvs(analysis, root, work / "uv_from")
     times["export_s"] = round(time.perf_counter() - t0, 2)
     if len(todo) < len(names):
@@ -760,7 +869,9 @@ def bake(
         log(
             f"roqsim bake: {len(todo)} light maps in {len(parts)} Blender process(es) "
             f"on the {device.upper()}, {analysis.settings.samples} samples; about "
-            f"{_mb(low)} to {_mb(high)} MB, max_mb {cap / 1e6:g}"
+            f"{_mb(low)} to {_mb(high)} MB, max_mb {cap / 1e6:g}; sky "
+            f"{analysis.light['sky']:g}"
+            + ("" if analysis.light.get("sky_given") else " (the rule's)")
             + (f"; reusing the UV layout of {len(reused)}" if reused else "")
         )
         this_run = {
@@ -812,6 +923,17 @@ def bake(
     per_entity = {
         f.name[: -len(".done.json")]: json.loads(f.read_text()) for f in passes.glob("*.done.json")
     }
+    # What the cap chose is said: a map at its class's cap keeps the density it reached.
+    asked = analysis.settings.texels_per_m
+    for n in names:
+        t = per_entity.get(n, {})
+        if t.get("capped"):
+            cls = analysis.export.entities[n].cls
+            log(
+                f"roqsim bake: {n} reaches {t.get('texels_per_m', 0):g} texels/m of the "
+                f"{asked[cls]:g} asked: its light map is at the {cls} cap ({t['capped']} px, "
+                f"{'prop_cap' if cls == 'props' else 'map_cap'})"
+            )
     t0 = time.perf_counter()
     files, entries, info = finish(analysis, passes)
     times["encode_s"] = round(time.perf_counter() - t0, 2)
@@ -826,6 +948,36 @@ def bake(
     for name, entry in entries.items():
         entry["times"] = per_entity.get(name, {})
     last = state["runs"][-1] if state["runs"] else {"device": device, "jobs": len(parts)}
+    # What the default chose is said, never hidden: the faces laid out at a twentieth, per map.
+    shrunk = {n: int(per_entity.get(n, {}).get("faces_shrunk", 0)) for n in entries}
+    for n in reused:  # a layout taken over keeps the faces its bake shrank
+        old = ((old_meta or {}).get("entities", {}).get(n, {}) or {}).get("times", {})
+        shrunk[n] = int(old["faces_shrunk"]) if "faces_shrunk" in old else None
+    for n, v in shrunk.items():
+        if v is not None:
+            entries[n]["times"] = {**entries[n]["times"], "faces_shrunk": v}
+    unknown = sorted(n for n, v in shrunk.items() if v is None)
+    log(
+        f"roqsim bake: {sum(v for v in shrunk.values() if v)} shell face(s) nothing in the world faces "
+        "laid out at a twentieth of the resolution"
+        + (f", unknown for {', '.join(unknown)} (a layout taken over uncounted)" if unknown else "")
+        + (
+            " (shrink_unseen: true; false keeps them full size, for a world seen from outside)"
+            if analysis.settings.shrink_unseen
+            else " (shrink_unseen: false)"
+        )
+    )
+    borrowing = sum(e.get("faces_borrowing", 0) for e in entries.values())
+    log(
+        f"roqsim bake: {borrowing} face(s) narrower than a texel held none of their own and took "
+        "their neighbours' texels"
+    )
+    # And the texels the bake filled from their neighbours: their sample point lay under a covering.
+    filled = {n: int(per_entity.get(n, {}).get("texels_buried_filled", 0)) for n in entries}
+    log(
+        f"roqsim bake: {sum(filled.values())} texel(s) lay under a covering (a print, a part resting on "
+        "a surface) and took their neighbours' light"
+    )
     meta = bake_meta(
         analysis,
         entries,
@@ -837,6 +989,8 @@ def bake(
             "jobs": last["jobs"],
             "times": times,
             "runs": state["runs"],
+            "faces_shrunk": shrunk,
+            "texels_buried_filled": filled,
         },
     )
     write_bake(root, meta, files)
@@ -852,6 +1006,8 @@ def bake(
         "times": times,
         "runs": len(state["runs"]),
         "uv_reused": reused,
+        "faces_shrunk": shrunk,
+        "texels_buried_filled": filled,
         "digest": meta["digest"],
     }
 

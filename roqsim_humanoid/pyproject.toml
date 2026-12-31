@@ -17,12 +17,12 @@ dependencies = [
     "mujoco>=4.0,<4.1",
     "numpy>=1.24",
     "pyyaml>=6.0",
-    "torch>=2.0,<2.16",      # g1_locomotion TorchScript policy; 2.16 has no torch.jit.load
-    "onnxruntime>=1.16",     # oli_locomotion ONNX walk policy
+    "onnxruntime>=1.16",     # the G1 and Oli policies (roqsim_humanoid.onnx_policy)
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7.0"]
+# onnx builds the small models the policy loader's and the exporter's tests run.
+test = ["pytest>=7.0", "onnx>=1.16"]
 
 # Humanoid controller plugins, registered into the shared roqsim.plugins group. lidar comes from
 # roqsim_sensors (a dependency above) -- unitree_g1's manifest pulls it in by name.
@@ -51,11 +51,11 @@ roqsim_humanoid = [
     "models/LICENSE.*",
     # `roqsim catalog` reports the `<model>.thumb.png` beside each MJCF (`make thumbnails`).
     "models/*.thumb.png",
-    "policy/*.pt",
+    "policy/*.onnx",
     "policy/*.yaml",
     "policy/LICENSE.*",
     "policy/oli/*.onnx",
-    "policy/g1_stand/*.pt",
+    "policy/g1_stand/*.onnx",
     "policy/g1_stand/*.yaml",
     "policy/oli/*.yaml",
     "worlds/*.yaml",

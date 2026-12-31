@@ -1,9 +1,12 @@
 name: ci
 
-# Six jobs. `core` is the PR gate: no ROS, no nav2, ~minutes, and it runs `make ci` -- every check
-# is a make target, so a contributor reproduces CI exactly with one command and the two cannot
-# drift. `ros` carries the heavy integration (colcon build + the nav2 goal test) and is kept
-# separate so a formatting mistake does not wait behind a robot driving to a goal. `osc` runs the
+# `core` is the PR gate: no ROS, no nav2, and it runs `make ci` in parts side by side -- lint, smoke,
+# check and docs in one job, the tests in four (`make test SHARD=I/4`) -- every check a make target,
+# so a contributor reproduces CI with `make ci` and the two cannot drift; `core-gate` carries the
+# check's name and passes only when every part did. `ros` builds ros2_ws and runs its tests (the
+# nav2 goal test among them) and is kept separate so a formatting mistake does not wait behind a
+# robot driving to a goal; each night, and on demand, it runs the whole of `make test` under ROS's
+# Python too, which differs from the one `core` tests with. `osc` runs the
 # tests gated on scenario-execution with it installed; `core` and `ros` stay without it, where those
 # tests must skip. `franka` builds libfranka from source and runs it against the simulated FR3, which
 # needs a C++ toolchain the other jobs do not. `pages` publishes the documentation `make ci` already
@@ -14,6 +17,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+# A pull request's newer push supersedes its running checks. Every push to main, every night's run
+# and every run started by hand is checked in full: each is its own group.
+concurrency:
+  group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # A pull request is below another when an open one's head contains its head. Pushed and merged
@@ -49,20 +61,19 @@ jobs:
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
 
-  # The whole of `make ci` on the runner image GitHub calls latest; on Ubuntu 24.04, whose Python roqsim
-  # keeps supporting, the packages install and every shipped world runs (`make smoke`) -- what an
-  # older interpreter breaks first, in minutes. An image that moves to a newer Ubuntu and Python shows
-  # up as one of the two failing. The latest one keeps the check's name the repository's rules
-  # require, and publishes the docs.
+  # `make ci` but its tests on the runner image GitHub calls latest; on Ubuntu 24.04, whose Python
+  # roqsim keeps supporting, the packages install and every shipped world runs (`make smoke`) -- what
+  # an older interpreter breaks first, in minutes. An image that moves to a newer Ubuntu and Python
+  # shows up as one of the two failing. The latest one publishes the docs.
   core:
-    name: ${{ matrix.os == 'ubuntu-latest' && 'core (lint, tests, smoke, docs)' || format('core (smoke) on {0}', matrix.os) }}
+    name: ${{ matrix.os == 'ubuntu-latest' && 'core (lint, smoke, docs)' || format('core (smoke) on {0}', matrix.os) }}
     needs: stack
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            target: ci
+            target: lint smoke check doc
           - os: ubuntu-24.04
             target: smoke
     runs-on: ${{ matrix.os }}
@@ -85,21 +96,62 @@ jobs:
       - name: Create venv and install packages
         run: make venv
 
-      # lint + test + smoke + check + doc. `make test` skips the ros2_ws suite when ROS is not
-      # sourced, which is exactly right here -- the `ros` job below owns that half.
       # Below another pull request, lint and smoke: the one on top runs the rest over this tree too.
-      - name: make ${{ (needs.stack.outputs.full == 'true' || matrix.target != 'ci') && matrix.target || 'lint smoke' }}
-        run: make ${{ (needs.stack.outputs.full == 'true' || matrix.target != 'ci') && matrix.target || 'lint smoke' }}
+      - name: make ${{ (needs.stack.outputs.full == 'true' || matrix.os != 'ubuntu-latest') && matrix.target || 'lint smoke' }}
+        run: make ${{ (needs.stack.outputs.full == 'true' || matrix.os != 'ubuntu-latest') && matrix.target || 'lint smoke' }}
 
-      # The site is the docs `make ci` just built, from the same run that linted, tested and
-      # scrubbed this commit -- so a published page cannot come from a build that failed. The
-      # artifact is produced on pull requests too, where it is downloadable for review; only the
-      # `pages` job below publishes it, and only from main.
+      # The site is the docs this job just built, from the run that linted and scrubbed this commit;
+      # the `pages` job publishes it only once `core-gate` says the tests passed too, so a published
+      # page cannot come from a build that failed. The artifact is produced on pull requests too,
+      # where it is downloadable for review; only `pages` publishes it, and only from main.
       - name: Package the docs for GitHub Pages
         if: matrix.os == 'ubuntu-latest' && needs.stack.outputs.full == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: build/html
+
+  # `make test` in four parts by file, side by side, on the runner `core` uses; `make test` skips the
+  # ros2_ws suite when ROS is not sourced, which is exactly right here -- the `ros` job owns that half.
+  core-tests:
+    name: core (tests ${{ matrix.shard }}/4)
+    needs: stack
+    if: needs.stack.outputs.full == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The core job's dependencies, for the reasons given there.
+      - name: Install GL libraries, ffmpeg and Tk
+        run: |
+          .github/scripts/apt-install.sh libegl1 libgl1 libosmesa6 ffmpeg python3-tk
+
+      - name: Create venv and install packages
+        run: make venv
+
+      - name: make test SHARD=${{ matrix.shard }}/4
+        run: make test SHARD=${{ matrix.shard }}/4
+
+  # The check the repository's rules require, by its name: it passes only when the core job and
+  # every part of the tests passed, or, below another pull request, when the core job did and the
+  # tests were left to the one on top.
+  core-gate:
+    name: core (lint, tests, smoke, docs)
+    needs: [stack, core, core-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CORE: ${{ needs.core.result }}
+          TESTS: ${{ needs.core-tests.result }}
+          FULL: ${{ needs.stack.outputs.full }}
+        run: |
+          echo "core: $CORE, tests: $TESTS, full: $FULL"
+          [ "$CORE" = success ] || exit 1
+          if [ "$FULL" = true ]; then [ "$TESTS" = success ]; else [ "$TESTS" = skipped ]; fi
 
   ros:
     name: ros (bridge + nav2 integration)
@@ -128,13 +180,14 @@ jobs:
       - name: Create venv and install packages
         run: make venv
 
-      # With ROS sourced, `make test` additionally builds ros2_ws and runs its suites, including the
-      # headless nav2 goal test. That conditional lives in the Makefile, not here.
-      - name: make test (with ROS sourced)
+      # `make test-ros` builds ros2_ws and runs its suites, the headless nav2 goal test among them;
+      # `core-tests` runs the rest. Each night and by hand, `make test` runs the whole of it here,
+      # under ROS's Python.
+      - name: make ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'test' || 'test-ros' }} (with ROS sourced)
         shell: bash
         run: |
           source /opt/ros/jazzy/setup.bash
-          make test
+          make ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'test' || 'test-ros' }}
 
   # scenario-execution is the `[osc]` extra of scenario_execution_roqsim, so `make venv` leaves it out
   # and in `core` and `ros` every test that needs it skips -- which is what those jobs must keep
@@ -190,8 +243,8 @@ jobs:
 
   pages:
     name: pages (publish docs)
-    needs: core
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: core-gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.core-gate.result == 'success'
     runs-on: ubuntu-latest
 
     # Deployments are serialised rather than cancelled: a superseded run that is already writing the

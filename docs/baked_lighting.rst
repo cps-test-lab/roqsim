@@ -33,7 +33,8 @@ on is in `A long bake: progress, failures, going on`_.
 
 **A missing or stale bake does not stop the world.** It loads unbaked, drawn as without the component,
 with a warning that says which -- missing, or stale and what changed (a geom moved, the lights or the
-settings differ) -- and gives the exact ``roqsim bake`` command. The warning is a world condition
+settings differ, the light maps were laid out before faces were kept off shared texels) -- and gives
+the exact ``roqsim bake`` command; a layout from before that is laid out afresh, not reused. The warning is a world condition
 (``SimContext.conditions``, :doc:`architecture` §3): it is in a recording's provenance, in ``roqsim
 render``'s JSON record (``conditions``), in ``roqsim check``'s warnings and in
 ``roqsim_conditions.json`` in the run's output directory, so an image made unbaked can be told from a
@@ -105,8 +106,9 @@ What it costs, measured on a furnished room
 A room of about 45 m² with 30 props: 32 light maps.
 
 - **Bake**, ``default`` preset, on a 20-core desktop CPU (no GPU): about 4.5 minutes from scratch, less
-  when only the lights or the settings changed (the UV layout is reused). An 8-core CPU takes roughly
-  twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
+  when only the lights, the samples or the denoising changed (the UV layout is reused; a change of
+  ``texels_per_m`` or of the quality preset's caps lays the light maps out again). An 8-core CPU
+  takes roughly twice that (estimated). ``quality: high`` is the full-quality bake, meant for a GPU.
 - **A large world**: a furnished building of about 420 light maps takes 30 to 60 minutes on the CPU
   (7 Blender processes, 64 samples). A bake that fails keeps what Blender finished, and running the
   same command again bakes only the rest: 51 missing light maps took 22 minutes, 10 took 2. See
@@ -144,7 +146,13 @@ The keys
        texels_per_m: {}    # over the preset: {shell: 50, floor: 108, props: 400}
        samples: 0          # Cycles samples per texel over the preset's (default 64, high 512)
        denoise: true       # Open Image Denoise (Blender's own)
+       shrink_unseen: true # shell faces nothing in the world faces at a twentieth; false for a
+                           #   world seen from outside
+       prop_cap: 0         # a prop's light map at most this across, texels (0: the preset's,
+                           #   default 512, high 1024); a multiple of 64 up to 4096
+       map_cap: 0          # any other light map at most this across (0: the preset's, 4096)
        lights: auto        # or a list of lights, below
+       sky: 20             # a uniform white sky's radiance, W/(m² sr); left out: the rule's, below
        emitters: []        # [{match: "*/lamp_diffuser", strength_w_m2: 20.0, colour: [...], display_rgba: [...]}]
        exclude: []         # static geoms (glob on the name) left unbaked, lit live
        occluders: [...]    # the moving geoms (globs) whose shadow is baked; see below
@@ -166,6 +174,13 @@ What is baked, what moves
   are not, so adding a robot to a world keeps its bake fresh. ``occluders:`` names them instead. A
   ``<light>`` on what moves (a robot's headlamp) is lit live too: it is not baked and stays when the
   world's lights are replaced by the run-time rig.
+- **Both sides**: a geom drawn from both sides (``roqsim.double_sided``: its mesh holds each face
+  again reverse-wound, as MuJoCo's renderer shows a face from its front only) is baked from both
+  sides, like a prop, each face once: a twin baked as well would share its face's texels. Each face
+  keeps the brighter side, and the baked mesh draws both windings on that one texel, so its two sides
+  show the same light. On a shell or floor map only such a geom's faces may take their back; the
+  rest of the map keeps its front. In the baked world it is drawn by a visual of its own, never a
+  merged mesh, named double-sided as the geom is, so an export takes each face once.
 - **Glass** (a static geom with alpha below 1) is neither: light passes it, and it is drawn as it is.
 - A geom the world no longer has (a ceiling opened by ``ceiling``, ``roqsim render --no-ceiling``) does
   not make the bake stale: the rest is drawn baked, recorded as ``bake_partial``.
@@ -193,9 +208,27 @@ Where the light comes from
    down, and a dim sky: an overcast skylight.
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
-strength. ``lights`` as a list (``type: area|point|spot|sun`` with ``pos``, ``size``, ``dir``,
-``power_w``, ``spot_deg`` or ``strength``) replaces rules 2 and 3. Only the ratio between sources
-matters: one exposure per world puts the shell's lit walls at a fixed level.
+strength. ``lights`` as a list replaces rules 2 and 3. Each light has a ``type``, optionally a
+``name`` and a ``colour`` (linear RGB, no component below 0), and the keys its type reads:
+
+- ``area``: ``pos``, ``size``, ``power_w``; facing down and turned ``yaw_deg`` about its axis, or
+  aimed along ``dir``
+- ``point``: ``pos``, ``power_w``
+- ``spot``: ``pos``, ``dir``, ``spot_deg`` (1 to 180), ``power_w``
+- ``sun``: ``dir``, ``strength``
+
+Each key is checked when the world loads. A key the light's type does not read, and ``yaw_deg``
+beside ``dir``, are refused, naming the light and the key.
+
+``sky`` is a uniform white sky's radiance, in W/(m² sr), a finite number of 0 or more, checked when
+the world loads. Left out, the rule's sky stands: 0.0025 with the default light, 0 with fixtures,
+MJCF lights or a ``lights`` list. A sky lights every face open to it, as an environment's
+dome light does, so faces turned away from the lamps are not left to bounced light alone. Open to all
+of it, a face receives pi times ``sky`` in W/m²; an area light of ``power_w`` P gives about
+P / (pi d²) at d metres under it. The bake says the sky it used, and whether it was the rule's.
+
+Only the ratio between sources matters: one exposure per world puts the shell's lit walls at a fixed
+level.
 
 The bake, renderer-neutral
 --------------------------
@@ -253,5 +286,39 @@ Limits
 - A static geom in a body without a name cannot be found again by the bake (it finds a geom's body by
   name), and a world with baked lighting refuses it, saying to name its body; so are two static geoms
   the bake would name alike.
-- Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again (the
-  UV layout of everything else is reused).
+- A texel is baked at one point. Where that point lies under a covering -- a print 0.1 mm in front of
+  a panel, a sticker, a part resting on a surface -- its light is the darkness there, which none of
+  the surface it stands for shows (the middle of a printed 0). Such a texel is found by a short
+  ambient-occlusion pass (half a texel's reach, at least 0.5 mm: closed to within a tenth) and takes
+  its valid neighbours' light, up to eight texels in. Each bake says how many, in its output and in
+  ``bake.json`` (``texels_buried_filled``).
+- Cycles writes a texel whose centre lies in a face. A face narrower than a texel (a sliver round a
+  hole, a thread's flank, the edge of a print) may hold none, and stand on another surface's texel
+  or on none baked. The bake's normal pass says whose surface a texel is; a face whose middle's
+  texel does not carry its own normal takes the light of the nearest face of its part that does and
+  faces its way, the distance taken between the faces' middles (within 32 mm). ``bake.json`` records
+  how many faces of each light map do (``faces_borrowing``).
+- No two faces share a light-map texel: a hollow part's front and its inside, facing the same way,
+  are laid out apart, or the front would be drawn with the inside's darkness. ``bake.json`` records
+  how many faces were laid out apart (``faces_overlapping``). Two faces share a texel when its centre,
+  where Cycles bakes it, lies in both; a layout that leaves one shared fails the bake, naming the
+  light map.
+- A part modelled as finely as a device's connectors is many small UV islands, whose least sizes and
+  margins take more texels than its area. Its light map then grows past what its area asks until its
+  faces reach three quarters of ``texels_per_m``, up to its class's cap (``prop_cap`` for a prop,
+  ``map_cap`` else, from the quality preset, which a world sets over it). At the cap it keeps the
+  density it reached, and the bake says so, naming the map, the density and the cap. Under half of
+  what it could hold -- ``texels_per_m``, or less where the cap holds less of the map's area -- the
+  bake fails instead, naming the map, the density it holds and the cap: a world raises the cap, or
+  asks for the density it accepts. A large plain prop at its cap by its area alone is so baked.
+  ``bake.json`` records each map's size, the texels per metre reached and, at the cap, the texels
+  per metre the cap holds of its area (``texels_per_m_at_cap``).
+- A shell face whose outward ray meets nothing -- a wall's outside, the ceiling's top -- is laid out at
+  a twentieth of the resolution, as the cameras of a world seen from inside never see it. In a world
+  seen from outside (an object on an open floor) those faces are what the cameras see:
+  ``shrink_unseen: false`` keeps them full size. Every bake says how many faces it shrank, in its
+  output and in ``bake.json`` (``faces_shrunk`` per light map).
+- Moving a static prop makes the bake stale; the world then loads unbaked until it is baked again. A
+  rebake reuses the UV layout of every light map whose geometry is unchanged and that is asked the
+  same size, cap and texels per metre as before, and a shell's only when ``shrink_unseen`` is as
+  before; the others are laid out again.

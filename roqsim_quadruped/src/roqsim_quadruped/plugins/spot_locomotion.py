@@ -150,11 +150,19 @@ def _torchscript_policy(path: str):
     """Load a TorchScript policy as a numpy-in, numpy-out callable.
 
     ``torch`` is imported here rather than with the module, so listing or describing the registered
-    plugins does not load it. One thread: the policy is a small MLP run at 50 Hz, and fanning out
-    across every core oversubscribes the host against MuJoCo's physics thread and any co-running
-    policies or nav stacks.
+    plugins does not load it; it is the optional ``spot`` extra, and its absence fails naming it. One
+    thread: the policy is a small MLP run at 50 Hz, and fanning out across every core oversubscribes
+    the host against MuJoCo's physics thread and any co-running policies or nav stacks.
     """
-    import torch
+    # The one policy not on ONNX: its NVIDIA licence forbids converting it (THIRD_PARTY.md).
+    try:
+        import torch
+    except ImportError as exc:
+        raise RuntimeError(
+            "spot_locomotion: the Spot policy is TorchScript and needs torch below 2.16, the "
+            "optional `spot` extra: pip install 'roqsim_quadruped[spot]' (the CPU wheel is enough: "
+            "--extra-index-url https://download.pytorch.org/whl/cpu)"
+        ) from exc
 
     torch.set_num_threads(1)
     policy = torch.jit.load(path)

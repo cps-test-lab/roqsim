@@ -515,6 +515,20 @@ the mover at its first point until something starts it, so a world can own the t
 identical in every repetition, visible in a campaign's config diff -- while a scenario owns only its
 timing (``entity_navigate_start``).
 
+**Dwell.** ``dwell`` is how long a mover stands at a route point: one number for every point,
+``[lo, hi]`` for a random pause at every point drawn from the run's seed, or one entry per route
+point, the mover's start first (``[3, 0, 0]`` on a route of two goals). On a route of one goal,
+two bare numbers are read as ``[lo, hi]`` for every point, so its per-point list is nested:
+``[[3, 3], [0, 0]]``. The start's entry is a wait before the mover sets off, once a run, counted
+from its route's first tick (after ``start_route`` with ``autostart: false``), in every route mode
+and tracker, on its route or steered by a model. On a looping route it is also the dwell on coming
+back to the start, so a ``0`` there removes both; to set off at once and still pause on coming
+back, end the route at the start and dwell there: ``goals: [A, start]``, ``dwell: [0, 2, 2]``. That
+is for ``tracker: waypoint``: ``pure_pursuit`` slows to a stop short of a goal the next leg starts
+from, and may never pass it. A route that gives the start again as its first goal has two entries
+for it, and stands out both. With no goals the start is the route's one goal and its dwell is stood
+once. A route sent to the mover, and the configured one it resumes afterwards, start with no wait.
+
 **A goal the planner cannot reach ends the route as failed**, where the mover stands: it is never
 driven along a straight leg through the wall the planner could not get round. A goal given up on
 after ``recovery.max_recovery`` attempts is skipped, and the route reports that when it ends. Either
@@ -892,15 +906,39 @@ merely re-planned would return the same path and drive into the same obstacle fo
 deliberately not a costmap: a handful of discs, stamped onto a copy of the raster at plan time and
 nowhere else. A thing crossing its way is not remembered: it is passing, and the mover waits for it
 rather than going round where it happened to be. ``recovery`` is separate again, for a mover that
-is wedged rather than merely blocked.
+is wedged rather than merely blocked. Standing out a dwell is not being wedged.
 Waiting for traffic is not being wedged: the probe holding a mover, its model holding it back for
 another agent (``AvoidanceModel.holds``: ``orca`` does where another agent rules out what it wants,
-not only a wall), and the probe slowing or holding it to let a crosser go first (``margin``) are all
-waiting. One rule for all of them. Without ``reroute`` a mover that waits never recovers, however
-long it waits: its progress clock is rebased for as long as it waits, as a mover that promised its
-path is never talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
+not only a wall), the probe slowing or holding it to let a crosser go first (``margin``), and a
+mover standing to look along its way before it sets off (below) are all waiting. One rule for
+all of them. Without ``reroute`` a mover that waits never recovers, however long it waits: its
+progress clock is rebased for as long as it waits, as a mover that promised its path is never
+talked into a recovery. ``yield_time`` applies only with ``reroute``: the wait does
 not count toward ``stuck_time`` for that long, after which what it waits for may stand there for
 good and recovery is how it gets round.
+
+A mover that perceives and is steered by a model **looks before it sets off** after its model held
+it or pushed it aside. A model that keeps moving an agent it holds (``AvoidanceModel.drifts_held``:
+``orca``) drifts it, and it faces where it drifts, which can turn its back on what it gave way to
+for longer than ``memory``; neither its model nor its probe gives way to what it does not perceive.
+So once the model lets it go, it goes only along a way that has been in its view for ``reaction``,
+the time a thing there needs to be perceived: a way it has not seen along it turns to on the spot,
+and the time restarts whenever the way leaves the view, as a person turns and looks before stepping
+off. The way is in view when the path its body sweeps is: within ``fov`` of its heading less that
+path's angular half width where it would stand short of a thing (``atan(width / 2 / stop_gap)``, 37
+degrees for a walker). A push aside is the model turning its way more than ``fov`` less that half
+width (38 degrees for a walker) from its route's while something it perceives is within the
+probe's ``lookahead`` plus its width; a wall alone pushes nothing. A way it already sees as it is
+let go, it takes at once, and having gone along it, it goes as before until it is held or pushed
+again: at its corners, with nobody near, it never looks. While a thing it
+perceives comes at it, it does not stand to look: its model answers for it. A look that has gone on
+as long as ``memory`` becomes a hold, said once as a warning and the event ``look_held``; it is a
+wait like the others (above), which ``reroute`` bounds at ``yield_time``, and the mover never walks
+off along a way it has not seen. Only a mover whose output turns it on the spot while it holds does
+so (``NavOutput.turns_in_hold``: the ``walker``); a ``mocap`` or ``drive`` mover, which holds still,
+goes as before, as do a mover on its route, one steered by ``give_way``, which holds a held agent
+still, and one backing off in a recovery. A ``fov`` no wider than that half width would never show
+it a way, and is refused when the world loads.
 
 ``steer`` names the local model, resolved from the ``roqsim_nav.avoidance`` registry -- ORCA is one
 implementation, RVO2's solve ported to Python, walls included. Every mover joins the model whether or not it

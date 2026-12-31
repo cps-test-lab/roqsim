@@ -220,6 +220,14 @@ radians about its footprint centre, as a world's `pose:` reads its `yaw`). Textu
 `physical_size` sets true tile scale (the baker scales the UVs, since MuJoCo ignores `texrepeat` on
 a UV'd mesh).
 
+**Both sides.** MuJoCo's renderer shows a face from its front only. An object marked `double_sided`
+(by `usd-to-scene`, from USD's `doubleSided`) keeps one geom whose mesh holds each face twice: as the
+source has it, then wound the other way with its normal turned round. It stays one object to every
+reader (a segmentation camera gives it one label, a coverage estimate counts it once) and collides
+by its hull as before. The model text element `roqsim:double_sided` names such geoms
+(`roqsim.double_sided`), so the bake and the glTF export take each face once. The object's mesh
+must be an OBJ with a normal at every face corner, its polygons flat and convex. `--single-sided` draws such objects from their front only.
+
 **Collision** is convex per object by default (`collision: convex`); walls/columns/doors are near-convex
 so their hulls are exact, a concave prop collides as its filled hull. `collision: none` makes the scene
 visual/lidar-only (only the ground plane is solid); `collide: false` on an object in `scene.json` opts
@@ -227,15 +235,34 @@ one prim out.
 
 ## Importing another USD
 
-Stage 1 runs inside a **Blender 4.x** that ships a USD importer. The command finds Blender on `PATH`
+Stage 1 runs inside a **Blender 4.1 or later** that ships a USD importer. The command finds Blender on `PATH`
 and runs the tool inside it, so the incantation is not yours to remember:
 
 ```
-roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name> [--unit-scale 0.01]
+roqsim scenes usd-to-scene <input.usd> src/roqsim_scenes/scenes/<name> <name>
 ```
 
-IsaacSim authors in centimetres, so `--unit-scale 0.01` converts to metres. Then bake with
-`roqsim scenes scene-to-mjcf --scene <name>`. See `THIRD_PARTY.md` for the depot import's provenance.
+The stage's `metersPerUnit` scales it to metres; a stage that does not author one is in centimetres,
+USD's fallback. `--unit-scale` overrides the stage. A mesh whose faces are
+bound to several materials becomes one object per material, split by the stage's `materialBind`
+subsets (a face in none takes the mesh's own binding; subsets claiming one face are listed under
+`overlapping_subsets`). A gprim such as a `Cube` or a `Plane` becomes an object as a mesh does
+when the running Blender makes a mesh of it; one it does not is listed under `not_imported`. Materials are told apart by prim path, and a colour is read where its input's
+connections lead; one a texture computes takes grey. A material whose surface is an MDL shader cannot
+be carried: its objects take `--material-rgba NAME=R,G,B[,A]` when given (a name or path the stage
+does not hold is an error), else the shader's own diffuse colour input, else grey, and the import
+names each such material and its stand-in. An object carries the `metallic` and `roughness` its
+material authors (a `UsdPreviewSurface`'s, or an `OmniSurface` or `OmniPBR` shader's own inputs),
+or those `--material-pbr NAME=METALLIC,ROUGHNESS` states; `scene-to-mjcf` puts them on its MuJoCo
+material, which the Filament renderer and a glTF export draw and the classic renderer does not.
+A mirrored mesh keeps its faces wound with their normals.
+Prims the stage does not draw (invisible, guide, proxy) are skipped and listed under `hidden` in
+`scene.json`, and so are prims scaled to nothing, under `collapsed`. A `PointInstancer` is not
+imported; `scene.json` names it with its instance count, under `point_instancers`. An animated stage
+is read at its start time code, or at time 0 where it authors none. A mesh the stage marks
+`doubleSided` gives objects marked `double_sided`, which `scene-to-mjcf` draws from both sides. Then
+bake with `roqsim scenes scene-to-mjcf --scene <name>`.
+See `THIRD_PARTY.md` for the depot import's provenance.
 
 ### The cluttered variant
 
@@ -385,7 +412,8 @@ other generated room inherits. It is authored, so a rebake reads it and never ov
 `materials` entry takes `texture` / `rgba` / `physical_size` / `reflectance` / `emission` (what
 keeps a soffit, which faces away from every lamp below it, from rendering near-black) / `specular`
 and `shininess` (0 to 1, MuJoCo's 0.5 when left out: lower them for a matt wall that otherwise
-glares round its openings). The
+glares round its openings) / `metallic` and `roughness` (0 to 1, unset when left out: drawn by the
+Filament renderer and a glTF export, not by MuJoCo's classic renderer). The
 `light` block's `castshadow: false` turns off the overhead lamp's shadows, which stand metres wide
 round each prop when it hangs low under a ceiling. The bake
 refuses a key it does not read, at the top level and inside `floor`, `light` and each material, with

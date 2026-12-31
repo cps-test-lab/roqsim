@@ -54,8 +54,13 @@ schema)::
       quality: default      # default (sized for a CPU) | high (full quality, for a GPU; > 5 MB)
       texels_per_m: {}      # light-map resolution per class, over the preset: {shell, floor, props}
       samples: 0            # Cycles samples per texel, over the preset (0: the preset's)
+      shrink_unseen: true   # a shell face nothing in the world sees is laid out at a twentieth
+      prop_cap: 0           # the most a prop's light map may be across, texels (0: the preset's)
+      map_cap: 0            # the most any other light map may be across, texels (0: the preset's)
       denoise: true         # Open Image Denoise over the passes
       lights: auto          # auto (fixtures, else MJCF lights, else the default) | a list of lights
+      sky: 20               # a uniform white sky's radiance, W/(m² sr), lighting every face open
+                            #   to it; left out: the rule's (0.0025 with the default light, else 0)
       emitters: []          # lamps no material declares: [{match: glob, strength_w_m2: 20.0}]
       exclude: []           # static geoms (glob on the name) left unbaked, lit live
       occluders: null       # the moving geoms (globs) whose shadow is baked; when not set, what
@@ -101,7 +106,36 @@ class BakedLightingPlugin(Plugin):
             int, default=0, minimum=0, doc="Cycles samples per texel (0: the preset's)"
         ),
         "denoise": Field(bool, default=True, doc="Open Image Denoise over the passes"),
+        "shrink_unseen": Field(
+            bool,
+            default=True,
+            doc="lay out shell faces nothing in the world faces at a twentieth (a world seen from "
+            "inside); false for one seen from outside",
+        ),
+        "prop_cap": Field(
+            int,
+            default=0,
+            minimum=0,
+            unit="texels",
+            doc="the most a prop's light map may be across (0: the preset's); a map at its cap "
+            "under half the asked texels per metre fails the bake",
+        ),
+        "map_cap": Field(
+            int,
+            default=0,
+            minimum=0,
+            unit="texels",
+            doc="the most any other light map may be across (0: the preset's); a shell larger "
+            "is split",
+        ),
         "lights": Field((str, list), default="auto", doc="auto, or a list of lights"),
+        "sky": Field(
+            float,
+            default=None,
+            minimum=0.0,
+            unit="W/(m² sr)",
+            doc="a uniform white sky's radiance (left out: the rule's, 0.0025 with the default light, else 0)",
+        ),
         "emitters": Field(
             list, default=None, doc="lamps no material declares: [{match, strength_w_m2}]"
         ),
@@ -120,9 +154,18 @@ class BakedLightingPlugin(Plugin):
 
     def validate_config(self, config: dict) -> list[str]:
         from ..bake.lights import check_lights
-        from ..bake.settings import CLASSES
+        from ..bake.settings import CAP_MAX, CAP_MIN, CLASSES
 
         errors = []
+        for key in ("prop_cap", "map_cap"):
+            value = config.get(key) or 0
+            if isinstance(value, bool) or not isinstance(value, int):
+                continue  # the schema names its type
+            if value and (value % CAP_MIN or not CAP_MIN <= value <= CAP_MAX):
+                errors.append(
+                    f"{key}: a multiple of {CAP_MIN} from {CAP_MIN} to {CAP_MAX} texels, "
+                    f"or 0 for the preset's; not {value}"
+                )
         lights = config.get("lights", "auto")
         if isinstance(lights, str) and lights != "auto":
             errors.append(f"lights: 'auto' or a list of lights, not {lights!r}")
@@ -147,6 +190,9 @@ class BakedLightingPlugin(Plugin):
             texels_per_m=c.get("texels_per_m") or None,
             samples=c.get("samples") or None,
             denoise=c.get("denoise", True),
+            shrink_unseen=c.get("shrink_unseen", True),
+            prop_cap=c.get("prop_cap") or None,
+            map_cap=c.get("map_cap") or None,
         )
 
     def bake_dir(self, ctx: SimContext) -> Path:
@@ -183,6 +229,7 @@ class BakedLightingPlugin(Plugin):
                 spec,
                 settings,
                 lights=c.get("lights", "auto"),
+                sky=c.get("sky"),
                 emitters=c.get("emitters") or [],
                 exclude=tuple(c.get("exclude") or ()),
                 occluders=tuple(c["occluders"]) if c.get("occluders") is not None else None,

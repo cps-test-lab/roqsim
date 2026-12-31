@@ -8,8 +8,10 @@
 # final --no-deps install layer.
 #
 # Contains every roqsim package in the repository except those container/packages.py excludes for
-# this image: the torch-backed ones (set INCLUDE_TORCH_PKGS=1 for a full non-ROS variant with CPU-only
-# torch), the one that draws on a CUDA GPU, which no image carries, and the scene builder's windows.
+# this image: the quadruped (its Spot policy needs torch and may not be redistributed), any package
+# that requires torch, the one that draws on a CUDA GPU, which no image carries, the scene builder's
+# windows and the Spot SDK. INCLUDE_TORCH_PKGS=1 adds CPU-only torch and those packages but the CUDA one,
+# for a full non-ROS variant.
 
 ARG PYTHON_VERSION=3.12
 
@@ -44,13 +46,14 @@ RUN pip install --no-cache-dir \
         "scipy>=1.11" \
         "requests>=2.25" \
         "opencv-python-headless>=4.6" \
-        "fastmcp>=3.4"
+        "fastmcp>=3.4" \
+        "onnxruntime>=1.16"
 
-# 1b) Optional torch-backed packages for a full non-ROS build. CPU wheel index only (no CUDA);
-#     kept in its own guarded layer so the lean default never pays for it.
+# 1b) Optional CPU-only torch, for the quadruped's Spot policy (TorchScript; its `spot` extra) and any
+#     package that requires torch. CPU wheel index only (no CUDA), below 2.16, which has no
+#     torch.jit.load; kept in its own guarded layer so the lean default never pays for it.
 RUN if [ "${INCLUDE_TORCH_PKGS}" = "1" ]; then \
-        pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu && \
-        pip install --no-cache-dir "onnxruntime>=1.16"; \
+        pip install --no-cache-dir "torch<2.16" --index-url https://download.pytorch.org/whl/cpu; \
     fi
 
 # 2) Volatile layer: our package sources (each dir carries its own pyproject.toml + package data),
@@ -60,9 +63,10 @@ COPY . .
 RUN pip install --no-cache-dir --no-deps $(python container/packages.py lean) && \
     python container/packages.py lean --check
 
-# 3) Optional torch-backed packages for the full non-ROS variant.
-RUN if [ "${INCLUDE_TORCH_PKGS}" = "1" ]; then \
-        pip install --no-cache-dir --no-deps $(python container/packages.py torch); \
+# 3) Optional packages that need torch, for the full non-ROS variant (container/packages.py torch).
+RUN pkgs="$(python container/packages.py torch)" && \
+    if [ "${INCLUDE_TORCH_PKGS}" = "1" ] && [ -n "${pkgs}" ]; then \
+        pip install --no-cache-dir --no-deps ${pkgs}; \
     fi
 
 # 4) Every --no-deps install above trusted the hand-written list in step 1 to already carry what the

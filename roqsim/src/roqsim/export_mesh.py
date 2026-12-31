@@ -63,7 +63,7 @@ from xml.sax.saxutils import escape, quoteattr
 import mujoco
 import numpy as np
 
-from . import exit_status, logging_setup, tessellate
+from . import double_sided, exit_status, logging_setup, tessellate
 from .override_options import (
     add_override_options,
     overrides_from_options,
@@ -233,6 +233,7 @@ class MeshExporter:
         )
         self.skipped: list[str] = []
         self.geoms: list[dict] = []
+        self._sided = double_sided.geoms(model)  # meshes holding their faces twice
         self.materials: list[tuple[str, tuple]] = []
         self._selection = self._select()
         self.frame_id = self._resolve_frame(frame)
@@ -290,7 +291,8 @@ class MeshExporter:
         if gtype == int(mujoco.mjtGeom.mjGEOM_MESH):
             mid = int(model.geom_dataid[gid])
             start, count = int(model.mesh_vertadr[mid]), int(model.mesh_vertnum[mid])
-            fstart, fcount = int(model.mesh_faceadr[mid]), int(model.mesh_facenum[mid])
+            fstart = int(model.mesh_faceadr[mid])
+            fcount = double_sided.front_facenum(model, mid, self._sided)  # each face once
             verts = model.mesh_vert[start : start + count].reshape(-1, 3).astype(float)
             faces = model.mesh_face[fstart : fstart + fcount].reshape(-1, 3).astype(int)
             return verts, faces

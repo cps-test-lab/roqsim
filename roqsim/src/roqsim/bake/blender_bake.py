@@ -15,15 +15,31 @@ the emitters emissive (a face that looks at a surface within 2 cm emits nothing:
 panel), the lights -- and, per entity of ``--entities``:
 
 1. lays out the lightmap UVs (unless ``--uv-from`` has them): Smart UV Project without a margin, a
-   shell face nothing in the world sees (a wall's outside) shrunk to a twentieth, Pack Islands by the
-   islands' outline with four texels between them, then every island under six texels across or
-   three wide scaled up (at most 8 x) and packed again, five rounds at most. Corners of one geom at
-   one place are welded to 10 µm first, so a prop's parts are islands, not its triangles;
+   shell face nothing in the world sees (a wall's outside) shrunk to a twentieth unless
+   ``shrink_unseen`` is off, Pack Islands by the islands' outline with four texels between them,
+   then every island under six texels across or
+   three wide scaled up (at most 8 x) and packed again, five rounds at most. Where the faces then
+   reach less than three quarters of the asked texels per metre (many small islands, whose least
+   sizes and margins take more than their area), it is laid out again on a larger map, up to its
+   class's cap (``prop_cap`` for a prop, ``map_cap`` else). At the cap it keeps the density it
+   reached, and the bake says so, naming the map; under half of what it could hold (the asked
+   density, or less where the cap holds less of its area) the bake fails instead, naming the
+   density it holds and, under the largest cap, the cap to raise. Corners of one geom at one
+   place are welded to 10 µm for the layout alone, so a prop's parts are islands, not its
+   triangles, the layout carried back corner by corner; the scene itself, every entity, the
+   occluders and the emitters, holds every corner at its exact position, welded only where corners
+   coincide, so the light is baked, cast and bounced on the triangles where they are. Faces Smart UV
+   Project laid on top of one another (the front of a hollow part and its inside, facing the same
+   way) are detached from their islands and packed apart, as groups and then each on its own; faces
+   a later packing leaves holding one texel centre (where Cycles bakes a texel) are laid out on their
+   own again, and the bake fails if any texel centre still lies in two faces;
 2. bakes, at the entity's size: Cycles' DIFFUSE pass with DIRECT and INDIRECT and without COLOR (the
    light alone); the DIRECT pass alone (no bounces: cheap), from which the indirect light is the
    difference; AO (1 m); NORMAL (world space). A two-sided entity (a prop) is baked again from the
-   other side of every face. Every light pass is denoised by Open Image Denoise (Blender's own),
-   guided by the normal pass, unless the manifest says not to;
+   other side of every face. A texel whose sample point lies under a covering (a print, a part
+   resting on a surface: a short AO pass of half a texel's reach, at least 0.5 mm, closed to within a
+   tenth) takes its valid neighbours' light. Every light pass is then denoised by Open Image Denoise
+   (Blender's own), guided by the normal pass, unless the manifest says not to;
 3. writes ``OUT/<e>.<pass>.npy`` (float16, rows bottom first), ``OUT/<e>.uv2.npy`` (per triangle
    corner, in the export's order) and, last, ``OUT/<e>.done.json`` (its times, the device, Blender's
    version): an entity without it is not whole, whatever passes of it are there. An entity that
@@ -50,6 +66,21 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+
+def _load_islands():
+    """:mod:`roqsim.bake.islands`, by its path: Blender's Python cannot import roqsim."""
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "roqsim_bake_islands", Path(__file__).with_name("islands.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+islands = _load_islands()
+
 argv = sys.argv[sys.argv.index("--") + 1 :]
 opts = dict(zip(argv[0::2], argv[1::2], strict=True))
 WORK, OUT = Path(opts["--work"]), Path(opts["--out"])
@@ -66,10 +97,18 @@ t_start = time.time()
 #: The least an island spans, and the least it is wide, in texels, once packed; how often small islands
 #: are scaled up and the layout packed again, and the most an island grows in all rounds together.
 MIN_ISLAND, MIN_WIDTH, ISLAND_ROUNDS, MAX_GROWTH = 6.0, 3.0, 5, 8.0
+#: Rounds of laying the faces packing left overlapping out on their own, before the bake fails.
+SETTLE_ROUNDS = 3
 #: Smart UV Project's angle: a prop's islands are its separate parts more than its curvature.
 ANGLE_DEG = 66.0
 #: The distance ambient occlusion looks, in metres.
 AO_DISTANCE = 1.0
+#: A texel is buried where, within half a texel (at least this, in metres), no more than
+#: BURIED_OPEN of its hemisphere is open: it lies under a covering (a print, a sticker, a part resting
+#: on it), and its light is the darkness there, which none of the surface it stands for shows.
+BURIED_MIN_REACH, BURIED_OPEN = 0.5e-3, 0.1
+#: How many texels a buried texel may lie from a valid one to take its light.
+BURIED_ROUNDS = 8
 #: A face of an emitter whose normal meets a surface this near emits nothing.
 EMITTER_BACKING = 0.02
 
@@ -118,6 +157,8 @@ scene.cycles.caustics_refractive = False
 scene.view_settings.view_transform = "Standard"
 world = bpy.data.worlds.new("sky")
 world.use_nodes = True
+# White, so the strength is the sky's radiance: Blender's new world is a 0.05 grey.
+world.node_tree.nodes["Background"].inputs[0].default_value = (1.0, 1.0, 1.0, 1.0)
 world.node_tree.nodes["Background"].inputs[1].default_value = float(man["light"].get("sky", 0.0))
 world.light_settings.distance = AO_DISTANCE
 scene.world = world
@@ -170,16 +211,19 @@ def emission_material(name, colour, strength):
 materials = [make_material(i, s) for i, s in enumerate(man["materials"])]
 
 
-def mesh_object(name, pos, nrm=None, uv1=None, mat=None, part=None, mats=None):
-    """One object from per-corner arrays; corners of one part at one place are welded, normals and
-    UVs stay per corner."""
+def build_mesh(name, pos, nrm=None, uv1=None, mat=None, part=None, mats=None, exact=False):
+    """One mesh from per-corner arrays; corners of one part at one place are welded, normals and
+    UVs stay per corner. The weld is to 10 µm, which a layout needs (a prop turned in the room carries
+    float32 noise past a finer weld, and its parts would fall apart into triangles), or *exact*: only
+    corners at the same position, so every corner keeps its own. The corners are in the arrays'
+    order either way, so a per-corner layer of one fits the other."""
     mats = materials if mats is None else mats
     n = len(pos)
     me = bpy.data.meshes.new(name)
     corners = pos.reshape(-1, 3).astype(np.float64)
     tag = np.repeat(np.asarray(part if part is not None else np.zeros(n), float), 3)[:, None]
-    # To 10 µm: a prop turned in the room carries float32 noise past a finer weld.
-    _, inv = np.unique(np.concatenate([tag, np.round(corners, 5)], 1), axis=0, return_inverse=True)
+    key = corners if exact else np.round(corners, 5)
+    _, inv = np.unique(np.concatenate([tag, key], 1), axis=0, return_inverse=True)
     inv = inv.reshape(n, 3)
     bad = (inv[:, 0] == inv[:, 1]) | (inv[:, 1] == inv[:, 2]) | (inv[:, 0] == inv[:, 2])
     nv = int(inv.max()) + 1 if n else 0
@@ -208,19 +252,57 @@ def mesh_object(name, pos, nrm=None, uv1=None, mat=None, part=None, mats=None):
         if len(me.polygons) != n:
             sys.exit(f"roqsim-bake: {name}: {len(me.polygons)} faces of {n}")
         me.normals_split_custom_set(nrm.reshape(-1, 3).tolist())
-    ob = bpy.data.objects.new(name, me)
+    return me
+
+
+def mesh_object(name, *args, **kw):
+    """An object in the scene holding :func:`build_mesh`'s mesh."""
+    ob = bpy.data.objects.new(name, build_mesh(name, *args, **kw))
     scene.collection.objects.link(ob)
     return ob
 
 
+def entity_arrays(ename):
+    z = np.load(WORK / "entities" / f"{ename}.npz")
+    return z["pos"], z["nrm"], z["uv1"], z["mat"], z["geom"]
+
+
+def laid_out_welded(ename, ob, lay):
+    """Run *lay* (the layout of *ob*) on its entity's corners welded to 10 µm, which a layout needs,
+    then give *ob* back its exact corners, carrying the lightmap layout over corner by corner; returns
+    what *lay* returned and the layout. The scene keeps every corner where it is otherwise: the light
+    is baked, cast and bounced on the triangles where they are."""
+    exact = ob.data
+    ob.data = build_mesh(f"{ename}.weld", *entity_arrays(ename))
+    try:
+        info = lay()
+        uv = uv_array(ob.data.uv_layers["lightmap"]).astype(np.float32)
+    finally:
+        if ob.mode != "OBJECT":
+            # A layout that failed in edit mode: Blender keeps an object's mesh there, so the swap
+            # back would be ignored and the remove below would take the entity out of the scene.
+            bpy.ops.object.mode_set(mode="OBJECT")
+        welded, ob.data = ob.data, exact
+        bpy.data.meshes.remove(welded)
+    lightmap = exact.uv_layers.new(name="lightmap")
+    lightmap.data.foreach_set("uv", uv.ravel())
+    exact.uv_layers.active = lightmap  # the bake writes through the active map, as layout() left it
+    return info, uv
+
+
 objects = {}
 for ename in man["entities"]:
-    z = np.load(WORK / "entities" / f"{ename}.npz")
-    objects[ename] = mesh_object(ename, z["pos"], z["nrm"], z["uv1"], z["mat"], z["geom"])
+    objects[ename] = mesh_object(ename, *entity_arrays(ename), exact=True)
 occ = np.load(WORK / "occluders.npz")["pos"]
 if len(occ):
     grey = make_material(len(materials), {"rgba": [0.6, 0.6, 0.6, 1]})
-    mesh_object("occluders", occ.reshape(-1, 3, 3), mat=np.zeros(len(occ) // 3, int), mats=[grey])
+    mesh_object(
+        "occluders",
+        occ.reshape(-1, 3, 3),
+        mat=np.zeros(len(occ) // 3, int),
+        mats=[grey],
+        exact=True,
+    )
 
 for i, L in enumerate(man["light"]["lights"]):
     t = L["type"]
@@ -286,7 +368,9 @@ if man["emitters"]:
             backed[i] = hit[0] is not None
     mat_index = np.array([keys.index(int(s)) for s in src])
     mat_index[backed] = len(keys)
-    mesh_object("emitters", z["pos"], z["nrm"], mat=mat_index, part=src, mats=emats + [dark])
+    mesh_object(
+        "emitters", z["pos"], z["nrm"], mat=mat_index, part=src, mats=emats + [dark], exact=True
+    )
 timing["scene_s"] = round(time.time() - t_start, 2)
 
 BVH = bvh_of([o for o in scene.objects if o.type == "MESH"])
@@ -410,112 +494,83 @@ def pack(margin):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def uv_islands(vid, uv):
-    """Per triangle, its island: triangles joined where they share a vertex at one UV."""
-    key, parent = {}, list(range(len(vid)))
+def overlapping_faces(ob) -> np.ndarray:
+    """Per face, whether its lightmap UVs overlap another face's (Blender's Select Overlap)."""
+    import bmesh  # noqa: PLC0415
 
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    q = np.round(uv * 2**20).astype(np.int64)
-    for t in range(len(vid)):
-        for k in range(3):
-            kk = (int(vid[t, k]), int(q[t, k, 0]), int(q[t, k, 1]))
-            o = key.setdefault(kk, t)
-            if o != t:
-                ra, rb = find(o), find(t)
-                if ra != rb:
-                    parent[ra] = rb
-    roots = np.array([find(t) for t in range(len(vid))])
-    _, lab = np.unique(roots, return_inverse=True)
-    return lab.ravel()
-
-
-def small_islands(lab, uv, size, skip):
-    area = (
-        np.abs(
-            (uv[:, 1, 0] - uv[:, 0, 0]) * (uv[:, 2, 1] - uv[:, 0, 1])
-            - (uv[:, 2, 0] - uv[:, 0, 0]) * (uv[:, 1, 1] - uv[:, 0, 1])
-        )
-        / 2
-        * size
-        * size
-    )
-    out = {}
-    for isl in np.unique(lab):
-        t = lab == isl
-        if skip[t].all():
-            continue
-        p = uv[t].reshape(-1, 2)
-        span = max(float((p.max(0) - p.min(0)).max()) * size, 1e-3)
-        width = float(area[t].sum()) / span
-        need = max(MIN_ISLAND / span, MIN_WIDTH / max(width, 1e-3))
-        if need > 1.0:
-            out[int(isl)] = need * 1.5
-    return out
-
-
-def layout(name, ob, size, shrink_unseen):
-    me = ob.data
-    uv2 = me.uv_layers.new(name="lightmap")
-    me.uv_layers.active = uv2
     bpy.ops.object.select_all(action="DESELECT")
     ob.select_set(True)
     bpy.context.view_layer.objects.active = ob
-    info = {}
-    if UV_FROM is not None and (UV_FROM / f"{name}.uv2.npy").exists():
-        uv2.data.foreach_set("uv", np.load(UV_FROM / f"{name}.uv2.npy").astype(np.float32).ravel())
-        bpy.ops.object.mode_set(mode="EDIT")
-        bpy.ops.object.mode_set(mode="OBJECT")
-        info["uv_reused"] = True
-        return info
-    unseen = set(unseen_faces(ob)) if shrink_unseen else set()
-    margin = 4.0 / size
+    bpy.context.scene.tool_settings.use_uv_select_sync = False
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    # No margin here: Smart UV Project spends it per island; Pack Islands keeps it.
-    bpy.ops.uv.smart_project(
-        angle_limit=math.radians(ANGLE_DEG),
-        island_margin=0.0,
-        area_weight=0.0,
-        correct_aspect=True,
-        scale_to_bounds=False,
+    bpy.ops.uv.select_all(action="DESELECT")
+    bpy.ops.uv.select_overlap(extend=False)
+    bm = bmesh.from_edit_mesh(ob.data)
+    layer = bm.loops.layers.uv["lightmap"]
+    sel = np.fromiter(
+        (all(loop[layer].select for loop in f.loops) for f in bm.faces), bool, len(bm.faces)
     )
     bpy.ops.object.mode_set(mode="OBJECT")
-    uv2 = me.uv_layers["lightmap"]  # leaving edit mode reallocates the layers
-    check_uv(name, uv2, "smart project")
-    if unseen and len(unseen) < len(me.polygons):
-        data = uv2.data
-        for p in me.polygons:
-            if p.index in unseen:
-                idx = list(p.loop_indices)
-                c = sum((data[i].uv for i in idx), Vector((0, 0))) / len(idx)
-                for i in idx:
-                    data[i].uv = c + (data[i].uv - c) * 0.05
+    return sel
+
+
+def _sharing(ob, size) -> np.ndarray:
+    """Per face, whether it shares a light-map texel with another face at a map of *size*: Blender's
+    Select Overlap finds the candidates, which include overlaps narrower than a texel along an edge,
+    and :func:`islands.shares_texels` keeps those holding a texel centre twice, which Cycles would
+    bake into one texel."""
+    flagged = np.flatnonzero(overlapping_faces(ob))
+    out = np.zeros(len(ob.data.polygons), bool)
+    if len(flagged):
+        uv = uv_array(ob.data.uv_layers["lightmap"])
+        out[flagged] = islands.shares_texels(uv, size, flagged)
+    return out
+
+
+def separate_overlaps(name, ob, cap) -> np.ndarray:
+    """Give every face texels of its own: no two faces may share a light-map texel, or one is baked
+    with the other's light. Smart UV Project puts faces one behind another that face the same way
+    into one island on top of each other (the front of a hollow part and its inside). The faces
+    that overlap are detached from their islands and packed again; those that still overlap, each
+    on its own. Returns, per face, whether it was laid out apart."""
+    me = ob.data
+    first = overlapping_faces(ob)
+    if not first.any():
+        return first
+    for each in (False, True):
+        sel = first if not each else overlapping_faces(ob)
+        if not sel.any():
+            break
+        layer = me.uv_layers["lightmap"]
+        uv = islands.detach(uv_array(layer), np.flatnonzero(sel), each)
+        layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
+        # This packing only places the islands apart; the layout packs them for its map later. Its
+        # margin is four texels of the largest map the layout may make (*cap*): the map's own (a
+        # prop's starts small) taken by every island at once would shrink them below what
+        # single-precision UVs hold.
+        pack(4.0 / cap)
+    return first
+
+
+def _pack_and_grow(me, vid, size, skip, area, unseen_mask):
+    """Pack the islands with four texels between them, then scale up those too small for their
+    texels and pack again, five rounds at most; returns how many were scaled up, and the texels per
+    metre the seen faces reach."""
+    margin = 4.0 / size
     pack(margin)
-    vid = np.empty(len(me.loops), np.int64)
-    me.loops.foreach_get("vertex_index", vid)
-    vid = vid.reshape(-1, 3)
-    skip = np.zeros(len(me.polygons), bool)
-    skip[list(unseen)] = True
-    skip |= np.array([p.area < 1e-6 for p in me.polygons])
     grown, enlarged = {}, 0
     for _ in range(ISLAND_ROUNDS):
         uv2 = me.uv_layers["lightmap"]
         a = uv_array(uv2)
-        lab = uv_islands(vid, a)
-        small = small_islands(lab, a, size, skip)
+        lab = islands.uv_islands(vid, a)
+        small = islands.small_islands(lab, a, size, skip, MIN_ISLAND, MIN_WIDTH)
         small = {i: min(f, MAX_GROWTH / grown.get(i, 1.0)) for i, f in small.items()}
         small = {i: f for i, f in small.items() if f > 1.01}
         if not small:
             break
+        a = islands.grow(lab, a, small)
         for isl, factor in small.items():
-            t = lab == isl
-            c = a[t].reshape(-1, 2).mean(0)
-            a[t] = c + (a[t] - c) * factor
             grown[isl] = grown.get(isl, 1.0) * factor
         enlarged += len(small)
         uv2.data.foreach_set("uv", a.ravel())
@@ -529,12 +584,138 @@ def layout(name, ob, size, shrink_unseen):
         uv2.data.foreach_set("uv", a.astype(np.float32).ravel())
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.object.mode_set(mode="OBJECT")
+    return enlarged, islands.reached_density(
+        uv_array(me.uv_layers["lightmap"]), area, size, ~unseen_mask
+    )
+
+
+#: The most a light map grows in one round of laying out again.
+GROW_STEP = 1.5
+
+
+def layout(name, ob, size, shrink_unseen, texels_per_m, cap):
+    """Lay out *ob*'s lightmap UVs; returns what it did, with the map's ``size``: the export's, or
+    larger where the islands need more at *texels_per_m*, up to *cap* texels across. At the cap it
+    keeps the density it reaches, and says so: the density asked is then more than the cap holds."""
+    me = ob.data
+    uv2 = me.uv_layers.new(name="lightmap")
+    me.uv_layers.active = uv2
+    bpy.ops.object.select_all(action="DESELECT")
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    info = {}
+    if UV_FROM is not None and (UV_FROM / f"{name}.uv2.npy").exists():
+        uv2.data.foreach_set("uv", np.load(UV_FROM / f"{name}.uv2.npy").astype(np.float32).ravel())
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.object.mode_set(mode="OBJECT")
+        info["uv_reused"] = True
+        made = UV_FROM / f"{name}.layout.json"  # its size, and the density and cap it reached
+        carried = json.loads(made.read_text()) if made.exists() else {}
+        info.update(carried)
+        info["size"] = int(carried.get("size", size))
+        return info
+    unseen = set(unseen_faces(ob)) if shrink_unseen else set()
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    # No margin here: Smart UV Project spends it per island; Pack Islands keeps it.
+    bpy.ops.uv.smart_project(
+        angle_limit=math.radians(ANGLE_DEG),
+        island_margin=0.0,
+        area_weight=0.0,
+        correct_aspect=True,
+        scale_to_bounds=False,
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
+    uv2 = me.uv_layers["lightmap"]  # leaving edit mode reallocates the layers
+    check_uv(name, uv2, "smart project")
+    shrunk = len(unseen) if unseen and len(unseen) < len(me.polygons) else 0
+    if shrunk:
+        data = uv2.data
+        for p in me.polygons:
+            if p.index in unseen:
+                idx = list(p.loop_indices)
+                c = sum((data[i].uv for i in idx), Vector((0, 0))) / len(idx)
+                for i in idx:
+                    data[i].uv = c + (data[i].uv - c) * 0.05
+    vid = np.empty(len(me.loops), np.int64)
+    me.loops.foreach_get("vertex_index", vid)
+    vid = vid.reshape(-1, 3)
+    separated = separate_overlaps(name, ob, max(int(cap), size))
+    area = np.empty(len(me.polygons), np.float64)
+    me.polygons.foreach_get("area", area)
+    unseen_mask = np.zeros(len(me.polygons), bool)
+    unseen_mask[list(unseen)] = True
+    # The islands' margins and least sizes take texels of their own: many small islands need more
+    # than their area, and packed into less, every island shrinks under the asked texels per metre.
+    lab = islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"]))
+    shown = np.where(unseen_mask, area * 0.05**2, area)
+    need = islands.needed_side(
+        lab, shown, texels_per_m, MIN_ISLAND * 1.5, 4.0, islands.PACKING_LOSS
+    )
+    info["islands_before_packing"] = int(lab.max()) + 1 if len(lab) else 0
+    cap = max(int(cap), size)  # the export never asks more than the cap
+    size = min(cap, max(size, int(math.ceil(need / 64.0) * 64)))
+    base = uv_array(me.uv_layers["lightmap"]).astype(np.float32)
+    skip = unseen_mask | (area < 1e-6)
+    target_tpm = islands.MIN_REACHED * texels_per_m
+    while True:
+        me.uv_layers["lightmap"].data.foreach_set("uv", base.ravel())
+        enlarged, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+        apart = separated.copy()  # the faces laid out apart in the layout this size keeps
+        # Packing islands into one another's hollows leaves a few overlapping: each of those faces
+        # is laid out on its own and the islands packed again as the first time, the small ones
+        # grown and the whole kept in the square.
+        for _ in range(SETTLE_ROUNDS):
+            sharing = _sharing(ob, size)
+            if not sharing.any():
+                break
+            apart |= sharing
+            layer = me.uv_layers["lightmap"]
+            uv = islands.detach(uv_array(layer), np.flatnonzero(sharing), True)
+            layer.data.foreach_set("uv", uv.astype(np.float32).ravel())
+            more, reached = _pack_and_grow(me, vid, size, skip, area, unseen_mask)
+            enlarged += more
+        if reached >= target_tpm:
+            break
+        if size >= cap:
+            info["capped"] = cap
+            # What the cap holds of the map's seen area with no island's margin: under the density
+            # asked for a large prop, whatever its islands.
+            seen = float(area[~skip].sum())
+            info["texels_per_m_at_cap"] = (
+                round(cap / math.sqrt(seen * islands.PACKING_LOSS), 1) if seen > 0 else None
+            )
+            print(
+                f"roqsim-bake: {name}: its {info['islands_before_packing']} UV islands reach "
+                f"{reached:.0f} texels/m of the {texels_per_m:g} asked on its largest light map "
+                f"({cap} px, its class's cap)",
+                flush=True,
+            )
+            break
+        # Packed into too small a square, every island shrank: lay out again on a larger one.
+        # Density does not grow in step with the map (an island's least size is in texels), so a
+        # step is at most GROW_STEP: a larger one overshoots to many times the map needed.
+        want = size * target_tpm / max(reached, 1e-6) * 1.1
+        grown_size = min(max(size * 1.25, want), size * GROW_STEP)
+        size = min(cap, int(math.ceil(grown_size / 64) * 64))
     check_uv(name, me.uv_layers["lightmap"], "packing")
+    left = int(_sharing(ob, size).sum())
+    if left:
+        raise EntityError(
+            f"{left} faces still share a light-map texel with another face after "
+            f"{SETTLE_ROUNDS} rounds of packing; each would be baked with another's light"
+        )
+    # A map with no face of area seen has no density to say (JSON has no infinity).
+    info.update(
+        {"size": size, "texels_per_m": round(reached, 1) if math.isfinite(reached) else None}
+    )
     info.update(
         {
-            "islands": int(uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
+            "islands": int(islands.uv_islands(vid, uv_array(me.uv_layers["lightmap"])).max() + 1),
             "islands_enlarged": enlarged,
+            "faces_overlapping": int(apart.sum()),
             "unseen_faces": len(unseen),
+            "faces_shrunk": shrunk,
         }
     )
     return info
@@ -580,7 +761,10 @@ def flip_normals(ob):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def passes(name, ob, size, suffix=""):
+def passes(name, ob, size, suffix="", texels_per_m=0.0):
+    """Bake *ob*'s passes into OUT; returns their times. The texels buried under a covering take
+    their valid neighbours' light (:func:`islands.fill_buried`), before denoising so that their
+    darkness does not spread; ``t["buried_filled"]`` says how many."""
     t = {}
     out = {}
     t0 = time.time()
@@ -601,6 +785,20 @@ def passes(name, ob, size, suffix=""):
     t0 = time.time()
     out["ao"] = bake_pass(ob, size, "ao", type="AO")
     t["ao" + suffix] = round(time.time() - t0, 2)
+    t0 = time.time()
+    reach = max(BURIED_MIN_REACH, 0.5 / texels_per_m) if texels_per_m > 0 else BURIED_MIN_REACH
+    world.light_settings.distance = reach
+    try:
+        near = bake_pass(ob, size, "ao_near", type="AO")
+    finally:  # the next pass and entity look the full distance, whatever happened here
+        world.light_settings.distance = AO_DISTANCE
+    # A texel the bake wrote (its normal is never zero): the empty space between islands is not
+    # buried, only unused.
+    buried = (near.mean(2) < BURIED_OPEN) & (out["normal"].sum(2) > 0)
+    t["buried_filled" + suffix] = islands.fill_buried(
+        [out["light"], out["direct"], out["ao"]], buried, BURIED_ROUNDS, out["normal"]
+    )
+    t["buried" + suffix] = round(time.time() - t0, 2)
     if SET["denoise"]:
         t0 = time.time()
         for k in ("light", "direct", "ao"):
@@ -626,17 +824,56 @@ def bake_entity(ename):
     spec = man["entities"][ename]
     ob, size = objects[ename], int(spec["size"])
     t0 = time.time()
-    info = layout(ename, ob, size, spec["class"] == "shell")
+    cap_key = "prop_cap" if spec["class"] == "props" else "map_cap"
+    cap = SET[cap_key]
+    info, uv = laid_out_welded(
+        ename,
+        ob,
+        lambda: layout(
+            ename,
+            ob,
+            size,
+            spec["class"] == "shell" and SET.get("shrink_unseen", True),
+            float(SET["texels_per_m"][spec["class"]]),
+            cap,
+        ),
+    )
+    size = info["size"]
+    asked = float(SET["texels_per_m"][spec["class"]])
+    kept = info.get("texels_per_m")
+    # A map at its cap is measured against what the cap holds of its area, where that is less than
+    # asked (a large prop): it fails only for what its islands' margins and least sizes take.
+    holdable = min(asked, info.get("texels_per_m_at_cap") or asked)
+    if info.get("capped") and kept is not None and kept < islands.MIN_KEPT * holdable:
+        holds = islands.density_held(kept)
+        of = (
+            f"{asked:g} asked"
+            if holdable >= asked
+            else f"{holdable:g} the cap holds of its area ({asked:g} asked)"
+        )
+        count = info.get("islands_before_packing")
+        ask = f"ask texels_per_m.{spec['class']} for no more than {holds:g}"
+        way_out = (
+            f"it is the largest light map a bake composes: {ask}"
+            if info["capped"] >= man["cap_max"]
+            else f"raise baked_lighting's {cap_key}, or {ask}"
+        )
+        raise EntityError(
+            f"its light map is at its cap ({cap_key} {info['capped']} px) and its "
+            f"{f'{count} UV islands' if count is not None else 'faces'} reach "
+            f"{kept:g} texels/m of the {of}, under {islands.MIN_KEPT:g} of it: {way_out}"
+        )
     t_uv = round(time.time() - t0, 2)
-    uv = uv_array(ob.data.uv_layers["lightmap"]).astype(np.float32)
     np.save(OUT / f"{ename}.uv2.npy", uv)
-    t = passes(ename, ob, size)
+    tpm = info.get("texels_per_m") or float(SET["texels_per_m"][spec["class"]])
+    t = passes(ename, ob, size, texels_per_m=tpm)
     if spec["two_sided"]:
         flip_normals(ob)
         flipped = ob
-        t.update(passes(ename, ob, size, "_back"))
+        t.update(passes(ename, ob, size, "_back", texels_per_m=tpm))
         flip_normals(ob)
         flipped = None
+    info["texels_buried_filled"] = t.pop("buried_filled", 0) + t.pop("buried_filled_back", 0)
     timing["entities"][ename] = {
         "size": size,
         "uv_s": t_uv,

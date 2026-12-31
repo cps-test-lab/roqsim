@@ -124,7 +124,9 @@ Four resources are declared, spanning the shapes the schema supports:
    **download-only, optional** resource: fetched anonymously from NVIDIA's public bucket, and because it
    is only needed to *run* Spot the fetch is fail-soft — a network error warns and skips instead of
    breaking ``make venv``. ``make venv`` fetches it through this system, and
-   ``python -m roqsim_quadruped.policy.fetch_policy`` is a thin wrapper around the same runner.
+   ``python -m roqsim_quadruped.policy.fetch_policy`` is a thin wrapper around the same runner. The
+   policy is TorchScript, which its licence forbids converting, so running it also takes torch below
+   2.16, ``roqsim_quadruped``'s ``spot`` extra; ``make venv`` installs the CPU build.
 
 The tool venv (``external/.venv-tools/``), the fetched sources and the generated outputs are all in the
 managed ``.gitignore`` block; only the manifest, the runner and the conversion scripts under
@@ -152,9 +154,12 @@ an x86 node and on an arm64 machine (an Apple Silicon laptop, a Graviton/Ampere 
 robot host) with nothing to select by hand:
 
 ``ghcr.io/cps-test-lab/roqsim``
-   The lean core: ROS-free, headless MuJoCo, with every package except ``roqsim_quadruped`` and
-   ``roqsim_humanoid`` (they need torch; build with ``INCLUDE_TORCH_PKGS=1`` to add them),
-   ``roqsim_scene_builder`` and ``roqsim_spot_sdk``. ``ENTRYPOINT`` is the ``roqsim`` command tree, so the image is used the
+   The lean core: ROS-free, headless MuJoCo, with every package except ``roqsim_quadruped``,
+   ``roqsim_render_splat``, ``roqsim_scene_builder`` and ``roqsim_spot_sdk``. It carries no torch:
+   the humanoids' policies run on onnxruntime, and the quadruped is left out because its Spot policy
+   needs torch and may not be redistributed. Build with ``INCLUDE_TORCH_PKGS=1`` to add CPU torch
+   and the quadruped.
+   ``ENTRYPOINT`` is the ``roqsim`` command tree, so the image is used the
    way the CLI is:
 
    .. code-block:: bash

@@ -5,7 +5,8 @@ timing) derived from NVIDIA's Isaac ``Isaac-Velocity-Flat-Spot-v0`` env -- vendo
 runs on exactly the conventions it was trained on.
 
 ``spot_policy.pt`` is the pretrained TorchScript flat-terrain policy. It is **NVIDIA-licensed and not
-redistributable**, so it is *not committed* to this repo (see ``.gitignore``). Fetch it locally with::
+redistributable**, so it is *not committed* to this repo (see ``.gitignore``) and never converted; it
+loads with torch, the optional ``spot`` extra. Fetch it locally with::
 
     python -m roqsim_quadruped.policy.fetch_policy
 

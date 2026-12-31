@@ -13,6 +13,10 @@ A full collection walks every tracked object, and most of them are the modules i
 the first test ends, which live as long as the process. They are frozen out of the collector once,
 after the first test, so a collection costs what the tests left behind; what is alive then is never
 collected (a module imported later, a world a fixture of the first file still holds).
+
+``--shard I/N`` keeps the I-th of N parts of the collected tests, split by file: the files in path
+order, dealt out in turn. Every test of a file stays in one part, as ``--dist loadfile`` keeps it on
+one worker, and the N parts together are the whole run (``make test SHARD=I/N``).
 """
 
 from __future__ import annotations
@@ -85,6 +89,36 @@ def pytest_pycollect_makemodule(module_path, parent):
     module = _NotInstalledWhole.from_parent(parent, path=path)
     module.reason = reason
     return module
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--shard",
+        default=None,
+        metavar="I/N",
+        help="run the I-th of N parts of the collected tests, split by file (1 <= I <= N)",
+    )
+
+
+def _shard(value: str) -> tuple[int, int]:
+    """``I/N`` as ``(I, N)``, refusing anything else by the option's name."""
+    i, sep, n = value.partition("/")
+    if not (sep and i.isdigit() and n.isdigit() and 1 <= int(i) <= int(n)):
+        raise pytest.UsageError(f"--shard wants I/N with 1 <= I <= N, not {value!r}")
+    return int(i), int(n)
+
+
+def pytest_collection_modifyitems(config, items):
+    """Keep the ``--shard`` part of the collected tests, the rest deselected."""
+    value = config.getoption("--shard")
+    if value is None:
+        return
+    i, n = _shard(value)
+    files = sorted({item.path for item in items})
+    mine = {f for k, f in enumerate(files) if k % n == i - 1}
+    if len(mine) < len(files):
+        config.hook.pytest_deselected(items=[item for item in items if item.path not in mine])
+        items[:] = [item for item in items if item.path in mine]
 
 
 @pytest.hookimpl(hookwrapper=True)

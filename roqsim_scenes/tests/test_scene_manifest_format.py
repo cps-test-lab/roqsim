@@ -80,8 +80,25 @@ def test_the_blender_writer_stamps_the_same_pair():
     pair literally; this keeps its literals equal to the shared constants."""
     src = (Path(scene_to_mjcf.__file__).with_name("usd_to_scene.py")).read_text()
     assert re.search(rf'"format": "{re.escape(sm.FORMAT)}"', src)
-    # it writes no key a later version added, so the least version stating it is the first
-    assert re.search(r'"version": 1\b', src) and '"floor"' not in src
+    # it writes no floor, and the least version stating its objects' keys
+    assert '"floor"' not in src
+    for const, key in (("DOUBLE_SIDED", "double_sided"), ("PBR", "pbr_from")):
+        assert re.search(rf"\[MANIFEST_VERSION_{const} for e in entries if \"{key}\" in e\]", src)
+        m = re.search(rf"^MANIFEST_VERSION_{const} = (\d+)$", src, re.M)
+        assert m and int(m.group(1)) == min(
+            v for v, k in sm._OBJECT_KEYS_ADDED_IN.items() if key in k
+        )
+
+
+def test_a_double_sided_object_stamps_version_3_and_an_older_bake_refuses_it(tmp_path, monkeypatch):
+    """A bake that predates double_sided would draw the object from its front only, without a word."""
+    manifest = sm.stamp({"name": "s", "objects": [{"name": "a", "double_sided": True}]})
+    assert manifest["version"] == 3
+    assert sm.stamp({"name": "s", "objects": [{"name": "a"}]})["version"] == 1
+    monkeypatch.setattr(sm, "FORMAT_VERSION", 2)
+    path = _scene(tmp_path, format=sm.FORMAT, version=3)
+    with pytest.raises(ValueError, match="version 3"):
+        _bake(path)
 
 
 def test_every_reader_checks_the_stamp(tmp_path):

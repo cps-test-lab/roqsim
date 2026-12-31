@@ -49,10 +49,10 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .. import presence
+from .. import double_sided, presence
 from . import compose_cache
 from .analysis import Analysis
-from .settings import RIG, fill_direction, rig_light
+from .settings import MAX_TEXTURE, RIG, fill_direction, rig_light
 from .store import (
     BakeError,
     EntityMaps,
@@ -68,9 +68,9 @@ from .store import (
 COMPOSE_THREADS = 8
 #: Texels in a band: an entity's texture larger than this is composed in bands of rows, side by side.
 BAND_TEXELS = 1 << 20
-#: The most a composed texture is finer than its light map, and the largest it may be.
+#: The most a composed texture is finer than its light map (it is at most
+#: :data:`~roqsim.bake.settings.MAX_TEXTURE`).
 MAX_UPSCALE = 8
-MAX_TEXTURE = 4096
 #: Texture detail beyond this (texels per metre) is not carried into a composed texture.
 MAX_DETAIL_PER_M = 512.0
 #: How far (texels) a composed texture's islands are extended into the space between them, so filtering
@@ -606,7 +606,9 @@ def compose(
     merged = set()  # the keys of the geoms drawn in a merged mesh
     for *_, present_geoms in jobs:
         for _gi, rec, _mine in present_geoms:
-            if mergeable[rec.id]:
+            # A double-sided geom keeps a visual of its own, named so (roqsim.double_sided), that
+            # every reader takes each of its faces once from.
+            if mergeable[rec.id] and not rec.double_sided:
                 merged.add(rec.key)
     adds = []
     for ename, *_, present_geoms in jobs:
@@ -747,6 +749,7 @@ def compose(
     # What merges, by the tree it belongs to and material: its triangles in the world's frame. A
     # tree's merged meshes hang on its root body, so hiding the thing (presence) hides them too.
     pooled: dict[tuple[int, str], list] = {}
+    sided: list[str] = []  # the visuals drawn from both sides
     for ename, cur, sub, ci, keep, present_geoms in jobs:
         C, emission, _ = composed[ename]
         pi, x, y = places[ename]
@@ -762,9 +765,8 @@ def compose(
             stats["geoms"] += 1
             if rec.key in merged:
                 root_id = int(analysis.model.body_rootid[analysis.model.geom_bodyid[rec.id]])
-                pooled.setdefault((root_id, tname), []).append(
-                    (cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows], rec)
-                )
+                pool = pooled.setdefault((root_id, tname), [])
+                pool.append((cur.pos[ci[rows]], cur.nrm[ci[rows]], uv, sub.flip[rows], rec))
                 continue
             # Its visual mesh in its body's frame.
             body_id = int(analysis.model.geom_bodyid[rec.id])
@@ -780,7 +782,10 @@ def compose(
                 f"{prefix}_{gname}",
                 tname,
                 *_mesh_arrays(pos, nrm, uv, sub.flip[rows]),
+                twins=rec.double_sided,
             )
+            if rec.double_sided:
+                sided.append(gname)
             drawn_for[gname] = [rec.body, rec.index_in_body]
     for (root_id, tname), parts in sorted(pooled.items()):
         root_name = "world" if root_id == 0 else analysis.model.body(root_id).name
@@ -795,6 +800,7 @@ def compose(
             pos, nrm = (pos - p) @ R, nrm @ R
             body = spec.body(analysis.model.body(root_id).name)
         _add_visual(spec, body, name, name, tname, *_mesh_arrays(pos, nrm, uv, flip))
+    double_sided.record(spec, sided)
     stats["merged"] = {"geoms": len(merged), "meshes": len(pooled)}
     stats["atlas"] = {"pages": [list(dims) for dims in page_dims], "materials": len(materials)}
     for g in replaced.values():
@@ -852,18 +858,32 @@ def _mergeable(model: mujoco.MjModel) -> np.ndarray:
     return welded[model.geom_bodyid] & loose & named[root]
 
 
-def _add_visual(spec, body, gname: str, mname: str, material: str, pos, nrm, uv) -> None:
+def _add_visual(
+    spec, body, gname: str, mname: str, material: str, pos, nrm, uv, twins: bool = False
+) -> None:
     """A visual mesh geom on *body*: per-corner arrays, drawn in the window group, colliding with
-    nothing, throwing no shadow."""
+    nothing, throwing no shadow. With *twins*, its faces and then each again reverse-wound on the
+    same corners and texels, normals turned round, as MuJoCo's renderer shows a face from its front
+    only (:func:`roqsim.double_sided.twinned`)."""
     mesh = spec.add_mesh(name=mname)
     mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
     k = len(pos) * 3
-    mesh.uservert = pos.reshape(-1).tolist()
-    mesh.usernormal = nrm.reshape(-1).tolist()
+    faces = np.arange(k).reshape(-1, 3)
+    corners = pos.reshape(-1, 3)
+    if twins and k < 4:  # MuJoCo wants four vertices at least: one more, used by no face
+        corners = np.concatenate([corners, corners[:1]])
+    mesh.uservert = corners.reshape(-1).tolist()
     mesh.usertexcoord = uv.reshape(-1).tolist()
-    mesh.userface = list(range(k))
-    mesh.userfacenormal = list(range(k))
-    mesh.userfacetexcoord = list(range(k))
+    if twins:
+        mesh.usernormal = np.concatenate([nrm.reshape(-1), -nrm.reshape(-1)]).tolist()
+        mesh.userface = double_sided.twinned(faces).reshape(-1).tolist()
+        mesh.userfacenormal = np.concatenate([faces, faces[:, ::-1] + k]).reshape(-1).tolist()
+        mesh.userfacetexcoord = double_sided.twinned(faces).reshape(-1).tolist()
+    else:
+        mesh.usernormal = nrm.reshape(-1).tolist()
+        mesh.userface = list(range(k))
+        mesh.userfacenormal = list(range(k))
+        mesh.userfacetexcoord = list(range(k))
     visual = body.add_geom(
         name=gname,
         type=mujoco.mjtGeom.mjGEOM_MESH,
