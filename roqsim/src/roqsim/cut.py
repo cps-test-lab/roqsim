@@ -72,8 +72,9 @@ def trim_above_cut(child: mujoco.MjSpec, frame: mujoco.MjsFrame, ctx) -> int:
     at the pose the frame gives it. Each delete is a pass over the child, not over the world, and a
     body that would be left empty -- a panel field's -- is emptied in one: it is deleted and added
     back, empty, in its place, so a field of a thousand panels costs no thousand passes over itself.
-    A child with elements that can refer to a body (an exclude, a sensor, a keyframe) is trimmed
-    geom by geom instead, since deleting a body deletes what refers to it.
+    A body that keeps something, or is not its parent's last, is trimmed geom by geom, each a pass
+    over the child. A child with elements that can refer to a body (an exclude, a sensor, a keyframe) is
+    trimmed so throughout, since deleting a body deletes what refers to it.
 
     *frame* must be a frame on the worldbody of ``ctx.spec``, not nested in another frame and with no
     scale: its pose is then the child's pose in the world. Anything else is refused, since a body's
