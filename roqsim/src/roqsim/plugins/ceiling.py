@@ -84,8 +84,13 @@ class CeilingPlugin(Plugin):
         # Measure world-space geom heights on a throwaway compile of a copy (the only reliable source
         # of mesh bounds before the real compile). A copy, as every plugin that measures mid-build
         # compiles one: compiling the spec itself freezes its name lookup, so `spec.body` and
-        # `spec.site` would miss what later plugins add.
-        model = spec.copy().compile()
+        # `spec.site` would miss what later plugins add. Its identical meshes and textures are
+        # merged first: this runs before the engine merges the world's, and a copy per attached prop
+        # would be parsed, decoded and held here, which is most of a furnished world's peak memory.
+        # Which of two identical meshes a geom points to does not change its bounds.
+        measure = spec.copy()
+        measure.dedup_assets()
+        model = measure.compile()
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
 

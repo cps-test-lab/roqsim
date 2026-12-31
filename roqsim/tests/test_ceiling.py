@@ -316,3 +316,32 @@ def test_keeping_the_ceiling_removes_nothing(tmp_path):
     finally:
         opened.shutdown()
         kept.shutdown()
+
+
+def test_the_measuring_copy_compiles_one_of_each_identical_asset(tmp_path, monkeypatch):
+    """The ceiling measures heights on a compiled copy of the world before the engine merges its
+    duplicate assets; that copy compiles each identical mesh and texture once, however many props
+    carry one."""
+    seen = []
+    compile_ = mujoco.MjSpec.compile
+    build = CeilingPlugin.build
+    measuring = []
+
+    def recording(self, *args, **kwargs):
+        model = compile_(self, *args, **kwargs)
+        if measuring:
+            seen.append((model.nmesh, model.ntex))
+        return model
+
+    def ceiling_build(self, spec, ctx):
+        measuring.append(1)
+        try:
+            build(self, spec, ctx)
+        finally:
+            measuring.clear()
+
+    monkeypatch.setattr(mujoco.MjSpec, "compile", recording)
+    monkeypatch.setattr(CeilingPlugin, "build", ceiling_build)
+    for lamps in (1, 6):
+        _opened(tmp_path, lamps=lamps).shutdown()
+    assert len(seen) == 2 and seen[0] == seen[1]
