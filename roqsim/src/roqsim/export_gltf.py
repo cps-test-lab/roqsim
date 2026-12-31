@@ -37,8 +37,12 @@ value ``q`` -- turning about the axis through the anchor, or sliding along the a
 MuJoCo does.
 
 **The scene's extras** state the contract they are written to, ``format`` (:data:`EXTRAS_FORMAT`)
-and ``version`` (:data:`EXTRAS_VERSION`), with ``initialJoints`` and, for a world with an authored
-``sim.view``, ``view`` (its ``lookat``, ``distance``, ``azimuth`` and ``elevation``).
+and ``version`` (:data:`EXTRAS_VERSION`), with ``initialJoints``, ``sky`` and, for a world with an
+authored ``sim.view``, ``view`` (its ``lookat``, ``distance``, ``azimuth`` and ``elevation``).
+``sky`` is the world's sky (:mod:`roqsim.sky`): ``ambient``, the number its headlight's ambient and
+diffuse and its lights' ambient make; ``radiance``, the uniform white sky in W/(m² sr) that lights an
+open face at the ratio to a lamp every renderer of roqsim keeps; ``backdrop``, the grey MuJoCo draws
+behind the world.
 
 **Geoms.** A drawn geom is an unnamed child node of its body's node, at the geom's pose, holding
 one mesh; its ``extras`` carry ``geom`` (its name, where it has one), ``body`` and ``geom_id``.
@@ -88,7 +92,8 @@ since MuJoCo's own lighting has no physical unit. The node's ``extras`` repeat M
 camera draws and so is no light of the scene. The extension is used, not required: a viewer without
 it draws the scene unlit by the model, with lights of its own.
 
-Left out: the skybox (a viewer brings its own), and collision-only geometry (group 3).
+Left out: the skybox itself (the scene's ``extras.sky`` says what it is), and collision-only
+geometry (group 3).
 """
 
 from __future__ import annotations
@@ -127,6 +132,8 @@ from .scene_source import (
     refuse_options_for_mjcf,
     write_manifest,
 )
+from .sky import SKY_RADIANCE, backdrop_rgb
+from .sky import sky as world_sky
 
 logger = logging.getLogger(__name__)
 
@@ -939,6 +946,13 @@ def export_gltf(
             "diffuse": h.diffuse,
             "specular": h.specular,
         }
+    # The world's sky (roqsim.sky), so a viewer can light with it and draw it behind the scene.
+    s = world_sky(model)
+    doc.gltf["scenes"][0]["extras"]["sky"] = {
+        "ambient": s,
+        "radiance": SKY_RADIANCE * s,
+        "backdrop": backdrop_rgb(s),
+    }
 
     cam = _camera_node(view or {}, model)
     if cam is not None:
