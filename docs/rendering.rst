@@ -183,8 +183,8 @@ of it, over what a face straight under a lamp of ``diffuse`` 1 receives:
      - 3 W/m²
      - pi / 3
 
-The two agree to within 5 %, so neither is corrected. The photometric scale and the ratio are
-:data:`roqsim.sky.LAMP_LUX`, :data:`roqsim.sky.DOME_NITS` and :data:`roqsim.sky.SKY_TO_LAMP`.
+The two ratios, 1 and pi / 3, agree to within 5 %, so neither is corrected. The
+photometric scale and the ratio are :data:`roqsim.sky.LAMP_LUX`, :data:`roqsim.sky.DOME_NITS` and :data:`roqsim.sky.SKY_TO_LAMP`.
 
 What is installed, and what each takes
 --------------------------------------
