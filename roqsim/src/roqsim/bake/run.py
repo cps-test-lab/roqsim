@@ -663,9 +663,10 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
 #: Bytes on disk per light-map texel, at the least and at the most, for a world baked before by no
 #: bake to measure: measured 0.09 (a floor) to 0.21 (a prop) on a furnished room at 64 samples.
 BYTES_PER_TEXEL = (0.08, 0.25)
-#: Bytes on disk per composed texel (``store_composed``), at the most, for a world whose last bake
-#: holds none to measure: about 0.22 measured with a building's baked light on its props, 0.3 with a
-#: smooth made-up light over all of it.
+#: Bytes on disk per composed texel (``store_composed``), at the most as a rule, for a world whose
+#: last bake holds none to measure: about 0.22 measured with a building's baked light on its props,
+#: 0.3 with a smooth made-up light over all of it. A grainy texture takes more; this is only said,
+#: and the encoded bake judged exactly.
 COMPOSED_BYTES_PER_TEXEL = 0.45
 #: How far a world's next bake may differ from its last one's bytes per texel, either way.
 RATE_SLACK = 1.25
