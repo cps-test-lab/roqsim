@@ -860,15 +860,23 @@ def compose(
     # it; the others are composed, or their pages loaded from the user's cache, where they are a
     # function of the same exact inputs (:mod:`.compose_cache`).
     use, why = from_store(jobs, root, meta, export)
+    entry_key = cached = None
+
+    def from_cache():
+        if cache_dir is None:
+            return None, None
+        k = compose_cache.key(root, _constants(), jobs, export.materials, export.textures)
+        return k, compose_cache.load(cache_dir, k)
+
+    if why:  # some are composed whatever the files hold: the cache's pages spare decoding the rest
+        entry_key, cached = from_cache()
     tiles = {}
-    if use:
+    if use and cached is None:
         tiles, unread = _read_stored(root, use)
+        if unread and not why:
+            entry_key, cached = from_cache()
         why.update(unread)
     todo = [job for job in jobs if job[0] not in tiles]
-    entry_key = cached = None
-    if todo and cache_dir is not None:
-        entry_key = compose_cache.key(root, _constants(), jobs, export.materials, export.textures)
-        cached = compose_cache.load(cache_dir, entry_key)
     if cached is not None:
         del tiles
         atlases, saved = cached

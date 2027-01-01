@@ -95,7 +95,7 @@ raised encodes them without baking again (``every light map is in DIR; encoding 
 
 With ``store_composed: true`` the composed textures count too, in the estimate (from each light
 map's size and how much finer its textures make it, at the bytes per composed texel of the world's
-last bake when it holds them, else at 0.02 to 0.45) and in the exact judgement, where a refusal says
+last bake when it holds them, else at up to 0.45, and nothing at the least) and in the exact judgement, where a refusal says
 how much of the bake they are and names the largest files of both kinds. They are composed from the
 encoded light maps after Blender, as a load composes them, so a bake refused for its size composes
 them again from the kept passes once ``max_mb`` is raised, still without Blender.

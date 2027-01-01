@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -1184,43 +1185,71 @@ def _fixed_entity():
     return maps, pos, nrm, uv1, mat, materials, [tex]
 
 
-#: The composition of :func:`_fixed_entity` by :data:`roqsim.bake.compose.COMPOSE_VERSION`.
+#: The composition of :func:`_fixed_entity` by :data:`roqsim.bake.compose.COMPOSE_VERSION`: textured,
+#: so finer than its light map, and plain, at its light map's size. A page each in one picture, the
+#: plain one below.
 COMPOSED_REFERENCE = Path(__file__).parent / "data" / "composed_reference.png"
 #: How the reference is composed again, from ``roqsim/tests``.
 WRITE_REFERENCE = 'python -c "from test_bake_compose import write_composed_reference as w; w()"'
 
 
+def _compose_fixed():
+    """:func:`_fixed_entity` composed textured and plain, each from its light maps as a bake holds
+    them, encoded: ``(the two composed textures in one picture, their emissions, their upscales)``."""
+    from roqsim.bake.compose import compose_entity
+    from roqsim.bake.store import read_entity
+
+    maps, pos, nrm, uv1, mat, materials, textures = _fixed_entity()
+    files, entry = encode_entity("P", maps)
+    with tempfile.TemporaryDirectory() as root:
+        for name, data in files.items():
+            (Path(root) / name).write_bytes(data)
+        maps = read_entity(Path(root), "P", entry)
+    made = [
+        compose_entity(maps, pos, nrm, uv1, m, materials, textures, 1.3)
+        for m in (mat, np.zeros_like(mat))
+    ]
+    width = max(img.shape[1] for img, _, _ in made)
+    picture = np.zeros((sum(img.shape[0] for img, _, _ in made), width, 3), np.uint8)
+    row = 0
+    for img, _, _ in made:
+        picture[row : row + img.shape[0], : img.shape[1]] = img
+        row += img.shape[0]
+    return picture, [e for _, e, _ in made], [info["upscale"] for _, _, info in made]
+
+
 def write_composed_reference() -> None:
-    """Compose :func:`_fixed_entity` and keep it as the reference of this ``COMPOSE_VERSION``."""
+    """Keep :func:`_compose_fixed` as the reference of this ``COMPOSE_VERSION``."""
     from PIL import Image
 
-    from roqsim.bake.compose import COMPOSE_VERSION, compose_entity
+    from roqsim.bake.compose import COMPOSE_VERSION
 
-    img, emission, _ = compose_entity(*_fixed_entity(), exposure=1.3)
+    img, emissions, _ = _compose_fixed()
     Image.fromarray(img).save(COMPOSED_REFERENCE, optimize=True)
     COMPOSED_REFERENCE.with_suffix(".json").write_text(
-        json.dumps({"version": COMPOSE_VERSION, "emission": emission}) + "\n"
+        json.dumps({"version": COMPOSE_VERSION, "emissions": emissions}) + "\n"
     )
 
 
 def test_the_composition_is_its_version_s():
     """A bake's composed textures are read only where this version composed them: the composition of
-    a fixed entity is the one recorded with this version, so a change that moves a texel fails here
-    until :data:`~roqsim.bake.compose.COMPOSE_VERSION` is raised and the reference composed again
+    a fixed entity, from encoded light maps on, textured and plain, is the one recorded with this
+    version, so a change that moves a texel fails here until
+    :data:`~roqsim.bake.compose.COMPOSE_VERSION` is raised and the reference composed again
     (:data:`WRITE_REFERENCE`). Another CPU's float rounding may move a texel by one level; at most
     0.1 % of them may."""
     from PIL import Image
 
-    from roqsim.bake.compose import COMPOSE_VERSION, compose_entity
+    from roqsim.bake.compose import COMPOSE_VERSION
 
-    img, emission, info = compose_entity(*_fixed_entity(), exposure=1.3)
-    assert info["upscale"] > 1  # the texture's detail is in it
+    img, emissions, upscales = _compose_fixed()
+    assert upscales[0] > 1 and upscales[1] == 1  # with a texture's detail, and without
     want = json.loads(COMPOSED_REFERENCE.with_suffix(".json").read_text())
     assert want["version"] == COMPOSE_VERSION, (
         f"COMPOSE_VERSION was raised: compose the reference again ({WRITE_REFERENCE})"
     )
     ref = np.asarray(Image.open(COMPOSED_REFERENCE))
-    assert img.shape == ref.shape and emission == want["emission"], (
+    assert img.shape == ref.shape and emissions == want["emissions"], (
         f"the composition changed: raise COMPOSE_VERSION and compose the reference again "
         f"({WRITE_REFERENCE})"
     )
@@ -1413,6 +1442,28 @@ def test_an_entity_whose_light_map_changed_since_it_was_composed_composes_alone(
     assert stats["composed"]["why"] == {
         "what a light map is composed from changed since the bake": 1
     }
+
+
+def test_a_warm_cache_spares_decoding_the_stored_textures(tmp_path, monkeypatch):
+    """Where one light map is always composed, a second load takes every page from the user's cache
+    and decodes none of the textures the bake holds."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    meta = _store_composed(world, root)
+    del meta["entities"]["P"]["composed"]
+    (root / "bake.json").write_text(json.dumps(meta))
+    first, stats = _loaded_stats(world)
+    assert stats["cache"] == "miss" and stats["composed"]["composed"] == 1
+
+    def decoding(*args, **kwargs):
+        raise AssertionError("decoded a texture the cache holds")
+
+    monkeypatch.setattr(compose_module, "read_composed", decoding)
+    _not_composing(monkeypatch)
+    second, stats = _loaded_stats(world)
+    assert stats["cache"] == "hit" and second == first
 
 
 def test_an_entity_missing_some_geoms_composes_and_the_rest_are_read(tmp_path):

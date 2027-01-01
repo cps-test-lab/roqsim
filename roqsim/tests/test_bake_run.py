@@ -1618,7 +1618,8 @@ def test_a_rebake_without_the_key_removes_the_composed_textures(fake_blender, tm
 
 def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
     """With store_composed the estimate adds each light map's composed texels, at the default rate
-    for a world baked before without them, and at the rate its last bake's took once it has some."""
+    for a world baked before without them -- nothing at the least, as the least refuses a bake -- and
+    at the rate its last bake's took, per class of surface, once it has some."""
     world = write_world(tmp_path, store_composed=True)
     engine, plugin = _plugin(world)
     try:
@@ -1629,59 +1630,47 @@ def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
         export = plugin.analysis.export
         from roqsim.bake.compose import detail_upscale
 
-        texels = sum(
-            float(
+        fine = {
+            n: float(
                 e.size
                 * detail_upscale(e.pos, e.uv1, e.mat, export.materials, export.textures, e.size)
             )
             ** 2
-            for e in export.entities.values()
-        )
-        assert low == pytest.approx(low0 + lo * texels) and high == pytest.approx(
-            high0 + hi * texels
-        )
+            for n, e in export.entities.items()
+        }
+        texels = sum(fine.values())
+        assert lo == 0 and low == low0 and high == pytest.approx(high0 + hi * texels)
         assert sum(per.values()) == pytest.approx(low)
         run.bake(plugin, blender=fake_blender())
         meta = json.loads((root / "bake.json").read_text())
+        # The same world again: each class takes what it took, so the least is that over the slack.
         stored = sum(
             (root / e["composed"]["file"]).stat().st_size for e in meta["entities"].values()
         )
-        rate = stored / sum(float(e["composed"]["size"]) ** 2 for e in meta["entities"].values())
+        assert {n: float(e["composed"]["size"]) ** 2 for n, e in meta["entities"].items()} == fine
         light, _, _ = run.estimate_bytes(plugin.analysis, root)
-        low, high, _ = run.estimate_bytes(plugin.analysis, root, store_composed=True)
-        assert low == pytest.approx(light + rate / run.RATE_SLACK * texels, rel=1e-6)
+        low, _, _ = run.estimate_bytes(plugin.analysis, root, store_composed=True)
+        assert low == pytest.approx(light + stored / run.RATE_SLACK, rel=1e-6)
     finally:
         engine.shutdown()
 
 
-def test_a_plain_texture_much_finer_than_its_light_map_takes_no_less_than_the_estimate():
-    """The estimate's least refuses a bake before Blender, so no light map may take less: a checker
-    texture four times finer than an almost even light is among the cheapest there are."""
-    from roqsim.bake.compose import compose_entity
-    from roqsim.bake.store import EntityMaps, encode_composed
-
-    side, size = 4.0, 256
-    uv = np.array([[[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]]], np.float32) * 0.96 + 0.02
-    pos = np.concatenate([uv * side, np.zeros((2, 3, 1), np.float32)], -1)
-    nrm = np.tile(np.array([0, 0, 1], np.float32), (2, 3, 1))
-    y, x = (np.mgrid[:size, :size] + 0.5) / size
-    light = np.repeat((0.3 + 0.3 * x * y)[..., None], 3, -1).astype(np.float32)
-    small = np.zeros((size // 4, size // 4), np.float32)
-    maps = EntityMaps(light, small, small, uv, np.zeros(2, np.int32), np.zeros(2, bool))
-    checker = (np.indices((1024, 1024)).sum(0) // 128 % 2 * 200 + 20).astype(np.uint8)
-    img, _, info = compose_entity(
-        maps,
-        pos,
-        nrm,
-        uv * 2,
-        np.zeros(2, np.int32),
-        [{"rgba": [1, 1, 1, 1], "texture": 0}],
-        [np.repeat(checker[..., None], 3, -1)],
-        1.0,
-    )
-    assert info["upscale"] >= 4
-    rate = len(encode_composed(img)) / img.shape[0] ** 2
-    assert run.COMPOSED_BYTES_PER_TEXEL[0] <= rate < 0.1
+def test_a_damaged_composed_record_does_not_stop_the_next_bake(fake_blender, tmp_path):
+    """The estimate measures the last bake's composed textures; a record without its size or file
+    measures nothing, and baking again writes it whole."""
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    path = tmp_path / "room.bake" / "bake.json"
+    whole = json.loads(path.read_text())
+    meta = json.loads(path.read_text())
+    first, second, *_ = meta["entities"].values()
+    del first["composed"]["size"], second["composed"]["file"]
+    path.write_text(json.dumps(meta))
+    _bake(world, blender=fake_blender())
+    again = json.loads(path.read_text())["entities"]
+    assert {n: e["composed"] for n, e in again.items()} == {
+        n: e["composed"] for n, e in whole["entities"].items()
+    }
 
 
 def test_compose_only_adds_the_composed_textures_and_leaves_the_light_maps(

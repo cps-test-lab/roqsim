@@ -663,9 +663,9 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
 BYTES_PER_TEXEL = (0.08, 0.25)
 #: Bytes on disk per composed texel (``store_composed``), at the least and at the most, for a world
 #: whose last bake holds none to measure: about 0.22 measured with a building's baked light on its
-#: props, 0.3 with a smooth made-up light over all of it. A plain texture many times finer than its
-#: light map takes the least, so the least is set low: it alone refuses a bake before Blender.
-COMPOSED_BYTES_PER_TEXEL = (0.02, 0.45)
+#: props, 0.3 with a smooth made-up light over all of it. Nothing at the least: a plain texture many
+#: times finer than an even light takes next to nothing, and the least refuses a bake before Blender.
+COMPOSED_BYTES_PER_TEXEL = (0.0, 0.45)
 #: How far a world's next bake may differ from its last one's bytes per texel, either way.
 RATE_SLACK = 1.25
 #: Why the bytes are capped, said with every refusal.
@@ -721,7 +721,7 @@ def estimate_bytes(
     :data:`BYTES_PER_TEXEL` (the samples, the bounces and the denoiser change the rate several times
     over). With *store_composed*, each entity's composed texture counts too: its texels from the light
     map's size and how much finer its textures make it (:func:`roqsim.bake.compose.detail_upscale`),
-    at the bytes per composed texel of the world's last bake when it holds composed textures of the
+    per class of surface at the bytes per composed texel of the world's last bake when it holds composed textures of the
     same settings and :data:`~roqsim.bake.compose.COMPOSE_VERSION` (within :data:`RATE_SLACK`), else
     at :data:`COMPOSED_BYTES_PER_TEXEL`."""
     rates: dict[str, tuple[float, float]] = {}
@@ -751,18 +751,26 @@ def estimate_bytes(
     if store_composed:
         from .compose import COMPOSE_VERSION, detail_upscale
 
-        lo, hi = COMPOSED_BYTES_PER_TEXEL
+        composed: dict[str, tuple[float, float]] = {}
         if same and (meta.get("composed") or {}).get("version") == COMPOSE_VERSION:
-            b = t = 0.0
+            by_class = {}
             for entry in meta.get("entities", {}).values():
-                rec = entry.get("composed")
-                if rec and (Path(root) / rec["file"]).is_file():
-                    b += (Path(root) / rec["file"]).stat().st_size
-                    t += float(rec["size"]) ** 2
-            if t:
-                lo, hi = b / t / RATE_SLACK, b / t * RATE_SLACK
+                rec = entry.get("composed") or {}
+                # A record damaged in bake.json measures nothing; the bake writes it anew.
+                if not rec.get("file") or not rec.get("size"):
+                    continue
+                path = Path(root) / rec["file"]
+                if not path.is_file():
+                    continue
+                acc = by_class.setdefault(entry.get("class", ""), [0.0, 0.0])
+                acc[0] += path.stat().st_size
+                acc[1] += float(rec["size"]) ** 2
+            composed = {
+                c: (b / t / RATE_SLACK, b / t * RATE_SLACK) for c, (b, t) in by_class.items()
+            }
         export = analysis.export
         for name, ent in export.entities.items():
+            lo, hi = composed.get(ent.cls, COMPOSED_BYTES_PER_TEXEL)
             k = detail_upscale(
                 ent.pos, ent.uv1, ent.mat, export.materials, export.textures, ent.size
             )
@@ -1231,7 +1239,8 @@ def main(argv=None) -> int:
         "--compose-only",
         action="store_true",
         help="give the world's fresh bake its composed textures (store_composed: true) from its "
-        "light maps and the world, without Blender; the light maps stay as they are",
+        "light maps and the world, without Blender (its options, --device to --work, are not used); "
+        "the light maps stay as they are",
     )
     add_override_options(parser)
     args = parser.parse_args(argv)
