@@ -36,6 +36,8 @@ import os
 
 import mujoco
 
+from .sky import add_backdrop
+
 #: The mesh geom's name in the generated scene, so a caller can look it up (``model.mesh("prop")``).
 MESH_NAME = "prop"
 
@@ -76,7 +78,8 @@ def color_png(mesh_path: str) -> str | None:
 
 
 def build_mesh_scene(mesh_path: str) -> mujoco.MjModel:
-    """Compile ``mesh_path`` into a scene with a checker floor, a light and the mesh's own texture."""
+    """Compile ``mesh_path`` into a scene with a checker floor, a light, the grey of its sky
+    (:mod:`roqsim.sky`) and the mesh's own texture."""
     spec = mujoco.MjSpec()
     spec.worldbody.add_light(pos=[2, -2, 3], dir=[-1, 1, -2], diffuse=[0.8, 0.8, 0.8])
     spec.add_texture(
@@ -113,4 +116,5 @@ def build_mesh_scene(mesh_path: str) -> mujoco.MjModel:
         geom.material = "prop_color"
     else:
         geom.rgba = [0.8, 0.8, 0.82, 1.0]
+    add_backdrop(spec)
     return spec.compile()

@@ -38,7 +38,8 @@ grey.
 * Its backdrop is a skybox of the sky's grey (:func:`backdrop_rgb`, :func:`add_backdrop`): a white
   face open to a uniform sky has the sky's own radiance, so the backdrop is as bright as a white card
   lit by the sky alone. The worlds roqsim makes carry it; one that wants another backdrop declares
-  its own skybox (a black one for black).
+  its own skybox (a black one for black). It is written with the world: a light with an ambient that
+  a component adds after it counts in the sky and the bake, and leaves the backdrop as it is.
 * The bake lights with a uniform white sky of radiance :data:`SKY_RADIANCE` per unit of the sky,
   occluded as daylight is (:mod:`roqsim.bake.lights`).
 * A physically based renderer draws the sky as a dome light of :data:`DOME_NITS` per unit, which is
@@ -101,15 +102,6 @@ def welded_to_world(body, spec: mujoco.MjSpec) -> bool:
     return True
 
 
-def _light_is_the_worlds(model: mujoco.MjModel, i: int) -> bool:
-    body = int(model.light_bodyid[i])
-    # A mocap body has no joint, so it and what it carries count as welded; it is always a root.
-    return (
-        int(model.body_weldid[body]) == 0
-        and int(model.body_mocapid[int(model.body_rootid[body])]) < 0
-    )
-
-
 def sky(model: mujoco.MjModel) -> float:
     """The sky of a compiled *model*: its headlight's ambient and diffuse (when it is on) and the
     ambient of its active lights fixed to the world, each the mean of its RGB; of a world whose
@@ -121,7 +113,7 @@ def sky(model: mujoco.MjModel) -> float:
     lights = [
         model.light_ambient[i]
         for i in range(model.nlight)
-        if bool(model.light_active[i]) and _light_is_the_worlds(model, i)
+        if bool(model.light_active[i]) and int(model.body_weldid[model.light_bodyid[i]]) == 0
     ]
     return _sum(int(h.active) != 0, h.ambient, h.diffuse, lights)
 

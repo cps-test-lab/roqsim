@@ -57,6 +57,15 @@ def test_a_heightfield_world_has_the_backdrop_of_its_sky():
     engine.shutdown()
 
 
+def test_a_mesh_drawn_alone_has_the_backdrop_of_its_sky(tmp_path):
+    from roqsim.mesh_preview import build_mesh_scene
+
+    obj = tmp_path / "t.obj"
+    obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n")
+    model = build_mesh_scene(str(obj))
+    assert _skybox_texel(model) == pytest.approx([sky(model)] * 3, abs=1 / 255)
+
+
 def _shipped_mjcf_worlds() -> list[str]:
     worlds = set()
     for path in ROOT.glob("*/src/*/worlds/*.yaml"):

@@ -41,9 +41,9 @@ and ``version`` (:data:`EXTRAS_VERSION`), with ``initialJoints``, ``sky`` and, f
 authored ``sim.view``, ``view`` (its ``lookat``, ``distance``, ``azimuth`` and ``elevation``).
 ``sky`` is the world's sky (:mod:`roqsim.sky`): ``ambient``, the number its headlight's ambient and
 diffuse and its lights' ambient make; ``radiance``, the uniform white sky in W/(m² sr) that lights an
-open face at the ratio to a lamp every renderer of roqsim keeps; ``backdrop``, the sky's grey, which
-the worlds roqsim makes draw behind them unless they declare a skybox of their own. A baked world's is the sky it was
-baked with, not the ambient of its run-time lights.
+open face at the ratio to a lamp the bake keeps (:data:`roqsim.sky.SKY_TO_LAMP`); ``backdrop``, the sky's grey, which
+the worlds roqsim makes draw behind them unless they declare a skybox of their own. A baked world's
+is the sky it was baked with, not the ambient of its run-time lights.
 
 **Geoms.** A drawn geom is an unnamed child node of its body's node, at the geom's pose, holding
 one mesh; its ``extras`` carry ``geom`` (its name, where it has one), ``body`` and ``geom_id``.

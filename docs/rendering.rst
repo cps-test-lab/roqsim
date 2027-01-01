@@ -156,6 +156,9 @@ black backdrop declares a black one:
      <texture name="night" type="skybox" builtin="flat" rgb1="0 0 0" rgb2="0 0 0" width="8" height="48"/>
    </asset>
 
+The backdrop is written with the world. A light with an ``ambient`` that a component adds to it afterwards
+counts in the sky, and so in the bake, and leaves the backdrop as it was.
+
 An MJCF written by hand with no skybox draws MuJoCo's black, as any MuJoCo tool draws it.
 
 **One ratio to a lamp.** MuJoCo's classic renderer, the bake and a physically based renderer behind the
@@ -184,7 +187,8 @@ of it, over what a face straight under a lamp of ``diffuse`` 1 receives:
      - pi / 3
 
 The two ratios, 1 and pi / 3, agree to within 5 %, so neither is corrected. The
-photometric scale and the ratio are :data:`roqsim.sky.LAMP_LUX`, :data:`roqsim.sky.DOME_NITS` and :data:`roqsim.sky.SKY_TO_LAMP`.
+photometric scale and the ratio are :data:`roqsim.sky.LAMP_LUX`, :data:`roqsim.sky.DOME_NITS` and
+:data:`roqsim.sky.SKY_TO_LAMP`.
 
 What is installed, and what each takes
 --------------------------------------
