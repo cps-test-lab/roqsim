@@ -83,9 +83,10 @@ def _props() -> list[dict]:
 
 
 def _engine(components: list[dict], sim: dict | None = None) -> Engine:
-    cfg = load_config_from_dict(
-        {"sim": {"timestep": 0.002, **(sim or {})}, "components": components}
-    )
+    """These tests count the contexts and batches of this process, so the service draws here."""
+    sim = {"timestep": 0.002, **(sim or {})}
+    sim["render"] = {"process": False, **sim.get("render", {})}
+    cfg = load_config_from_dict({"sim": sim, "components": components})
     engine = Engine(cfg)
     engine.ctx.seed = 1
     try:

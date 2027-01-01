@@ -66,7 +66,7 @@ def _engine(mode: str, workers: int) -> Engine:
         {
             "sim": {
                 "renderer": f"{__name__}:Recorder",
-                "render": {"mode": mode, "workers": workers},
+                "render": {"mode": mode, "workers": workers, "process": False},
             },
             "components": [{f"{__name__}:Cams": {}}],
         }
