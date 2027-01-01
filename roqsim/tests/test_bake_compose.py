@@ -225,7 +225,11 @@ def test_a_removed_ceiling_draws_the_rest_baked(tmp_path):
 def test_a_robot_in_the_world_keeps_its_bake(tmp_path):
     world = write_world(tmp_path)
     synthetic_bake(world)
-    robot = '<body name="bot" pos="0 1 0.2"><freejoint/><geom name="bot" type="box" size="0.2 0.2 0.1"/></body>'
+    # Its headlamp's ambient is no part of the world's sky, so the bake's light is the same.
+    robot = (
+        '<body name="bot" pos="0 1 0.2"><freejoint/><geom name="bot" type="box" size="0.2 0.2 0.1"/>'
+        '<light name="headlamp" ambient="0.4 0.4 0.4"/></body>'
+    )
     (tmp_path / "room.xml").write_text(room(extra=robot))
     engine = loaded(world)
     try:

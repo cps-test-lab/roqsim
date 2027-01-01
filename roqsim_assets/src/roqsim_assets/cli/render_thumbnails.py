@@ -49,7 +49,7 @@ from roqsim.render import (
 )
 from roqsim.rendering import FrameRenderer
 from roqsim.sky import add_backdrop
-from roqsim.world import FLOOR_RGB1, FLOOR_RGB2
+from roqsim.world import FLOOR_RGB1, FLOOR_RGB2, ROOM_SKY
 
 _SIZE = 480  # square source PNG; the doc pages display it at ~150px.
 
@@ -116,8 +116,9 @@ def _ground_and_light(spec: mujoco.MjSpec) -> None:
         spec.visual.headlight.diffuse = [PREVIEW_HEADLIGHT_DIFFUSE] * 3
         spec.visual.headlight.ambient = [PREVIEW_HEADLIGHT_AMBIENT] * 3
     if grounded:
-        # Its sky's grey behind it, as every world roqsim makes draws (roqsim.sky).
-        add_backdrop(spec)
+        # The room's backdrop, as `roqsim render` of the model keeps it: the preview's own light is
+        # brighter than the room's, and its sky would be white, hiding a white model.
+        add_backdrop(spec, ROOM_SKY)
 
 
 def mounts_devices(model_file: Path) -> bool:

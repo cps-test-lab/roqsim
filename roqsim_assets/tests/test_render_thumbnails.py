@@ -16,7 +16,9 @@ from roqsim import models as M
 from roqsim.config import parse_plugin_entry
 from roqsim.manifest import load_manifest
 from roqsim.registry import resolve_plugin
-from roqsim_assets.cli.render_thumbnails import model_scene, mounts_devices
+from roqsim.sky import sky_of_spec
+from roqsim.world import ROOM_SKY
+from roqsim_assets.cli.render_thumbnails import _ground_and_light, model_scene, mounts_devices
 
 
 def _model_refs():
@@ -59,3 +61,11 @@ def test_the_thumbnail_scene_carries_every_mounted_device(ref):
         assert expected, f"{device} has no bodies to look for"
         missing = expected - bodies
         assert not missing, f"{ref}: mounted {device} ({label}) missing {sorted(missing)}"
+
+
+def test_a_bare_models_thumbnail_has_the_rooms_backdrop_not_its_own_lights_white():
+    spec = mujoco.MjSpec.from_string('<mujoco><worldbody><geom size="0.1"/></worldbody></mujoco>')
+    _ground_and_light(spec)
+    assert sky_of_spec(spec) > 1.0  # the preview's own light would draw white
+    (box,) = [t for t in spec.textures if t.type == mujoco.mjtTexture.mjTEXTURE_SKYBOX]
+    assert list(box.rgb1) == pytest.approx([ROOM_SKY] * 3)

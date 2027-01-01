@@ -128,8 +128,9 @@ A world's sky
 -------------
 
 A world's sky is one number, read from its ambient (:mod:`roqsim.sky`): the headlight's ``ambient``
-and ``diffuse`` (when the headlight is on) and every active light's ``ambient``, each the mean of its
-red, green and blue::
+and ``diffuse`` (when the headlight is on) and the ``ambient`` of every active light fixed to the
+world, each the mean of its red, green and blue. A light on what moves (a robot's headlamp) is no part
+of it::
 
    sky = mean(headlight.ambient) + mean(headlight.diffuse) + sum of mean(light.ambient)
 
@@ -157,7 +158,9 @@ black backdrop declares a black one:
 
 An MJCF written by hand with no skybox draws MuJoCo's black, as any MuJoCo tool draws it.
 
-**One ratio to a lamp, in every renderer.** What a face fully open to the sky receives from one unit
+**One ratio to a lamp.** MuJoCo's classic renderer, the bake and a physically based renderer behind the
+render socket share it; ``filament`` does not: it draws the backdrop, and lights with its own
+environment and intensities, as above. The ratio is what a face fully open to the sky receives from one unit
 of it, over what a face straight under a lamp of ``diffuse`` 1 receives:
 
 .. list-table::

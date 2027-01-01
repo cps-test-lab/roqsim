@@ -45,6 +45,19 @@ def test_a_headlight_that_is_off_counts_nothing():
     assert sky_of_spec(spec) == pytest.approx(0.2)
 
 
+@pytest.mark.parametrize("held_by", ["<freejoint/>", "mocap"])
+def test_a_light_on_what_moves_is_no_part_of_the_sky(held_by):
+    mocap = ' mocap="true"' if held_by == "mocap" else ""
+    joint = "" if mocap else held_by
+    robot = (
+        f'<body name="robot"{mocap}>{joint}<geom size="0.1"/><body name="head"><geom size="0.1"/>'
+        '<light name="headlamp" ambient="0.4 0.4 0.4"/></body></body>'
+    )
+    spec = mujoco.MjSpec.from_string(WORLD.replace("</worldbody>", robot + "</worldbody>"))
+    assert sky_of_spec(spec) == pytest.approx(0.7)
+    assert sky(spec.compile()) == pytest.approx(0.7)
+
+
 def test_mujocos_default_headlight_is_a_sky_of_one_half():
     spec = mujoco.MjSpec.from_string("<mujoco><worldbody/></mujoco>")
     assert sky(spec.compile()) == pytest.approx(0.5)

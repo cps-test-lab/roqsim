@@ -71,6 +71,11 @@ _LIGHT_HEIGHT = 5.0
 #: this room.
 FLOOR_RGB1 = [0.70, 0.71, 0.72]
 FLOOR_RGB2 = [0.60, 0.61, 0.63]
+#: The room's ambient: its headlight's ambient and diffuse, and its ceiling light's ambient.
+_HEADLIGHT_AMBIENT, _HEADLIGHT_DIFFUSE, _LIGHT_AMBIENT = 0.25, 0.30, 0.12
+#: The room's sky (:mod:`roqsim.sky`), whose grey is its backdrop. Public for the same preview, which
+#: relights its model and keeps the room's backdrop behind it.
+ROOM_SKY = _HEADLIGHT_AMBIENT + _HEADLIGHT_DIFFUSE + _LIGHT_AMBIENT
 
 
 def _add_ground_and_light(spec: mujoco.MjSpec, size: float) -> None:
@@ -110,8 +115,8 @@ def _add_ground_and_light(spec: mujoco.MjSpec, size: float) -> None:
     # is what keeps a surface facing away from the ceiling out of the near-black MuJoCo defaults it
     # to. The ceiling light then carries the direction: enough diffuse to model shape and cast a
     # readable contact shadow on top of that fill.
-    spec.visual.headlight.ambient = [0.25, 0.25, 0.25]
-    spec.visual.headlight.diffuse = [0.3, 0.3, 0.3]
+    spec.visual.headlight.ambient = [_HEADLIGHT_AMBIENT] * 3
+    spec.visual.headlight.diffuse = [_HEADLIGHT_DIFFUSE] * 3
     spec.visual.headlight.specular = [0.0, 0.0, 0.0]
 
     # A wide, flat overhead spot rather than MuJoCo's default cone: the default 45-degree cutoff with
@@ -132,7 +137,7 @@ def _add_ground_and_light(spec: mujoco.MjSpec, size: float) -> None:
     light.dir = [0, 0, -1]
     light.cutoff = 70.0
     light.exponent = 0.0
-    light.ambient = [0.12, 0.12, 0.12]
+    light.ambient = [_LIGHT_AMBIENT] * 3
     light.diffuse = [0.48, 0.48, 0.48]
     light.specular = [0.1, 0.1, 0.1]
 

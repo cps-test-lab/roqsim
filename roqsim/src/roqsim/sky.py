@@ -14,7 +14,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""A world's sky: the one number every renderer of roqsim lights and draws its surroundings with.
+"""A world's sky: the one number its renderers light and draw its surroundings with.
 
 **The sky is the ambient.** MuJoCo has no sky light: what lights a face that no lamp reaches is the
 ambient, the headlight's ``ambient`` and every light's own ``ambient``, and the headlight's
@@ -22,7 +22,10 @@ ambient, the headlight's ``ambient`` and every light's own ``ambient``, and the 
 world's sky :math:`s` (:func:`sky`, :func:`sky_of_spec`)::
 
     s = mean(headlight.ambient) + mean(headlight.diffuse)    # when the headlight is on
-      + sum over the active lights of mean(light.ambient)
+      + sum over the world's active lights of mean(light.ambient)
+
+The world's lights are those fixed to it. A light on what moves (a robot's headlamp) is not part of
+the sky, so a robot in a world changes neither its sky nor its bake.
 
 No key of a world sets it: a world changes its sky by changing its ambient. The sky is neutral; a
 coloured ambient still lights MuJoCo's surfaces in its colour, but the backdrop and the bake's sky are
@@ -41,8 +44,10 @@ grey.
 * A physically based renderer draws the sky as a dome light of :data:`DOME_NITS` per unit, which is
   also its backdrop; the exported glTF carries the sky in its scene's ``extras.sky``
   (:mod:`roqsim.export_gltf`).
+* Filament (``sim.renderer: filament``) is the exception: it draws the backdrop, and lights with its
+  own environment and fixed intensities, not by the ratio below.
 
-**The ratio to a lamp** is the one number the renderers share: what a face fully open to the sky
+**The ratio to a lamp** is the one number the others share: what a face fully open to the sky
 receives from one unit of it, over what a face receives straight under a lamp of ``diffuse`` 1.
 A physically based renderer gives roqsim's unit-less light the photometric scale :data:`LAMP_LUX`
 (a lamp) and :data:`DOME_NITS` (the sky): a dome of radiance L gives an open face pi L, so the ratio
@@ -87,31 +92,60 @@ def _sum(head_on: bool, head_ambient, head_diffuse, light_ambients) -> float:
     return s
 
 
+def welded_to_world(body, spec: mujoco.MjSpec) -> bool:
+    """Whether *body* (of *spec*) is welded to the world: no joint and no mocap body on its way there."""
+    while body is not None and body.name != spec.worldbody.name:
+        if len(body.joints) or body.mocap:
+            return False
+        body = body.parent
+    return True
+
+
+def _light_is_the_worlds(model: mujoco.MjModel, i: int) -> bool:
+    body = int(model.light_bodyid[i])
+    # A mocap body has no joint, so it and what it carries count as welded; it is always a root.
+    return (
+        int(model.body_weldid[body]) == 0
+        and int(model.body_mocapid[int(model.body_rootid[body])]) < 0
+    )
+
+
 def sky(model: mujoco.MjModel) -> float:
-    """The sky of a compiled *model*: its headlight's ambient and diffuse (when it is on) and its
-    active lights' ambient, each the mean of its RGB; of a world whose lights were replaced, the sky
-    it had before (:func:`keep_sky`)."""
+    """The sky of a compiled *model*: its headlight's ambient and diffuse (when it is on) and the
+    ambient of its active lights fixed to the world, each the mean of its RGB; of a world whose
+    lights were replaced, the sky it had before (:func:`keep_sky`)."""
     kept = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_NUMERIC, SKY_NUMERIC)
     if kept >= 0:
         return float(model.numeric_data[model.numeric_adr[kept]])
     h = model.vis.headlight
-    lights = [model.light_ambient[i] for i in range(model.nlight) if bool(model.light_active[i])]
+    lights = [
+        model.light_ambient[i]
+        for i in range(model.nlight)
+        if bool(model.light_active[i]) and _light_is_the_worlds(model, i)
+    ]
+    return _sum(int(h.active) != 0, h.ambient, h.diffuse, lights)
+
+
+def sky_of_spec(spec: mujoco.MjSpec) -> float:
+    """The sky of *spec*, uncompiled, as :func:`sky` gives it once compiled: for a generator that
+    would rather not compile a large world to write its backdrop."""
+    for numeric in spec.numerics:
+        if numeric.name == SKY_NUMERIC:
+            return float(numeric.data[0])
+    h = spec.visual.headlight
+    lights = [
+        light.ambient
+        for light in spec.lights
+        if bool(light.active) and welded_to_world(light.parent, spec)
+    ]
     return _sum(int(h.active) != 0, h.ambient, h.diffuse, lights)
 
 
 def keep_sky(spec: mujoco.MjSpec) -> None:
     """Record *spec*'s sky in it, for :func:`sky` to read once its lights are replaced: a baked world
     is drawn with the light of a run-time rig, whose ambient is not the world's."""
-    s = sky_of_spec(spec)
-    spec.add_numeric(name=SKY_NUMERIC, data=[s], size=1)
-
-
-def sky_of_spec(spec: mujoco.MjSpec) -> float:
-    """The sky of *spec*, uncompiled, as :func:`sky` gives it once compiled: for a generator that
-    would rather not compile a large world to write its backdrop."""
-    h = spec.visual.headlight
-    lights = [light.ambient for light in spec.lights if bool(light.active)]
-    return _sum(int(h.active) != 0, h.ambient, h.diffuse, lights)
+    if not any(numeric.name == SKY_NUMERIC for numeric in spec.numerics):
+        spec.add_numeric(name=SKY_NUMERIC, data=[sky_of_spec(spec)], size=1)
 
 
 def backdrop_rgb(s: float) -> list[float]:

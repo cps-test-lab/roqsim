@@ -57,7 +57,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .. import double_sided, presence
-from ..sky import keep_sky
+from ..sky import keep_sky, welded_to_world
 from . import compose_cache
 from .analysis import Analysis
 from .settings import MAX_TEXTURE, RIG, fill_direction, rig_light
@@ -817,7 +817,7 @@ def compose(
         "light": {
             light.name
             for light in spec.lights
-            if light.name and not _welded_to_world(light.parent, spec)
+            if light.name and not welded_to_world(light.parent, spec)
         },
     }
     # The atlas pages and the merged meshes are counted once the textures are composed: every name
@@ -1132,22 +1132,13 @@ def _constants() -> dict:
     }
 
 
-def _welded_to_world(body, spec: mujoco.MjSpec) -> bool:
-    """Whether *body* (of *spec*) is welded to the world: no joint and no mocap body on its way there."""
-    while body is not None and body.name != spec.worldbody.name:
-        if len(body.joints) or body.mocap:
-            return False
-        body = body.parent
-    return True
-
-
 def _rig(spec: mujoco.MjSpec, moving_shadows: bool, prefix: str) -> None:
     """Replace the world's lights by :data:`roqsim.bake.settings.RIG`. A light on what moves (a
     robot's headlamp) is not the world's and stays. The world's sky is kept for what reads it from
     the drawn model (:func:`roqsim.sky.sky`)."""
     keep_sky(spec)
     for light in list(spec.lights):
-        if _welded_to_world(light.parent, spec):
+        if welded_to_world(light.parent, spec):
             spec.delete(light)
     hl = spec.visual.headlight
     hl.active = 0
