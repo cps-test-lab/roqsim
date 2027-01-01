@@ -5,7 +5,7 @@
 """Bake a world's lighting with Blender's Cycles, once, into the world's own files.
 
     roqsim bake <world.yaml|pkg:world> [--device cpu|cuda|optix|hip|metal] [--jobs N]
-                [--blender PATH] [--work DIR] [--dry-run] [--compose-only] [--set key=value ...]
+                [--blender PATH] [--work DIR] [--dry-run | --compose-only] [--set key=value ...]
 
 The world names how it is baked: its ``baked_lighting`` component (``quality``, ``texels_per_m``,
 ``samples``, ``shrink_unseen``, ``denoise``, ``lights``, ``emitters``, ``exclude``, ``occluders``,
@@ -663,8 +663,9 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
 BYTES_PER_TEXEL = (0.08, 0.25)
 #: Bytes on disk per composed texel (``store_composed``), at the least and at the most, for a world
 #: whose last bake holds none to measure: about 0.22 measured with a building's baked light on its
-#: props, 0.3 with a smooth made-up light over all of it.
-COMPOSED_BYTES_PER_TEXEL = (0.1, 0.45)
+#: props, 0.3 with a smooth made-up light over all of it. A plain texture many times finer than its
+#: light map takes the least, so the least is set low: it alone refuses a bake before Blender.
+COMPOSED_BYTES_PER_TEXEL = (0.02, 0.45)
 #: How far a world's next bake may differ from its last one's bytes per texel, either way.
 RATE_SLACK = 1.25
 #: Why the bytes are capped, said with every refusal.
@@ -1222,10 +1223,11 @@ def main(argv=None) -> int:
         "Default: a directory in the user's cache, kept until the bake succeeds, so the same "
         "command again goes on after a failure",
     )
-    parser.add_argument(
+    instead = parser.add_mutually_exclusive_group()
+    instead.add_argument(
         "--dry-run", action="store_true", help="say what would be baked, bake nothing"
     )
-    parser.add_argument(
+    instead.add_argument(
         "--compose-only",
         action="store_true",
         help="give the world's fresh bake its composed textures (store_composed: true) from its "

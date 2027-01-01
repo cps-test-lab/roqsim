@@ -95,7 +95,7 @@ raised encodes them without baking again (``every light map is in DIR; encoding 
 
 With ``store_composed: true`` the composed textures count too, in the estimate (from each light
 map's size and how much finer its textures make it, at the bytes per composed texel of the world's
-last bake when it holds them, else at 0.1 to 0.45) and in the exact judgement, where a refusal says
+last bake when it holds them, else at 0.02 to 0.45) and in the exact judgement, where a refusal says
 how much of the bake they are and names the largest files of both kinds. They are composed from the
 encoded light maps after Blender, as a load composes them, so a bake refused for its size composes
 them again from the kept passes once ``max_mb`` is raised, still without Blender.
@@ -133,10 +133,9 @@ A room of about 45 m² with 30 props: 32 light maps.
   (a ceiling the world removes) are not read. The compiled copy of the world the bake is checked
   against is let go once the world is drawn. A furnished building of a few thousand geoms and about
   240 light maps composes in about 8 s on a desktop CPU. With its composed textures in the bake
-  (``store_composed``) nothing is composed: on a heavily loaded machine, that
-  building loaded in 43 to 46 s instead of 86 to 90, the baked light taking 7 s instead of 48, at a
-  peak of 2.5 GB instead of 2.9. ``roqsim bake --compose-only`` took 1.5 to 3 minutes for its 417
-  light maps there.
+  (``store_composed``) nothing is composed, and that
+  building loads in about half the time. ``roqsim bake --compose-only`` takes a few minutes for its
+  417 light maps.
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's
   frame rate; most of that is the key light's shadow pass. In software GL (no GPU) set ``moving_shadows: false``
   and the baked world draws at the unbaked world's rate; only what moves loses its shadow.
@@ -315,7 +314,8 @@ world as it was baked (a ``--set`` that keeps what a plugin removes).
 The load says once why it composed what it did: a log line (``composed 3 of 239 light maps (...)``)
 and ``composed`` in the ``bake_used`` record (how many were read, how many composed, each reason and
 how many). A load from the user's cache composes nothing and logs no such line; its record says
-``cache: hit``. A texture that cannot be read is composed, with a warning. When nothing is left to
+``cache: hit``. A texture that cannot be read, or is not the file its record was written with (a
+merge that took one without the other), is composed, with a warning. When nothing is left to
 compose, the user's cache is neither read nor written (``cache: unused`` in the record).
 
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not

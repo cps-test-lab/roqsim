@@ -337,8 +337,7 @@ class BakedLightingPlugin(Plugin):
             return
         self.compose_stats = stats
         made = stats["composed"]
-        # Pages loaded from the cache were not composed: `cache` in the record says so.
-        if made["composed"] and made["why"] and stats["cache"] != "hit":
+        if made["composed"]:
             log.info(
                 "%s: composed %d of %d light maps (%s)",
                 self.address,

@@ -50,13 +50,14 @@ A bake may also hold MuJoCo's classic renderer's part, where its world sets ``st
     ``version`` (:data:`roqsim.bake.compose.COMPOSE_VERSION`) and ``constants`` (what shapes a
     composition, the run-time rig among them, :func:`roqsim.bake.compose.composed_constants`); and per
     entity, ``entities.<entity>.composed``: ``file``, ``size``, ``upscale``, ``emission``,
-    ``clipped_share`` and ``inputs`` (a digest of everything its composition read,
-    :func:`roqsim.bake.compose_cache.entity_digest`). A load reads an entity's composed texture only
+    ``clipped_share``, ``digest`` (of the file's bytes, :func:`composed_digest`) and ``inputs`` (of
+    everything its composition read, :func:`roqsim.bake.compose_cache.entity_digest`). A load reads an entity's composed texture only
     where all of them still fit (:func:`roqsim.bake.compose.from_store`), and composes it elsewhere.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from dataclasses import dataclass
@@ -117,14 +118,26 @@ def encode_composed(img: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
+def composed_digest(data: bytes) -> str:
+    """The digest an entity's ``composed`` record keeps of its file's bytes."""
+    return hashlib.blake2b(data, digest_size=20).hexdigest()
+
+
 def read_composed(root: Path, name: str, entry: dict) -> np.ndarray:
     """Entity *name*'s composed texture, decoded: ``(size, size, 3)`` uint8, rows bottom first, as
-    *entry* (its ``composed`` record) gives its size; a :class:`BakeError` where it cannot be read."""
+    *entry* (its ``composed`` record) gives its size; a :class:`BakeError` where it cannot be read or is
+    not the file the record was written with (another bake's, or damaged)."""
     path = Path(root) / entry["file"]
     if not path.is_file():
         raise BakeError(f"{path}: missing from the bake")
     try:
-        with Image.open(path) as img:
+        data = path.read_bytes()
+    except OSError as err:
+        raise BakeError(f"{path}: cannot be read ({err})") from None
+    if composed_digest(data) != entry["digest"]:
+        raise BakeError(f"{path}: not the file its bake.json was written with")
+    try:
+        with Image.open(io.BytesIO(data)) as img:
             arr = np.asarray(img if img.mode == "RGB" else img.convert("RGB"), np.uint8)
     except (OSError, ValueError) as err:
         raise BakeError(f"{path}: not an image ({err})") from None

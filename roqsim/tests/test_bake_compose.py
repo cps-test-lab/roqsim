@@ -246,27 +246,38 @@ def test_the_bake_is_kept_beside_the_mjcf_and_reads_back(tmp_path):
 
 
 def test_a_composed_texture_reads_back_byte_for_byte(tmp_path):
-    from roqsim.bake.store import composed_file, encode_composed, read_composed
+    from roqsim.bake.store import composed_digest, composed_file, encode_composed, read_composed
 
     img = np.random.default_rng(3).integers(0, 256, (48, 48, 3), dtype=np.uint8)
     img[:5] = 0  # the empty texels between islands
-    (tmp_path / composed_file("P")).write_bytes(encode_composed(img))
-    back = read_composed(tmp_path, "P", {"file": composed_file("P"), "size": 48})
+    data = encode_composed(img)
+    (tmp_path / composed_file("P")).write_bytes(data)
+    entry = {"file": composed_file("P"), "size": 48, "digest": composed_digest(data)}
+    back = read_composed(tmp_path, "P", entry)
     assert back.tobytes() == img.tobytes()
 
 
 def test_a_composed_texture_of_another_size_or_none_is_said(tmp_path):
-    from roqsim.bake.store import BakeError, composed_file, encode_composed, read_composed
+    from roqsim.bake.store import (
+        BakeError,
+        composed_digest,
+        composed_file,
+        encode_composed,
+        read_composed,
+    )
 
-    entry = {"file": composed_file("P"), "size": 32}
+    small = encode_composed(np.zeros((16, 16, 3), np.uint8))
+    entry = {"file": composed_file("P"), "size": 32, "digest": composed_digest(small)}
     with pytest.raises(BakeError, match="missing from the bake"):
         read_composed(tmp_path, "P", entry)
-    (tmp_path / composed_file("P")).write_bytes(encode_composed(np.zeros((16, 16, 3), np.uint8)))
+    (tmp_path / composed_file("P")).write_bytes(small)
     with pytest.raises(BakeError, match="16x16, not 32x32"):
         read_composed(tmp_path, "P", entry)
     (tmp_path / composed_file("P")).write_bytes(b"not an image")
-    with pytest.raises(BakeError, match="not an image"):
+    with pytest.raises(BakeError, match="not the file its bake.json was written with"):
         read_composed(tmp_path, "P", entry)
+    with pytest.raises(BakeError, match="not an image"):
+        read_composed(tmp_path, "P", {**entry, "digest": composed_digest(b"not an image")})
 
 
 def test_a_rewritten_bake_keeps_only_the_composed_textures_it_lists(tmp_path):
@@ -1423,17 +1434,33 @@ def test_an_entity_missing_some_geoms_composes_and_the_rest_are_read(tmp_path):
     assert stats["composed"]["why"] == {"some geoms of the light map are not in the world": 1}
 
 
-def test_an_unreadable_composed_texture_composes_with_a_warning(tmp_path, caplog):
+@pytest.mark.parametrize("damage", ["file", "another bake's file", "record"])
+def test_an_unreadable_composed_texture_composes_with_a_warning(tmp_path, caplog, damage):
+    """A texture that is no image, one another bake made (a merge that took the file without its
+    record) and a record that lacks a value each compose that light map, and only it."""
+    from roqsim.bake.store import encode_composed
+
     world = write_world(tmp_path)
     root = synthetic_bake(world, light=0.8)
     want, _ = _loaded_stats(world, cache=False)
-    _store_composed(world, root)
-    (root / "P.composed.webp").write_bytes(b"not an image")
+    meta = _store_composed(world, root)
+    record = meta["entities"]["P"]["composed"]
+    says = "P.composed.webp"
+    if damage == "file":
+        (root / record["file"]).write_bytes(b"not an image")
+    elif damage == "record":
+        del record["emission"]
+        (root / "bake.json").write_text(json.dumps(meta))
+        says = "P's composed record in bake.json is damaged"
+    else:
+        other = np.full((record["size"], record["size"], 3), 90, np.uint8)
+        (root / record["file"]).write_bytes(encode_composed(other))
     with caplog.at_level("WARNING", logger="roqsim.bake.compose"):
         got, stats = _loaded_stats(world, cache=False)
     assert got == want
+    assert stats["composed"]["composed"] == 1
     assert stats["composed"]["why"] == {"a composed texture cannot be read": 1}
-    assert "P.composed.webp: not an image" in caplog.text
+    assert says in caplog.text
 
 
 def test_a_bake_made_before_loads_as_today(tmp_path, caplog):
@@ -1449,4 +1476,5 @@ def test_a_bake_made_before_loads_as_today(tmp_path, caplog):
     caplog.clear()
     second, stats = _loaded_stats(world)
     assert stats["cache"] == "hit" and second == first
+    assert stats["composed"] == {"stored": 0, "composed": 0, "why": {}}
     assert "light maps (" not in caplog.text

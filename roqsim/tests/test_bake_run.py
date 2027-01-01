@@ -1654,6 +1654,36 @@ def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
         engine.shutdown()
 
 
+def test_a_plain_texture_much_finer_than_its_light_map_takes_no_less_than_the_estimate():
+    """The estimate's least refuses a bake before Blender, so no light map may take less: a checker
+    texture four times finer than an almost even light is among the cheapest there are."""
+    from roqsim.bake.compose import compose_entity
+    from roqsim.bake.store import EntityMaps, encode_composed
+
+    side, size = 4.0, 256
+    uv = np.array([[[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]]], np.float32) * 0.96 + 0.02
+    pos = np.concatenate([uv * side, np.zeros((2, 3, 1), np.float32)], -1)
+    nrm = np.tile(np.array([0, 0, 1], np.float32), (2, 3, 1))
+    y, x = (np.mgrid[:size, :size] + 0.5) / size
+    light = np.repeat((0.3 + 0.3 * x * y)[..., None], 3, -1).astype(np.float32)
+    small = np.zeros((size // 4, size // 4), np.float32)
+    maps = EntityMaps(light, small, small, uv, np.zeros(2, np.int32), np.zeros(2, bool))
+    checker = (np.indices((1024, 1024)).sum(0) // 128 % 2 * 200 + 20).astype(np.uint8)
+    img, _, info = compose_entity(
+        maps,
+        pos,
+        nrm,
+        uv * 2,
+        np.zeros(2, np.int32),
+        [{"rgba": [1, 1, 1, 1], "texture": 0}],
+        [np.repeat(checker[..., None], 3, -1)],
+        1.0,
+    )
+    assert info["upscale"] >= 4
+    rate = len(encode_composed(img)) / img.shape[0] ** 2
+    assert run.COMPOSED_BYTES_PER_TEXEL[0] <= rate < 0.1
+
+
 def test_compose_only_adds_the_composed_textures_and_leaves_the_light_maps(
     fake_blender, tmp_path, monkeypatch, capsys
 ):

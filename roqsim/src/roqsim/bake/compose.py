@@ -64,6 +64,7 @@ from .store import (
     BakeError,
     EntityMaps,
     Layout,
+    composed_digest,
     composed_file,
     encode_composed,
     linear_to_srgb,
@@ -692,11 +693,14 @@ def _read_stored(root: Path, use: dict) -> tuple[dict, dict]:
         t0 = time.perf_counter()
         try:
             img = read_composed(root, ename, entry)
+            info = {k: entry[k] for k in ("size", "upscale", "clipped_share")}
+            emission = float(entry["emission"])
         except BakeError as err:
             return ename, None, str(err)
-        info = {k: entry[k] for k in ("size", "upscale", "clipped_share")}
+        except (KeyError, TypeError, ValueError) as err:
+            return ename, None, f"{ename}'s composed record in bake.json is damaged ({err!r})"
         info["seconds"] = round(time.perf_counter() - t0, 3)
-        return ename, (img, float(entry["emission"]), info), None
+        return ename, (img, emission, info), None
 
     tiles, why = {}, {}
     threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
@@ -740,7 +744,9 @@ def compose_bake(analysis: Analysis, root: Path, meta: dict, progress=None) -> t
             "clipped_share": float(info["clipped_share"]),
             "inputs": compose_cache.entity_digest(job, root, meta, export.materials, digest),
         }
-        return ename, encode_composed(img), record
+        data = encode_composed(img)
+        record["digest"] = composed_digest(data)
+        return ename, data, record
 
     files, records = {}, {}
     threads = max(1, min(COMPOSE_THREADS, os.cpu_count() or 1))
@@ -772,7 +778,7 @@ def compose(
     loads (:func:`roqsim.bake.analysis.analyse_spec`), *d* its data at the pose analysed. Returns what
     was composed and what it cost. An entity whose composed texture the bake holds and may draw
     (:func:`from_store`) reads it; ``composed`` in what is returned counts those ``stored`` and those
-    ``composed`` (on a cache ``hit``, whose pages hold every entity, all of them), and says ``why`` the
+    ``composed`` (neither on a cache ``hit``, whose pages hold every entity), and says ``why`` the
     others were (each reason and how many). With *cache_dir*, when
     any is to be composed, the atlas pages are loaded from the entry of the same inputs there, else
     composed and kept there (:mod:`.compose_cache`); ``cache`` in what is returned says which (``hit``,
@@ -898,10 +904,11 @@ def compose(
                     },
                 },
             )
+    made = 0 if cached is not None else len(jobs) - stored
     reasons: dict[str, int] = {}
-    for reason in why.values():
+    for reason in why.values() if made else ():
         reasons[reason] = reasons.get(reason, 0) + 1
-    stats["composed"] = {"stored": stored, "composed": len(jobs) - stored, "why": reasons}
+    stats["composed"] = {"stored": stored, "composed": made, "why": reasons}
     for ename, (_, emission, info) in composed.items():
         stats["entities"][ename] = {
             **info,
