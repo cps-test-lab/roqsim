@@ -148,6 +148,16 @@ def chosen_backend() -> str | None:
     return _chosen
 
 
+def adopt_choice(backend: str | None) -> None:
+    """Take over what :func:`chosen_backend` was in the process that started this one.
+
+    A child inherits ``MUJOCO_GL`` from its parent's environment, where a fallback reads like a
+    request; the parent hands the difference over, so that a fallback is refused here as it is there.
+    """
+    global _chosen
+    _chosen = backend
+
+
 def select_offscreen_gl() -> str | None:
     """Choose the **offscreen** GL backend for *this machine*, and apply it if unset.
 
@@ -270,6 +280,22 @@ def select_raster_threads() -> int | None:
         return None
     _threads_chosen = cpu_budget()
     os.environ[_RASTER_THREADS] = str(_threads_chosen)
+    return _threads_chosen
+
+
+def software_rendering() -> bool:
+    """Whether offscreen GL rasterises on the CPU: ``osmesa``, or ``egl`` on a node with neither a
+    render node nor an NVIDIA device (Mesa's surfaceless llvmpipe)."""
+    backend = os.environ.get("MUJOCO_GL", "")
+    if backend == "osmesa":
+        return True
+    # NVIDIA's EGL needs no DRI render node: a container given the GPU may show none.
+    return backend == "egl" and render_node() is None and not os.path.exists("/dev/nvidiactl")
+
+
+def chosen_raster_threads() -> int | None:
+    """The ``LP_NUM_THREADS`` :func:`select_raster_threads` chose, or ``None`` where it chose none
+    (set by the user, opted out, or not run)."""
     return _threads_chosen
 
 
