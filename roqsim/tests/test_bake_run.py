@@ -1653,16 +1653,28 @@ def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
         engine.shutdown()
 
 
-def test_a_damaged_composed_record_does_not_stop_the_next_bake(fake_blender, tmp_path):
-    """The estimate measures the last bake's composed textures; a record without its size or file
-    measures nothing, and baking again writes it whole."""
+def test_a_refusal_before_blender_judges_the_light_maps_alone(fake_blender, tmp_path):
+    """Leaving the composed textures out would not help there, so it does not say so."""
+    said = []
+    for store_composed in (False, True):
+        world = write_world(tmp_path, max_mb=0.01, store_composed=store_composed)
+        with pytest.raises(BakeRunError, match="at least") as err:
+            _bake(world, blender=fake_blender())
+        said.append(str(err.value))
+    assert said[0] == said[1] and "store_composed" not in said[0]
+
+
+@pytest.mark.parametrize("size", [None, "x", [1], -3])
+def test_a_damaged_composed_record_does_not_stop_the_next_bake(fake_blender, tmp_path, size):
+    """The estimate measures the last bake's composed textures; a record that is none, or whose
+    size is none, measures nothing, and baking again writes it whole."""
     world = write_world(tmp_path, store_composed=True)
     _bake(world, blender=fake_blender())
     path = tmp_path / "room.bake" / "bake.json"
     whole = json.loads(path.read_text())
     meta = json.loads(path.read_text())
     first, second, *_ = meta["entities"].values()
-    del first["composed"]["size"]
+    first["composed"]["size"] = size
     second["composed"] = ["not a record"]
     path.write_text(json.dumps(meta))
     _bake(world, blender=fake_blender())

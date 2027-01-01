@@ -25,10 +25,12 @@ last bake took with the same settings (else at a low default), refusing only a b
 and exactly once encoded, the passes then kept so that a second run with ``max_mb`` raised only
 encodes them. With the component's ``store_composed``, the bake also keeps each light map's composed
 texture (:func:`roqsim.bake.compose.compose_bake`), composed from the encoded light maps after
-Blender; they count in the exact judgement, and in the first only in the size it says, as no least
-size of them is sure; a bake going on from its passes composes them again, without Blender. ``--compose-only`` gives a fresh bake made without them its composed textures, from
-its light maps and the world, without Blender (:func:`compose_only`). An entity whose geometry and size are unchanged since the last bake reuses its
-lightmap UVs (the slowest step), so a bake after a light or a setting changed path-traces again without laying out again.
+Blender. They count in the exact judgement; before Blender they count only in the size it says, as no
+least size of them is sure. A bake going on from its passes composes them again, without Blender.
+``--compose-only`` gives a fresh bake made without them its composed textures, from its light maps and
+the world, without Blender (:func:`compose_only`). An entity whose geometry and size are unchanged
+since the last bake reuses its lightmap UVs (the slowest step), so a bake after a light or a setting
+changed path-traces again without laying out again.
 
 Blender's passes are made in a work directory: ``--work DIR``, kept, or without it one in the user's
 cache (``$XDG_CACHE_HOME/roqsim/bake/<hash of the bake's path>``, :func:`default_work`), kept until the
@@ -675,7 +677,7 @@ MAX_MB_NEXT = (
 
 
 def _max_mb_next(store_composed: bool) -> str:
-    """What to do about a bake over ``max_mb``."""
+    """What to do about a bake over ``max_mb`` once encoded, its composed textures counted."""
     if not store_composed:
         return MAX_MB_NEXT
     return MAX_MB_NEXT + ", or keep the composed textures out of the bake (store_composed: false)"
@@ -760,14 +762,17 @@ def estimate_bytes(
             for entry in meta.get("entities", {}).values():
                 rec = entry.get("composed")
                 # A record damaged in bake.json measures nothing; the bake writes it anew.
-                if not isinstance(rec, dict) or not rec.get("file") or not rec.get("size"):
+                if not isinstance(rec, dict):
                     continue
-                path = Path(root) / rec["file"]
+                file, size = rec.get("file"), rec.get("size")
+                if not isinstance(file, str) or not isinstance(size, int) or size <= 0:
+                    continue
+                path = Path(root) / file
                 if not path.is_file():
                     continue
                 acc = by_class.setdefault(entry.get("class", ""), [0.0, 0.0])
                 acc[0] += path.stat().st_size
-                acc[1] += float(rec["size"]) ** 2
+                acc[1] += float(size) ** 2
             composed = {c: b / t * RATE_SLACK for c, (b, t) in by_class.items()}
         export = analysis.export
         for ent in export.entities.values():
@@ -927,7 +932,7 @@ def bake(
             + ", ".join(
                 f"{n} {analysis.export.entities[n].size} px ~{_mb(b)} MB" for b, n in largest
             )
-            + f". {_max_mb_next(store_composed)}"
+            + f". {MAX_MB_NEXT}"
         )
     t0 = time.perf_counter()
     write_work(analysis, work)

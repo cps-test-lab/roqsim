@@ -125,8 +125,8 @@ A room of about 45 m² with 30 props: 32 light maps.
   the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
   texel on disk, depending on what it holds (a plain floor least, a prop most). With
   ``store_composed: true`` the composed textures come on top: for a furnished building of about
-  3,300 geoms (without its ceiling) and 417 light maps (with it), 29 MB beside 23 MB of light maps (a made-up light; a real one
-  compresses less, by about a third on the light maps measured).
+  3,300 geoms (without its ceiling) and 417 light maps (with it), 29 MB beside 23 MB of light maps
+  (a made-up light; a real one compresses less, by about a third on the light maps measured).
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
   the GPU, against 16 unbaked). The light maps are composed side by side, a large one in bands of rows
   (``BAND_TEXELS`` in ``roqsim.bake.compose``), so the time grows with the texels over the CPU's
@@ -134,9 +134,8 @@ A room of about 45 m² with 30 props: 32 light maps.
   (a ceiling the world removes) are not read. The compiled copy of the world the bake is checked
   against is let go once the world is drawn. A furnished building of a few thousand geoms and about
   240 light maps composes in about 8 s on a desktop CPU. With its composed textures in the bake
-  (``store_composed``) nothing is composed, and that
-  building loads in about half the time. ``roqsim bake --compose-only`` takes a few minutes for its
-  417 light maps.
+  (``store_composed``) nothing is composed, and that building loads in about half the time.
+  ``roqsim bake --compose-only`` takes a few minutes for its 417 light maps.
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's
   frame rate; most of that is the key light's shadow pass. In software GL (no GPU) set ``moving_shadows: false``
   and the baked world draws at the unbaked world's rate; only what moves loses its shadow.
