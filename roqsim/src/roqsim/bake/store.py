@@ -39,10 +39,25 @@ A bake is a directory (``<world>.bake/``) committed with the world:
 
 The triangles are those :mod:`.export` makes of each geom, in its order; a renderer re-derives them
 from the world it loads (the fingerprint says whether they still are the same).
+
+A bake may also hold MuJoCo's classic renderer's part, where its world sets ``store_composed``:
+
+``<entity>.composed.webp``
+    The entity's texture as the classic renderer draws it (:mod:`.compose`): RGB, lossless WebP,
+    texel for texel what composing it at load gives.
+
+``bake.json``'s ``composed``
+    ``version`` (:data:`roqsim.bake.compose.COMPOSE_VERSION`) and ``constants`` (what shapes a
+    composition, the run-time rig among them, :func:`roqsim.bake.compose.composed_constants`); and per
+    entity, ``entities.<entity>.composed``: ``file``, ``size``, ``upscale``, ``emission``,
+    ``clipped_share``, ``digest`` (of the file's bytes, :func:`composed_digest`) and ``inputs`` (of
+    everything its composition read, :func:`roqsim.bake.compose_cache.entity_digest`). A load reads an entity's composed texture only
+    where all of them still fit (:func:`roqsim.bake.compose.from_store`), and composes it elsewhere.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from dataclasses import dataclass
@@ -83,6 +98,53 @@ class EntityMaps:
     uv: np.ndarray  # (n, 3, 2) float32
     geom: np.ndarray  # (n,) int32
     flip: np.ndarray  # (n,) bool
+
+
+#: The suffix of an entity's composed texture.
+COMPOSED_SUFFIX = ".composed.webp"
+
+
+def composed_file(name: str) -> str:
+    """The file of entity *name*'s composed texture."""
+    return name + COMPOSED_SUFFIX
+
+
+def encode_composed(img: np.ndarray) -> bytes:
+    """A composed texture ``(C, C, 3)`` uint8, rows bottom first, as lossless WebP."""
+    buf = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(img[::-1]), "RGB").save(
+        buf, "WEBP", lossless=True, quality=100, method=4
+    )
+    return buf.getvalue()
+
+
+def composed_digest(data: bytes) -> str:
+    """The digest an entity's ``composed`` record keeps of its file's bytes."""
+    return hashlib.blake2b(data, digest_size=20).hexdigest()
+
+
+def read_composed(root: Path, name: str, entry: dict) -> np.ndarray:
+    """Entity *name*'s composed texture, decoded: ``(size, size, 3)`` uint8, rows bottom first, as
+    *entry* (its ``composed`` record) gives its size; a :class:`BakeError` where it cannot be read or is
+    not the file the record was written with (another bake's, or damaged)."""
+    path = Path(root) / entry["file"]
+    if not path.is_file():
+        raise BakeError(f"{path}: missing from the bake")
+    try:
+        data = path.read_bytes()
+    except OSError as err:
+        raise BakeError(f"{path}: cannot be read ({err})") from None
+    if composed_digest(data) != entry["digest"]:
+        raise BakeError(f"{path}: not the file its bake.json was written with")
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            arr = np.asarray(img if img.mode == "RGB" else img.convert("RGB"), np.uint8)
+    except (OSError, ValueError) as err:
+        raise BakeError(f"{path}: not an image ({err})") from None
+    size = int(entry["size"])
+    if arr.shape != (size, size, 3):
+        raise BakeError(f"{path}: {arr.shape[1]}x{arr.shape[0]}, not {size}x{size}")
+    return np.ascontiguousarray(arr[::-1])
 
 
 def _png_bytes(arr: np.ndarray, mode: str) -> bytes:
@@ -159,17 +221,30 @@ def encode_entity(name: str, maps: EntityMaps) -> tuple[dict[str, bytes], dict]:
     return files, entry
 
 
+def _is_bake_file(path: Path) -> bool:
+    return path.suffix in (".png", ".npz") or path.name.endswith(COMPOSED_SUFFIX)
+
+
+def _write_meta(root: Path, text: str) -> None:
+    """Write ``bake.json`` beside it and put it in its place, so a full disk or a stop halfway leaves
+    the one there was, whole."""
+    tmp = root / (BAKE_JSON + ".tmp")
+    try:
+        tmp.write_text(text)
+        tmp.replace(root / BAKE_JSON)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def write(root: Path, meta: dict, files: dict[str, bytes]) -> int:
-    """Write a bake into *root* (replacing what was there); returns its size in bytes."""
+    """Write a bake into *root* (replacing what was there: a light map or composed texture it does not
+    list is removed); returns its size in bytes. The old ``bake.json`` goes first and the new one
+    comes last, so a write stopped halfway leaves no bake, never new light maps under the old scales."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    keep = set(files) | {BAKE_JSON}
+    (root / BAKE_JSON).unlink(missing_ok=True)
     for old in root.iterdir():
-        if (
-            old.is_file()
-            and old.name not in keep
-            and (old.suffix in (".png", ".npz") or old.name == BAKE_JSON)
-        ):
+        if old.is_file() and old.name not in files and _is_bake_file(old):
             old.unlink()
     total = 0
     for name, data in files.items():
@@ -177,8 +252,27 @@ def write(root: Path, meta: dict, files: dict[str, bytes]) -> int:
         total += len(data)
     meta = {**meta, "bytes": total}
     text = json.dumps(meta, indent=1, sort_keys=True) + "\n"
-    (root / BAKE_JSON).write_text(text)
+    _write_meta(root, text)
     return total + len(text.encode())
+
+
+def write_composed(root: Path, meta: dict, files: dict[str, bytes]) -> int:
+    """Write the composed textures *files* into the bake at *root*, and its ``bake.json`` *meta*,
+    leaving its light maps as they are (a composed texture it does not list is removed); returns the
+    bake's size in bytes."""
+    root = Path(root)
+    for old in root.iterdir():
+        if old.is_file() and old.name.endswith(COMPOSED_SUFFIX) and old.name not in files:
+            old.unlink()
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    light = sum(
+        (root / f).stat().st_size for e in meta["entities"].values() for f in e.get("files", [])
+    )
+    meta = {**meta, "bytes": light + sum(len(b) for b in files.values())}
+    text = json.dumps(meta, indent=1, sort_keys=True) + "\n"
+    _write_meta(root, text)
+    return size_on_disk(root)
 
 
 def size_on_disk(root: Path) -> int:

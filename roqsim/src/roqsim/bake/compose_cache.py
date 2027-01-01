@@ -102,6 +102,70 @@ def key(root: Path, constants: dict, jobs, materials, textures) -> str:
     return h.hexdigest()
 
 
+def texture_digests(textures):
+    """A function giving texture *i*'s digest, each texture hashed once however many entities read it."""
+
+    @functools.cache
+    def digest(i: int) -> str:
+        h = _Hash()
+        h.array(textures[i])
+        return h.hexdigest()
+
+    return digest
+
+
+#: The steps of 1 a digest takes a normal's components in: as fine as single precision, in which a
+#: composition reads them, tells values near 1 apart.
+NORMAL_STEPS = 1 << 24
+#: Where in a step the next begins. The components a mesh or a turn by a round angle gives (0, 0.5,
+#: halfway between two of single precision) lie on the steps or halfway, far from it.
+NORMAL_OFFSET = 0.3183
+
+
+def _normals(nrm) -> np.ndarray:
+    """Normals in the steps a digest takes them in (:data:`NORMAL_STEPS`). Their last bits in double
+    precision, which depend on the CPU that turned the geom, move none across a step but by chance."""
+    steps = np.asarray(nrm, np.float64) * NORMAL_STEPS + NORMAL_OFFSET
+    return np.floor(steps).astype(np.int64)
+
+
+def entity_digest(job, root: Path, meta: dict, materials, texture_digest, upscale: int) -> str:
+    """A digest of everything the composition of one entity reads: its light map's files and scale,
+    the bake's exposure, its layout cut to the triangles in the world, the world's normals, albedo UVs
+    and materials for them, each of those materials' colour and texture (*texture_digest*,
+    :func:`texture_digests`), and *upscale*, how much finer than its light map it is composed
+    (:func:`roqsim.bake.compose.detail_upscale`). *job* is one of :func:`roqsim.bake.compose.match`'s.
+    Two compositions of the same digest make the same texture, up to the float noise in the normals.
+
+    The triangles' positions shape a composition through *upscale* alone, and its normals in single
+    precision, so they are taken as that (:func:`_normals`): their last bits in double precision are
+    another CPU's to decide, and a bake made on one machine is read on another.
+
+    A material is taken by what it is, numbered in the order the entity's triangles first use it,
+    not by its index in the world: a world drawn without some of its geoms (a removed ceiling) numbers
+    its materials otherwise, and composes the same textures."""
+    ename, cur, sub, ci, _keep, _present = job
+    entry = meta["entities"][ename]
+    h = _Hash()
+    h.text(
+        [ename, float(meta["exposure"]), entry.get("light_scale"), entry.get("size"), int(upscale)]
+    )
+    for kind in ("light", "chroma"):
+        h.bytes((Path(root) / f"{ename}.{kind}.png").read_bytes())
+    mat = np.asarray(cur.mat[ci])
+    used, first, inverse = np.unique(mat, return_index=True, return_inverse=True)
+    order = np.argsort(first, kind="stable")
+    rank = np.empty(len(used), np.int64)
+    rank[order] = np.arange(len(used))
+    for a in (sub.uv, sub.geom, sub.flip, _normals(cur.nrm[ci]), cur.uv1[ci], rank[inverse]):
+        h.array(a)
+    for m in used[order]:
+        material = materials[int(m)]
+        tex = int(material["texture"])
+        h.text([list(map(float, material["rgba"])), texture_digest(tex) if tex >= 0 else None])
+    return h.hexdigest()
+
+
 def load(directory: Path, entry_key: str):
     """The entry *entry_key* under *directory*, as ``(pages, meta)``: the pages ``(h, w, 3)`` uint8
     and ``composed.json``; ``None`` where there is none or it cannot be read (said with a warning)."""

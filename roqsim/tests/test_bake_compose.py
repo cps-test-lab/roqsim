@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import math
 import re
+import tempfile
 import textwrap
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -242,6 +244,52 @@ def test_the_bake_is_kept_beside_the_mjcf_and_reads_back(tmp_path):
     for entry in meta["entities"].values():
         for f in entry["files"]:
             assert (root / f).is_file()
+
+
+def test_a_composed_texture_reads_back_byte_for_byte(tmp_path):
+    from roqsim.bake.store import composed_digest, composed_file, encode_composed, read_composed
+
+    img = np.random.default_rng(3).integers(0, 256, (48, 48, 3), dtype=np.uint8)
+    img[:5] = 0  # the empty texels between islands
+    data = encode_composed(img)
+    (tmp_path / composed_file("P")).write_bytes(data)
+    entry = {"file": composed_file("P"), "size": 48, "digest": composed_digest(data)}
+    back = read_composed(tmp_path, "P", entry)
+    assert back.tobytes() == img.tobytes()
+
+
+def test_a_composed_texture_of_another_size_or_none_is_said(tmp_path):
+    from roqsim.bake.store import (
+        BakeError,
+        composed_digest,
+        composed_file,
+        encode_composed,
+        read_composed,
+    )
+
+    small = encode_composed(np.zeros((16, 16, 3), np.uint8))
+    entry = {"file": composed_file("P"), "size": 32, "digest": composed_digest(small)}
+    with pytest.raises(BakeError, match="missing from the bake"):
+        read_composed(tmp_path, "P", entry)
+    (tmp_path / composed_file("P")).write_bytes(small)
+    with pytest.raises(BakeError, match="16x16, not 32x32"):
+        read_composed(tmp_path, "P", entry)
+    (tmp_path / composed_file("P")).write_bytes(b"not an image")
+    with pytest.raises(BakeError, match="not the file its bake.json was written with"):
+        read_composed(tmp_path, "P", entry)
+    with pytest.raises(BakeError, match="not an image"):
+        read_composed(tmp_path, "P", {**entry, "digest": composed_digest(b"not an image")})
+
+
+def test_a_rewritten_bake_keeps_only_the_composed_textures_it_lists(tmp_path):
+    root = tmp_path / "w.bake"
+    write(
+        root, {"format": 1}, {"a.light.png": b"a", "a.composed.webp": b"x", "b.composed.webp": b"y"}
+    )
+    write(root, {"format": 1}, {"a.light.png": b"a", "a.composed.webp": b"x"})
+    assert sorted(p.name for p in root.iterdir()) == ["a.composed.webp", "a.light.png", "bake.json"]
+    write(root, {"format": 1}, {"a.light.png": b"a"})
+    assert sorted(p.name for p in root.iterdir()) == ["a.light.png", "bake.json"]
 
 
 @pytest.mark.parametrize(
@@ -1105,3 +1153,472 @@ def test_on_a_shell_map_only_the_double_sided_geom_may_take_its_back(tmp_path):
     back = np.ones((size, size, 3), np.float32)
     flip, _ = run.choose_sides(front, back, uv, size, run.keeps_front(analysis, ent))
     assert flip[ent.geom == sheet].all() and not flip[ent.geom != sheet].any()
+
+
+def _fixed_entity():
+    """One entity of fixed inputs: a 32-texel light map over 18 triangles, every second one textured
+    with a smooth 16-texel texture, so its composed texture is finer than its light map."""
+    n, s = 18, 32
+    rng = np.random.default_rng(11)
+    uv = grid_uv(n)
+    corner = np.array([[0.0, 0.0, 0.0], [0.4, 0.0, 0.0], [0.0, 0.4, 0.0]], np.float32)
+    pos = (corner[None] + rng.uniform(-1, 1, (n, 1, 3))).astype(np.float32)
+    nrm = np.repeat(rng.normal(size=(n, 1, 3)), 3, 1).astype(np.float32)
+    uv1 = (uv * 16.0).astype(np.float32)
+    mat = (np.arange(n) % 2).astype(np.int32)
+    y, x = np.mgrid[0:16, 0:16] / 16.0
+    tex = (np.stack([x, y, 0.5 + 0.5 * x * y], -1) * 255).astype(np.uint8)
+    materials = [
+        {"rgba": [0.8, 0.6, 0.4, 1.0], "texture": -1},
+        {"rgba": [1.0, 1.0, 1.0, 1.0], "texture": 0},
+    ]
+    y, x = (np.mgrid[0:s, 0:s] + 0.5) / s
+    light = np.stack([0.3 + 0.6 * x, 0.4 + 0.5 * y, 0.5 + 0.4 * x * y], -1).astype(np.float32)
+    maps = EntityMaps(
+        light=light,
+        indirect=np.zeros((s // 4, s // 4), np.float32),
+        ao=np.ones((s // 4, s // 4), np.float32),
+        uv=uv,
+        geom=np.zeros(n, np.int32),
+        flip=np.arange(n) % 7 == 0,
+    )
+    return maps, pos, nrm, uv1, mat, materials, [tex]
+
+
+#: The composition of :func:`_fixed_entity` by :data:`roqsim.bake.compose.COMPOSE_VERSION`: textured,
+#: so finer than its light map, and plain, at its light map's size. A page each in one picture, the
+#: plain one below.
+COMPOSED_REFERENCE = Path(__file__).parent / "data" / "composed_reference.png"
+#: How the reference is composed again, from ``roqsim/tests``.
+WRITE_REFERENCE = 'python -c "from test_bake_compose import write_composed_reference as w; w()"'
+
+
+def _compose_fixed():
+    """:func:`_fixed_entity` composed textured and plain, each from its light maps as a bake holds
+    them, encoded: ``(the two composed textures in one picture, their emissions, their upscales)``."""
+    from roqsim.bake.compose import compose_entity
+    from roqsim.bake.store import read_entity
+
+    maps, pos, nrm, uv1, mat, materials, textures = _fixed_entity()
+    files, entry = encode_entity("P", maps)
+    with tempfile.TemporaryDirectory() as root:
+        for name, data in files.items():
+            (Path(root) / name).write_bytes(data)
+        maps = read_entity(Path(root), "P", entry)
+    made = [
+        compose_entity(maps, pos, nrm, uv1, m, materials, textures, 1.3)
+        for m in (mat, np.zeros_like(mat))
+    ]
+    width = max(img.shape[1] for img, _, _ in made)
+    picture = np.zeros((sum(img.shape[0] for img, _, _ in made), width, 3), np.uint8)
+    row = 0
+    for img, _, _ in made:
+        picture[row : row + img.shape[0], : img.shape[1]] = img
+        row += img.shape[0]
+    return picture, [e for _, e, _ in made], [info["upscale"] for _, _, info in made]
+
+
+def write_composed_reference() -> None:
+    """Keep :func:`_compose_fixed` as the reference of this ``COMPOSE_VERSION``."""
+    from PIL import Image
+
+    from roqsim.bake.compose import COMPOSE_VERSION
+
+    img, emissions, _ = _compose_fixed()
+    Image.fromarray(img).save(COMPOSED_REFERENCE, optimize=True)
+    COMPOSED_REFERENCE.with_suffix(".json").write_text(
+        json.dumps({"version": COMPOSE_VERSION, "emissions": emissions}) + "\n"
+    )
+
+
+def test_the_composition_is_its_version_s():
+    """A bake's composed textures are read only where this version composed them: the composition of
+    a fixed entity, from encoded light maps on, textured and plain, is the one recorded with this
+    version, so a change that moves a texel fails here until
+    :data:`~roqsim.bake.compose.COMPOSE_VERSION` is raised and the reference composed again
+    (:data:`WRITE_REFERENCE`). Another CPU's float rounding may move a texel by one level; at most
+    0.1 % of them may."""
+    from PIL import Image
+
+    from roqsim.bake.compose import COMPOSE_VERSION
+
+    img, emissions, upscales = _compose_fixed()
+    assert upscales[0] > 1 and upscales[1] == 1  # with a texture's detail, and without
+    want = json.loads(COMPOSED_REFERENCE.with_suffix(".json").read_text())
+    assert want["version"] == COMPOSE_VERSION, (
+        f"COMPOSE_VERSION was raised: compose the reference again ({WRITE_REFERENCE})"
+    )
+    ref = np.asarray(Image.open(COMPOSED_REFERENCE))
+    assert img.shape == ref.shape and emissions == want["emissions"], (
+        f"the composition changed: raise COMPOSE_VERSION and compose the reference again "
+        f"({WRITE_REFERENCE})"
+    )
+    off = np.abs(img.astype(int) - ref.astype(int)).max(-1)
+    assert off.max() <= 1 and (off > 0).mean() <= 0.001, (
+        f"the composition changed ({(off > 0).mean():.2%} of texels, by up to {off.max()} levels): "
+        f"raise COMPOSE_VERSION and compose the reference again ({WRITE_REFERENCE})"
+    )
+
+
+def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path):
+    """The digest a composed texture is kept with covers every input its composition reads -- the
+    light map's files and scale, its layout, the world's albedo UVs and normals (which the fingerprint
+    does not see), its materials' colours and their textures' texels, and how fine these make it on
+    the world's triangles -- and nothing else."""
+    from roqsim.bake.compose import _inputs_digest, match
+    from roqsim.bake.compose_cache import texture_digests
+
+    world = write_world(tmp_path)
+    root = _uneven_bake(world)
+    spec = mujoco.MjSpec.from_file(str(world.parent / "room.xml"))
+    analysis, _ = analyse_spec(spec, PRESETS["default"])
+    meta = read_meta(root)
+    export = analysis.export
+
+    def digests(meta=meta, layout=None):
+        jobs = match(analysis, root, meta)
+        for job in jobs:
+            if layout is not None and job[0] == "P":
+                layout(job[2])
+        tex = texture_digests(export.textures)
+        return {j[0]: _inputs_digest(j, root, meta, export, tex) for j in jobs}
+
+    def only_p(changed):
+        others = {k: v for k, v in base.items() if k != "P"}
+        return (
+            changed["P"] != base["P"] and {k: v for k, v in changed.items() if k != "P"} == others
+        )
+
+    base = digests()
+    assert digests() == base
+    assert len(set(base.values())) == len(base)
+    # Each of its light map's files the composition decodes, and the light's scale.
+    for kind in ("light", "chroma"):
+        path = root / f"P.{kind}.png"
+        data = path.read_bytes()
+        path.write_bytes(data + b"\0")
+        assert only_p(digests())
+        path.write_bytes(data)
+    assert digests() == base
+    scaled = json.loads(json.dumps(meta))
+    scaled["entities"]["P"]["light_scale"] = float(scaled["entities"]["P"]["light_scale"]) * 1.01
+    assert only_p(digests(scaled))
+    # Its layout, as read from the bake; each turned triangle.
+    assert only_p(digests(layout=lambda sub: sub.uv.__setitem__(0, sub.uv[0] * 0.5)))
+    assert only_p(digests(layout=lambda sub: sub.flip.__setitem__(0, ~sub.flip[0])))
+    # The world's albedo UVs and normals.
+    ent = export.entities["P"]
+    kept = ent.uv1[0].copy()
+    ent.uv1[0] = kept + 0.25
+    assert only_p(digests())
+    ent.uv1[0] = kept
+    assert digests() == base
+    ent.nrm[0] = -ent.nrm[0]
+    assert only_p(digests())
+    ent.nrm[0] = -ent.nrm[0]
+    assert digests() == base
+    brighter = digests({**meta, "exposure": 1.31})
+    assert all(brighter[k] != base[k] for k in base)
+    # The world numbering its materials otherwise -- one more before them all -- composes the same.
+    export.materials.insert(0, {"rgba": [0.1, 0.2, 0.3, 1.0], "texture": -1})
+    for e in export.entities.values():
+        e.mat += 1
+    assert digests() == base
+    # A material of other values does not.
+    export.materials[export.entities["P"].mat[0]] = {
+        **export.materials[export.entities["P"].mat[0]],
+        "rgba": [0.5, 0.5, 0.5, 1.0],
+    }
+    assert digests()["P"] != base["P"]
+    # A texture on it, and then each of that texture's texels.
+    first = export.materials[export.entities["P"].mat[0]]
+    untextured = digests()
+    export.textures[99] = np.zeros((4, 4, 3), np.uint8)
+    export.materials[export.entities["P"].mat[0]] = {**first, "texture": 99}
+    textured = digests()
+    assert textured["P"] != untextured["P"]
+    # The world's triangles, by how fine a texture is on them: on an entity this small its detail is
+    # more than a composed texture carries.
+    export.textures[99] = np.zeros((512, 512, 3), np.uint8)
+    ent.uv1[:] = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    fine = digests()
+    ent.pos *= 0.01
+    assert digests()["P"] != fine["P"]
+    ent.pos /= 0.01
+    export.textures[99] = np.zeros((4, 4, 3), np.uint8)
+    textured = digests()
+    export.textures[99][3, 2, 1] = 1
+    assert digests()["P"] != textured["P"]
+
+
+def test_a_digest_s_normals_keep_their_step_under_float_noise():
+    """What a turned mesh's normals often are -- zero, a half, a single-precision value, and halfway
+    between two of them, where rounding to single precision turns on the last bit -- digests the same
+    with the last bits changed; a change single precision sees does not."""
+    from roqsim.bake.compose_cache import _normals
+
+    single = np.random.default_rng(7).uniform(-1, 1, 500).astype(np.float32)
+    after = np.nextafter(single, np.float32(2))
+    halfway = (single.astype(np.float64) + after) / 2
+    values = np.concatenate([[0.0, 0.5, -0.5, 1.0, -1.0], single, halfway])
+    want = _normals(values)
+    for noise in (-2.3e-16, 2.3e-16):
+        assert np.array_equal(_normals(values + noise), want)
+    assert (_normals(values + 1.2e-7) != want).all()
+
+
+def test_another_cpu_s_float_noise_still_reads_the_stored_textures(tmp_path, monkeypatch):
+    """The last bits of a turned geom's triangles and normals depend on the CPU that turned them. A
+    bake made on one machine is read on another: noise in every position and normal, around zero too,
+    composes nothing."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = _uneven_bake(world)
+    _store_composed(world, root)
+    real = compose_module.match
+    rng = np.random.default_rng(5)
+
+    def noisy(analysis, *args, **kwargs):
+        for ent in analysis.export.entities.values():
+            for name in ("pos", "nrm"):
+                values = np.asarray(getattr(ent, name), np.float64)
+                setattr(ent, name, values + rng.choice([-1e-16, 1e-16], values.shape))
+        return real(analysis, *args, **kwargs)
+
+    monkeypatch.setattr(compose_module, "match", noisy)
+    _, stats = _loaded_stats(world, cache=False)
+    assert stats["composed"]["composed"] == 0 and stats["composed"]["stored"] > 0
+
+
+def _store_composed(world, root):
+    """Keep every entity's composed texture in the bake at *root*, as ``roqsim bake`` does with
+    ``store_composed``: composed from the world as it loads to be baked."""
+    from roqsim.bake.compose import compose_bake, compose_record
+    from roqsim.plugins.baked_lighting import BAKING, BakedLightingPlugin
+
+    engine = Engine(load_config(str(world)), preview=True)
+    engine.ctx.blackboard.set(BAKING, True)
+    try:
+        engine.setup()
+        (plugin,) = [p for p in engine.plugins if isinstance(p, BakedLightingPlugin)]
+        meta = read_meta(root)
+        files, records = compose_bake(plugin.analysis, root, meta)
+    finally:
+        engine.shutdown()
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    for name, record in records.items():
+        meta["entities"][name]["composed"] = record
+    meta["composed"] = compose_record()
+    (root / "bake.json").write_text(json.dumps(meta))
+    return meta
+
+
+def _loaded_stats(world, cache=True):
+    from test_assets import model_signature
+
+    engine = loaded(world, components={"baked_lighting": {"cache": cache}})
+    try:
+        assert codes(engine)[-1] == "bake_used"
+        stats = _bake_stats(engine)
+        assert engine.ctx.conditions[-1]["details"]["composed"] == stats["composed"]
+        return model_signature(engine.ctx.model), stats
+    finally:
+        engine.shutdown()
+
+
+def _not_composing(monkeypatch):
+    from roqsim.bake import compose as compose_module
+
+    def composing(*args, **kwargs):
+        raise AssertionError("composed although the bake holds it")
+
+    monkeypatch.setattr(compose_module, "compose_entity", composing)
+    monkeypatch.setattr(compose_module, "read_light", composing)
+
+
+def test_a_stored_bake_draws_the_model_composing_draws(tmp_path, monkeypatch):
+    """A bake that holds its composed textures draws, texture for texture and mesh for mesh, the
+    model composing it draws, and decodes no light map."""
+    world = write_world(tmp_path, xml=_room_with_duplicates(tmp_path))
+    root = _uneven_bake(world)
+    want, stats = _loaded_stats(world, cache=False)
+    assert stats["composed"] == {
+        "stored": 0,
+        "composed": len(stats["entities"]),
+        "why": {"the bake holds no composed textures": len(stats["entities"])},
+    }
+    _store_composed(world, root)
+    _not_composing(monkeypatch)
+    got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"] == {"stored": len(stats["entities"]), "composed": 0, "why": {}}
+
+
+def test_a_stored_bake_neither_reads_nor_writes_the_cache(tmp_path, monkeypatch):
+    from roqsim.bake import compose_cache
+
+    world = write_world(tmp_path)
+    _store_composed(world, synthetic_bake(world, light=0.8))
+
+    def keying(*args, **kwargs):
+        raise AssertionError("keyed the cache with nothing to compose")
+
+    monkeypatch.setattr(compose_cache, "key", keying)
+    _not_composing(monkeypatch)
+    assert _loaded_stats(world)[1]["cache"] == "unused"
+    assert not compose_cache.default_dir().exists()
+
+
+@pytest.mark.parametrize("change", ["version", "rig"])
+def test_a_bake_composed_by_another_version_or_for_another_rig_composes_and_says_so_once(
+    tmp_path, monkeypatch, caplog, change
+):
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    want, _ = _loaded_stats(world, cache=False)
+    meta = _store_composed(world, root)
+    if change == "version":
+        version = compose_module.COMPOSE_VERSION
+        monkeypatch.setattr(compose_module, "COMPOSE_VERSION", version + 1)
+        why = f"composed by version {version}, this roqsim composes version {version + 1}"
+    else:
+        meta["composed"]["constants"]["rig"]["key"]["diffuse"] += 0.1
+        (root / "bake.json").write_text(json.dumps(meta))
+        why = "composed for another rig or composition"
+    with caplog.at_level("INFO", logger="roqsim.plugins.baked_lighting"):
+        got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    n = len(stats["entities"])
+    assert stats["composed"]["stored"] == 0 and stats["composed"]["composed"] == n
+    ((reason, count),) = stats["composed"]["why"].items()
+    assert why in reason and count == n
+    said = [r.getMessage() for r in caplog.records if "light maps (" in r.getMessage()]
+    assert len(said) == 1 and why in said[0] and f"composed {n} of {n}" in said[0]
+
+
+def test_an_entity_whose_light_map_changed_since_it_was_composed_composes_alone(
+    tmp_path, monkeypatch
+):
+    """A composed texture is read only where what it was composed from is still there: a light map
+    changed after it (as a bake edited by hand leaves it) composes that entity, and only it."""
+    from PIL import Image
+
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    _store_composed(world, root)
+    light = root / "P.light.png"
+    img = Image.open(light)
+    img.putpixel((0, 0), img.getpixel((0, 0)) ^ 1)
+    img.save(light)
+    composed = []
+    real = compose_module.compose_entity
+
+    def counting(*args, **kwargs):
+        composed.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(compose_module, "compose_entity", counting)
+    _, stats = _loaded_stats(world, cache=False)
+    assert stats["composed"]["composed"] == 1 == len(composed)
+    assert stats["composed"]["why"] == {
+        "what a light map is composed from changed since the bake": 1
+    }
+
+
+def test_a_warm_cache_spares_decoding_the_stored_textures(tmp_path, monkeypatch):
+    """Where one light map is always composed, a second load takes every page from the user's cache
+    and decodes none of the textures the bake holds."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    meta = _store_composed(world, root)
+    meta["entities"]["P"]["composed"] = "not a record"
+    (root / "bake.json").write_text(json.dumps(meta))
+    first, stats = _loaded_stats(world)
+    assert stats["cache"] == "miss" and stats["composed"]["composed"] == 1
+
+    def decoding(*args, **kwargs):
+        raise AssertionError("decoded a texture the cache holds")
+
+    monkeypatch.setattr(compose_module, "read_composed", decoding)
+    _not_composing(monkeypatch)
+    second, stats = _loaded_stats(world)
+    assert stats["cache"] == "hit" and second == first
+
+
+def test_an_entity_missing_some_geoms_composes_and_the_rest_are_read(tmp_path):
+    """A world drawn with its ceiling removed: the light map the ceiling shares with the walls is
+    composed (its emission and padding are those of what is left), the others are read, and the
+    model is the one composing it all draws."""
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    whole = world.read_text()
+    without_ceiling = whole + "  - ceiling: {keep: false, above_z: 2.495}\n"
+    world.write_text(without_ceiling)
+    want, _ = _loaded_stats(world, cache=False)
+    world.write_text(whole)
+    _store_composed(world, root)
+    world.write_text(without_ceiling)
+    got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"]["stored"] >= 1 and stats["composed"]["composed"] == 1
+    assert stats["composed"]["why"] == {"some geoms of the light map are not in the world": 1}
+
+
+@pytest.mark.parametrize("damage", ["file", "a flipped bit", "another bake's file", "record"])
+def test_an_unreadable_composed_texture_composes_with_a_warning(tmp_path, caplog, damage):
+    """A texture that is no image, one with a single bit flipped (which may still decode, to other
+    texels), one another bake made (a merge that took the file without its record) and a record that
+    lacks a value each compose that light map, and only it."""
+    from roqsim.bake.store import encode_composed
+
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    want, _ = _loaded_stats(world, cache=False)
+    meta = _store_composed(world, root)
+    record = meta["entities"]["P"]["composed"]
+    says = "P.composed.webp"
+    if damage == "file":
+        (root / record["file"]).write_bytes(b"not an image")
+    elif damage == "a flipped bit":
+        path = root / record["file"]
+        data = bytearray(path.read_bytes())
+        data[len(data) // 2] ^= 0x10
+        path.write_bytes(bytes(data))
+    elif damage == "record":
+        del record["emission"]
+        (root / "bake.json").write_text(json.dumps(meta))
+        says = "P's composed record in bake.json is damaged"
+    else:
+        other = np.full((record["size"], record["size"], 3), 90, np.uint8)
+        (root / record["file"]).write_bytes(encode_composed(other))
+    with caplog.at_level("WARNING", logger="roqsim.bake.compose"):
+        got, stats = _loaded_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"]["composed"] == 1
+    assert stats["composed"]["why"] == {"a composed texture cannot be read": 1}
+    assert says in caplog.text
+
+
+def test_a_bake_made_before_loads_as_today(tmp_path, caplog):
+    """A bake without composed textures composes every light map, saying so, and keeps the pages in
+    the user's cache; a load from there composes none and says nothing of composing."""
+    caplog.set_level("INFO", logger="roqsim.plugins.baked_lighting")
+    world = write_world(tmp_path)
+    root = synthetic_bake(world, light=0.8)
+    assert "composed" not in read_meta(root)
+    first, stats = _loaded_stats(world)
+    assert stats["cache"] == "miss" and stats["composed"]["stored"] == 0
+    assert "the bake holds no composed textures" in caplog.text
+    caplog.clear()
+    second, stats = _loaded_stats(world)
+    assert stats["cache"] == "hit" and second == first
+    assert stats["composed"] == {"stored": 0, "composed": 0, "why": {}}
+    assert "light maps (" not in caplog.text
