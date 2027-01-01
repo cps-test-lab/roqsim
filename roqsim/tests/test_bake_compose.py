@@ -1262,11 +1262,11 @@ def test_the_composition_is_its_version_s():
 
 def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path):
     """The digest a composed texture is kept with covers every input its composition reads -- the
-    light map's files and scale, its layout, the world's triangles, albedo UVs and normals (which
-    the fingerprint does not see), its materials' colours and their textures' texels -- and nothing
-    else."""
-    from roqsim.bake.compose import match
-    from roqsim.bake.compose_cache import entity_digest, texture_digests
+    light map's files and scale, its layout, the world's albedo UVs and normals (which the fingerprint
+    does not see), its materials' colours and their textures' texels, and how fine these make it on
+    the world's triangles -- and nothing else."""
+    from roqsim.bake.compose import _inputs_digest, match
+    from roqsim.bake.compose_cache import texture_digests
 
     world = write_world(tmp_path)
     root = _uneven_bake(world)
@@ -1281,7 +1281,7 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
             if layout is not None and job[0] == "P":
                 layout(job[2])
         tex = texture_digests(export.textures)
-        return {j[0]: entity_digest(j, root, meta, export.materials, tex) for j in jobs}
+        return {j[0]: _inputs_digest(j, root, meta, export, tex) for j in jobs}
 
     def only_p(changed):
         others = {k: v for k, v in base.items() if k != "P"}
@@ -1306,14 +1306,12 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
     # Its layout, as read from the bake; each turned triangle.
     assert only_p(digests(layout=lambda sub: sub.uv.__setitem__(0, sub.uv[0] * 0.5)))
     assert only_p(digests(layout=lambda sub: sub.flip.__setitem__(0, ~sub.flip[0])))
-    # The world's triangles, albedo UVs and normals.
+    # The world's albedo UVs and normals.
     ent = export.entities["P"]
-    for field in ("pos", "uv1"):
-        values = getattr(ent, field)
-        kept = values[0].copy()
-        values[0] = kept + 0.25
-        assert only_p(digests())
-        values[0] = kept
+    kept = ent.uv1[0].copy()
+    ent.uv1[0] = kept + 0.25
+    assert only_p(digests())
+    ent.uv1[0] = kept
     assert digests() == base
     ent.nrm[0] = -ent.nrm[0]
     assert only_p(digests())
@@ -1339,8 +1337,42 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
     export.materials[export.entities["P"].mat[0]] = {**first, "texture": 99}
     textured = digests()
     assert textured["P"] != untextured["P"]
+    # The world's triangles, by how fine a texture is on them: on an
+    # entity this small its detail is more than a composed texture carries.
+    export.textures[99] = np.zeros((512, 512, 3), np.uint8)
+    ent.uv1[:] = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    fine = digests()
+    ent.pos *= 0.01
+    assert digests()["P"] != fine["P"]
+    ent.pos /= 0.01
+    export.textures[99] = np.zeros((4, 4, 3), np.uint8)
+    textured = digests()
     export.textures[99][3, 2, 1] = 1
     assert digests()["P"] != textured["P"]
+
+
+def test_another_cpu_s_float_noise_still_reads_the_stored_textures(tmp_path, monkeypatch):
+    """The last bits of a turned geom's triangles and normals depend on the CPU that turned them. A
+    bake made on one machine is read on another: noise in every position and normal, around zero too,
+    composes nothing."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path)
+    root = _uneven_bake(world)
+    _store_composed(world, root)
+    real = compose_module.match
+    rng = np.random.default_rng(5)
+
+    def noisy(analysis, *args, **kwargs):
+        for ent in analysis.export.entities.values():
+            for name in ("pos", "nrm"):
+                values = np.asarray(getattr(ent, name), np.float64)
+                setattr(ent, name, values + rng.choice([-1e-16, 1e-16], values.shape))
+        return real(analysis, *args, **kwargs)
+
+    monkeypatch.setattr(compose_module, "match", noisy)
+    _, stats = _loaded_stats(world, cache=False)
+    assert stats["composed"]["composed"] == 0 and stats["composed"]["stored"] > 0
 
 
 def _store_composed(world, root):

@@ -298,8 +298,10 @@ composed texture instead of composing it when all of these hold, and composes it
 - every geom of the light map is in the world (a light map that lost some, such as walls sharing a
   map with a removed ceiling, composes; one that lost all is not drawn);
 - what its composition reads is what it read then: its light map's files, the exposure, and the
-  world's triangles, normals, UVs, materials and textures, kept as a digest with each texture. So a
-  read texture is, texel for texel, the one composing would make.
+  world's normals, UVs, materials and textures, and how fine these make the composed texture, kept as
+  a digest with each texture. So a read texture is, texel for texel, the one composing would make. The
+  float noise another CPU leaves in a turned geom's position or normal is not in the digest: a bake
+  made on one machine is read on another.
 
 A bake made before, or with the key off, gains its composed textures without Blender:
 

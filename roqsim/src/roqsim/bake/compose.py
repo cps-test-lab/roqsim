@@ -637,6 +637,17 @@ def composed_constants() -> dict:
     return json.loads(json.dumps(_constants()))
 
 
+def _inputs_digest(job, root: Path, meta: dict, export, texture_digest) -> str:
+    """The digest of what the composition of *job* (:func:`match`) reads
+    (:func:`.compose_cache.entity_digest`)."""
+    ename, cur, _sub, ci, _keep, _present = job
+    size = int(meta["entities"][ename]["size"])
+    k = detail_upscale(
+        cur.pos[ci], cur.uv1[ci], cur.mat[ci], export.materials, export.textures, size
+    )
+    return compose_cache.entity_digest(job, root, meta, export.materials, texture_digest, k)
+
+
 def from_store(jobs: list, root: Path, meta: dict, export) -> tuple[dict, dict]:
     """Which of *jobs* (:func:`match`) draw the composed texture the bake at *root* holds:
     ``({name: its composed record}, {name: why not})``. One does where the bake's textures were composed
@@ -665,7 +676,7 @@ def from_store(jobs: list, root: Path, meta: dict, export) -> tuple[dict, dict]:
         if not keep.all():
             return "some geoms of the light map are not in the world"
         try:
-            inputs = compose_cache.entity_digest(job, root, meta, export.materials, digest)
+            inputs = _inputs_digest(job, root, meta, export, digest)
         except OSError as err:
             return f"a light map cannot be read ({err})"
         if inputs != entry.get("inputs"):
@@ -742,7 +753,7 @@ def compose_bake(analysis: Analysis, root: Path, meta: dict, progress=None) -> t
             "upscale": int(info["upscale"]),
             "emission": float(emission),
             "clipped_share": float(info["clipped_share"]),
-            "inputs": compose_cache.entity_digest(job, root, meta, export.materials, digest),
+            "inputs": _inputs_digest(job, root, meta, export, digest),
         }
         data = encode_composed(img)
         record["digest"] = composed_digest(data)

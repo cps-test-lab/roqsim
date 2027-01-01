@@ -114,12 +114,29 @@ def texture_digests(textures):
     return digest
 
 
-def entity_digest(job, root: Path, meta: dict, materials, texture_digest) -> str:
+#: A normal's component below this is float noise around zero (a turned geom's, whose last bits depend
+#: on the CPU), far below what the single precision a composition computes in tells from zero.
+NORMAL_NOISE = 1e-9
+
+
+def _normals(nrm) -> np.ndarray:
+    """Normals as a composition reads them, in single precision, the noise around zero dropped."""
+    out = np.asarray(nrm, np.float32).copy()
+    out[np.abs(out) < NORMAL_NOISE] = 0.0
+    return out
+
+
+def entity_digest(job, root: Path, meta: dict, materials, texture_digest, upscale: int) -> str:
     """A digest of everything the composition of one entity reads: its light map's files and scale,
-    the bake's exposure, its layout cut to the triangles in the world, the world's triangles,
-    normals, albedo UVs and materials for them, and each of those materials' colour and texture
-    (*texture_digest*, :func:`texture_digests`). *job* is one of :func:`roqsim.bake.compose.match`'s.
+    the bake's exposure, its layout cut to the triangles in the world, the world's normals, albedo UVs
+    and materials for them, each of those materials' colour and texture (*texture_digest*,
+    :func:`texture_digests`), and *upscale*, how much finer than its light map it is composed
+    (:func:`roqsim.bake.compose.detail_upscale`). *job* is one of :func:`roqsim.bake.compose.match`'s.
     Two compositions of the same digest make the same texture, texel for texel.
+
+    The triangles' positions shape a composition through *upscale* alone, and its normals in single
+    precision, so they are taken as that: their last bits in double precision are another CPU's to
+    decide, and a bake made on one machine is read on another.
 
     A material is taken by what it is, numbered in the order the entity's triangles first use it,
     not by its index in the world: a world drawn without some of its geoms (a removed ceiling) numbers
@@ -127,7 +144,9 @@ def entity_digest(job, root: Path, meta: dict, materials, texture_digest) -> str
     ename, cur, sub, ci, _keep, _present = job
     entry = meta["entities"][ename]
     h = _Hash()
-    h.text([ename, float(meta["exposure"]), entry.get("light_scale"), entry.get("size")])
+    h.text(
+        [ename, float(meta["exposure"]), entry.get("light_scale"), entry.get("size"), int(upscale)]
+    )
     for kind in ("light", "chroma"):
         h.bytes((Path(root) / f"{ename}.{kind}.png").read_bytes())
     mat = np.asarray(cur.mat[ci])
@@ -135,7 +154,7 @@ def entity_digest(job, root: Path, meta: dict, materials, texture_digest) -> str
     order = np.argsort(first, kind="stable")
     rank = np.empty(len(used), np.int64)
     rank[order] = np.arange(len(used))
-    for a in (sub.uv, sub.geom, sub.flip, cur.pos[ci], cur.nrm[ci], cur.uv1[ci], rank[inverse]):
+    for a in (sub.uv, sub.geom, sub.flip, _normals(cur.nrm[ci]), cur.uv1[ci], rank[inverse]):
         h.array(a)
     for m in used[order]:
         material = materials[int(m)]
