@@ -125,18 +125,20 @@ A room of about 45 m² with 30 props: 32 light maps.
   the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
   texel on disk, depending on what it holds (a plain floor least, a prop most). With
   ``store_composed: true`` the composed textures come on top: for a furnished building of about
-  3,300 geoms (without its ceiling) and 417 light maps (with it), 29 MB beside 23 MB of light maps
-  (a made-up light; a real one compresses less, by about a third on the light maps measured).
+  3,300 geoms (without its ceiling) and 417 light maps (with it), about 1.25 times the bytes of its
+  light maps (a made-up light; a real one compresses less, by about a third on the light maps
+  measured).
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
   the GPU, against 16 unbaked). The light maps are composed side by side, a large one in bands of rows
   (``BAND_TEXELS`` in ``roqsim.bake.compose``), so the time grows with the texels over the CPU's
   cores rather than with the largest map; the maps of an entity none of whose geoms is in the world
   (a ceiling the world removes) are not read. The compiled copy of the world the bake is checked
   against is let go once the world is drawn. A furnished building of a few thousand geoms and about
-  240 light maps composes in about 8 s on a desktop CPU. With its composed textures in the bake
-  (``store_composed``) nothing is composed, and that building loads in about half the time where the
-  user's cache holds nothing of it.
-  ``roqsim bake --compose-only`` takes a few minutes for its 417 light maps.
+  240 light maps composes in about 8 s on a desktop CPU. With the composed textures in the bake
+  (``store_composed``) nothing is composed: the building of about 3,300 geoms above, drawn with 239
+  of its 417 light maps, then loads in about half the time where the user's cache holds nothing of
+  it, and in the same time as from a warm cache. ``roqsim bake --compose-only`` takes about as long
+  as one or two such loads that compose.
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's
   frame rate; most of that is the key light's shadow pass. In software GL (no GPU) set ``moving_shadows: false``
   and the baked world draws at the unbaked world's rate; only what moves loses its shadow.
