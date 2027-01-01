@@ -101,6 +101,9 @@ how much of the bake they are and names the largest files of both kinds. They ar
 encoded light maps after Blender, as a load composes them, so a bake refused for its size composes
 them again from the kept passes once ``max_mb`` is raised, still without Blender.
 
+A bake stopped while it is written (a full disk) leaves no ``bake.json``: the world is drawn unbaked
+and says so until the same command, run again, writes it from the kept passes.
+
 A light map Blender cannot bake (an error while laying it out or baking it) is said in its log with
 the light map's name and the reason (``roqsim-bake: cannot bake desk_3: RuntimeError: ...``), and
 Blender goes on with the rest. Once all are through, the bake fails listing each such light map and
@@ -299,9 +302,9 @@ composed texture instead of composing it when all of these hold, and composes it
   map with a removed ceiling, composes; one that lost all is not drawn);
 - what its composition reads is what it read then: its light map's files, the exposure, and the
   world's normals, UVs, materials and textures, and how fine these make the composed texture, kept as
-  a digest with each texture. So a read texture is, texel for texel, the one composing would make. The
-  float noise another CPU leaves in a turned geom's position or normal is not in the digest: a bake
-  made on one machine is read on another.
+  a digest with each texture. So a read texture is the one composing would make. The float noise
+  another CPU leaves in a turned geom's position or normal is not in the digest: a bake made on one
+  machine is read on another.
 
 A bake made before, or with the key off, gains its composed textures without Blender:
 

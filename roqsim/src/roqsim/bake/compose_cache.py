@@ -135,7 +135,7 @@ def entity_digest(job, root: Path, meta: dict, materials, texture_digest, upscal
     and materials for them, each of those materials' colour and texture (*texture_digest*,
     :func:`texture_digests`), and *upscale*, how much finer than its light map it is composed
     (:func:`roqsim.bake.compose.detail_upscale`). *job* is one of :func:`roqsim.bake.compose.match`'s.
-    Two compositions of the same digest make the same texture, texel for texel.
+    Two compositions of the same digest make the same texture, up to the float noise in the normals.
 
     The triangles' positions shape a composition through *upscale* alone, and its normals in single
     precision, so they are taken as that (:func:`_normals`): their last bits in double precision are
