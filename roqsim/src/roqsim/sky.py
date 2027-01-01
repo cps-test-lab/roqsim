@@ -73,8 +73,11 @@ LAMP_W_M2 = 3.0
 #: The radiance (W/(m² sr)) of the bake's uniform white sky per unit of the sky: an open face then
 #: receives :data:`SKY_TO_LAMP` times what a lamp of ``diffuse`` 1 gives it.
 SKY_RADIANCE = SKY_TO_LAMP * LAMP_W_M2 / math.pi
-#: The name of the skybox texture :func:`add_backdrop` adds.
+#: The name of the skybox texture :func:`add_backdrop` adds, numbered where the world has a texture
+#: of that name.
 BACKDROP_TEXTURE = "sky"
+#: The custom numeric that holds a world's sky where its own lights are replaced (:func:`keep_sky`).
+SKY_NUMERIC = "roqsim_sky"
 
 
 def _sum(head_on: bool, head_ambient, head_diffuse, light_ambients) -> float:
@@ -86,10 +89,21 @@ def _sum(head_on: bool, head_ambient, head_diffuse, light_ambients) -> float:
 
 def sky(model: mujoco.MjModel) -> float:
     """The sky of a compiled *model*: its headlight's ambient and diffuse (when it is on) and its
-    active lights' ambient, each the mean of its RGB."""
+    active lights' ambient, each the mean of its RGB; of a world whose lights were replaced, the sky
+    it had before (:func:`keep_sky`)."""
+    kept = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_NUMERIC, SKY_NUMERIC)
+    if kept >= 0:
+        return float(model.numeric_data[model.numeric_adr[kept]])
     h = model.vis.headlight
     lights = [model.light_ambient[i] for i in range(model.nlight) if bool(model.light_active[i])]
     return _sum(int(h.active) != 0, h.ambient, h.diffuse, lights)
+
+
+def keep_sky(spec: mujoco.MjSpec) -> None:
+    """Record *spec*'s sky in it, for :func:`sky` to read once its lights are replaced: a baked world
+    is drawn with the light of a run-time rig, whose ambient is not the world's."""
+    s = sky_of_spec(spec)
+    spec.add_numeric(name=SKY_NUMERIC, data=[s], size=1)
 
 
 def sky_of_spec(spec: mujoco.MjSpec) -> float:
@@ -119,8 +133,12 @@ def add_backdrop(spec: mujoco.MjSpec, s: float | None = None) -> bool:
     if has_skybox(spec):
         return False
     rgb = backdrop_rgb(sky_of_spec(spec) if s is None else s)
+    taken = {t.name for t in spec.textures}
+    name, n = BACKDROP_TEXTURE, 2
+    while name in taken:
+        name, n = f"{BACKDROP_TEXTURE}_{n}", n + 1
     tex = spec.add_texture()
-    tex.name = BACKDROP_TEXTURE
+    tex.name = name
     tex.type = mujoco.mjtTexture.mjTEXTURE_SKYBOX
     tex.builtin = mujoco.mjtBuiltin.mjBUILTIN_FLAT
     tex.width = tex.height = 8

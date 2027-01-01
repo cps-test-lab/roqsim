@@ -251,6 +251,25 @@ def test_a_world_that_sets_the_bakes_sky_is_refused_saying_what_to_set(tmp_path)
         loaded(write_world(tmp_path, sky=20))
 
 
+def test_a_baked_worlds_sky_is_the_one_it_was_baked_with_not_its_rigs(tmp_path):
+    from roqsim.sky import sky
+
+    world = write_world(tmp_path)
+    unbaked = loaded(world)
+    had = sky(unbaked.ctx.model)
+    unbaked.shutdown()
+    synthetic_bake(world)
+    engine = loaded(world)
+    try:
+        assert codes(engine) == ["bake_used"]
+        m = engine.ctx.model
+        # The rig's own ambient is another number: read from its lights, the sky would be that.
+        assert sum(float(np.mean(a)) for a in m.light_ambient) != pytest.approx(had)
+        assert sky(m) == pytest.approx(had)
+    finally:
+        engine.shutdown()
+
+
 def test_a_composed_texture_reads_back_byte_for_byte(tmp_path):
     from roqsim.bake.store import composed_digest, composed_file, encode_composed, read_composed
 

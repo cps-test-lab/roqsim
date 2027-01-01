@@ -57,6 +57,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .. import double_sided, presence
+from ..sky import keep_sky
 from . import compose_cache
 from .analysis import Analysis
 from .settings import MAX_TEXTURE, RIG, fill_direction, rig_light
@@ -1142,7 +1143,9 @@ def _welded_to_world(body, spec: mujoco.MjSpec) -> bool:
 
 def _rig(spec: mujoco.MjSpec, moving_shadows: bool, prefix: str) -> None:
     """Replace the world's lights by :data:`roqsim.bake.settings.RIG`. A light on what moves (a
-    robot's headlamp) is not the world's and stays."""
+    robot's headlamp) is not the world's and stays. The world's sky is kept for what reads it from
+    the drawn model (:func:`roqsim.sky.sky`)."""
+    keep_sky(spec)
     for light in list(spec.lights):
         if _welded_to_world(light.parent, spec):
             spec.delete(light)

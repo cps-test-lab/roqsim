@@ -76,6 +76,19 @@ def test_a_backdrop_is_added_as_a_flat_skybox_of_the_specs_sky():
     spec.compile()
 
 
+def test_a_texture_of_the_worlds_own_named_sky_does_not_stop_the_backdrop():
+    spec = mujoco.MjSpec.from_string(
+        WORLD.replace(
+            "<worldbody>",
+            '<asset><texture name="sky" type="2d" builtin="flat" width="8" height="8"/></asset>'
+            "<worldbody>",
+        )
+    )
+    assert add_backdrop(spec)
+    assert [t.name for t in spec.textures] == ["sky", "sky_2"]
+    spec.compile()
+
+
 def test_a_skybox_of_the_worlds_own_is_kept():
     spec = mujoco.MjSpec.from_string(
         WORLD.replace(
