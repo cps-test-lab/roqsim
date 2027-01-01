@@ -1617,19 +1617,15 @@ def test_a_rebake_without_the_key_removes_the_composed_textures(fake_blender, tm
 
 
 def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
-    """With store_composed the estimate adds each light map's composed texels, at the default rate
-    for a world baked before without them -- nothing at the least, as the least refuses a bake -- and
-    at the rate its last bake's took, per class of surface, once it has some."""
+    """With store_composed the estimate adds each light map's composed texels at the most, at the
+    default rate for a world baked before without them and at what its last bake's took, per class of
+    surface, once it has some. At the least, which refuses a bake, it adds nothing."""
+    from roqsim.bake.compose import detail_upscale
+
     world = write_world(tmp_path, store_composed=True)
     engine, plugin = _plugin(world)
     try:
-        root = plugin.root
-        low0, high0, _ = run.estimate_bytes(plugin.analysis, root)
-        low, high, per = run.estimate_bytes(plugin.analysis, root, store_composed=True)
-        lo, hi = run.COMPOSED_BYTES_PER_TEXEL
-        export = plugin.analysis.export
-        from roqsim.bake.compose import detail_upscale
-
+        root, export = plugin.root, plugin.analysis.export
         fine = {
             n: float(
                 e.size
@@ -1638,19 +1634,21 @@ def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
             ** 2
             for n, e in export.entities.items()
         }
-        texels = sum(fine.values())
-        assert lo == 0 and low == low0 and high == pytest.approx(high0 + hi * texels)
-        assert sum(per.values()) == pytest.approx(low)
+        low0, high0, per0 = run.estimate_bytes(plugin.analysis, root)
+        low, high, per = run.estimate_bytes(plugin.analysis, root, store_composed=True)
+        assert high == pytest.approx(high0 + run.COMPOSED_BYTES_PER_TEXEL * sum(fine.values()))
+        assert low == low0 and per == per0
         run.bake(plugin, blender=fake_blender())
         meta = json.loads((root / "bake.json").read_text())
-        # The same world again: each class takes what it took, so the least is that over the slack.
         stored = sum(
             (root / e["composed"]["file"]).stat().st_size for e in meta["entities"].values()
         )
+        # The same world again: each class takes what it took, so the most is that and the slack.
         assert {n: float(e["composed"]["size"]) ** 2 for n, e in meta["entities"].items()} == fine
-        light, _, _ = run.estimate_bytes(plugin.analysis, root)
-        low, _, _ = run.estimate_bytes(plugin.analysis, root, store_composed=True)
-        assert low == pytest.approx(light + stored / run.RATE_SLACK, rel=1e-6)
+        low0, high0, _ = run.estimate_bytes(plugin.analysis, root)
+        low, high, _ = run.estimate_bytes(plugin.analysis, root, store_composed=True)
+        assert low == low0
+        assert high == pytest.approx(high0 + stored * run.RATE_SLACK, rel=1e-6)
     finally:
         engine.shutdown()
 
@@ -1664,7 +1662,8 @@ def test_a_damaged_composed_record_does_not_stop_the_next_bake(fake_blender, tmp
     whole = json.loads(path.read_text())
     meta = json.loads(path.read_text())
     first, second, *_ = meta["entities"].values()
-    del first["composed"]["size"], second["composed"]["file"]
+    del first["composed"]["size"]
+    second["composed"] = ["not a record"]
     path.write_text(json.dumps(meta))
     _bake(world, blender=fake_blender())
     again = json.loads(path.read_text())["entities"]

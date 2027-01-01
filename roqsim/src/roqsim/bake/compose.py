@@ -645,7 +645,7 @@ def from_store(jobs: list, root: Path, meta: dict, export) -> tuple[dict, dict]:
     the light maps' files are read, none is decoded."""
     record = meta.get("composed")
     names = [job[0] for job in jobs]
-    if not record:
+    if not isinstance(record, dict):
         return {}, dict.fromkeys(names, "the bake holds no composed textures")
     if record.get("version") != COMPOSE_VERSION:
         why = (
@@ -660,7 +660,7 @@ def from_store(jobs: list, root: Path, meta: dict, export) -> tuple[dict, dict]:
     def check(job):
         ename, *_, keep, _present = job
         entry = meta["entities"][ename].get("composed")
-        if entry is None:
+        if not isinstance(entry, dict):
             return "it holds no composed texture for the light map"
         if not keep.all():
             return "some geoms of the light map are not in the world"

@@ -25,8 +25,8 @@ last bake took with the same settings (else at a low default), refusing only a b
 and exactly once encoded, the passes then kept so that a second run with ``max_mb`` raised only
 encodes them. With the component's ``store_composed``, the bake also keeps each light map's composed
 texture (:func:`roqsim.bake.compose.compose_bake`), composed from the encoded light maps after
-Blender; they count in both judgements, and a bake going on from its passes composes them again,
-without Blender. ``--compose-only`` gives a fresh bake made without them its composed textures, from
+Blender; they count in the exact judgement, and in the first only in the size it says, as no least
+size of them is sure; a bake going on from its passes composes them again, without Blender. ``--compose-only`` gives a fresh bake made without them its composed textures, from
 its light maps and the world, without Blender (:func:`compose_only`). An entity whose geometry and size are unchanged since the last bake reuses its
 lightmap UVs (the slowest step), so a bake after a light or a setting changed path-traces again without laying out again.
 
@@ -661,11 +661,10 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
 #: Bytes on disk per light-map texel, at the least and at the most, for a world baked before by no
 #: bake to measure: measured 0.09 (a floor) to 0.21 (a prop) on a furnished room at 64 samples.
 BYTES_PER_TEXEL = (0.08, 0.25)
-#: Bytes on disk per composed texel (``store_composed``), at the least and at the most, for a world
-#: whose last bake holds none to measure: about 0.22 measured with a building's baked light on its
-#: props, 0.3 with a smooth made-up light over all of it. Nothing at the least: a plain texture many
-#: times finer than an even light takes next to nothing, and the least refuses a bake before Blender.
-COMPOSED_BYTES_PER_TEXEL = (0.0, 0.45)
+#: Bytes on disk per composed texel (``store_composed``), at the most, for a world whose last bake
+#: holds none to measure: about 0.22 measured with a building's baked light on its props, 0.3 with a
+#: smooth made-up light over all of it.
+COMPOSED_BYTES_PER_TEXEL = 0.45
 #: How far a world's next bake may differ from its last one's bytes per texel, either way.
 RATE_SLACK = 1.25
 #: Why the bytes are capped, said with every refusal.
@@ -719,11 +718,14 @@ def estimate_bytes(
     and the least per entity: per class of surface at the bytes per texel the world's last bake
     took (within :data:`RATE_SLACK`) when it was baked with the same settings, else at
     :data:`BYTES_PER_TEXEL` (the samples, the bounces and the denoiser change the rate several times
-    over). With *store_composed*, each entity's composed texture counts too: its texels from the light
-    map's size and how much finer its textures make it (:func:`roqsim.bake.compose.detail_upscale`),
-    per class of surface at the bytes per composed texel of the world's last bake when it holds composed textures of the
-    same settings and :data:`~roqsim.bake.compose.COMPOSE_VERSION` (within :data:`RATE_SLACK`), else
-    at :data:`COMPOSED_BYTES_PER_TEXEL`."""
+    over). With *store_composed*, each entity's composed texture counts too, at the most only: its
+    texels from the light map's size and how much finer its textures make it
+    (:func:`roqsim.bake.compose.detail_upscale`), at the bytes per composed texel the world's last bake
+    took per class of surface (within :data:`RATE_SLACK`) when it holds composed textures of the same
+    settings and :data:`~roqsim.bake.compose.COMPOSE_VERSION`, else at
+    :data:`COMPOSED_BYTES_PER_TEXEL`. Nothing is sure at the least, which is what refuses a bake: a plain
+    texture many times finer than an even light takes next to nothing, and a light map that grows may
+    be composed at fewer texels than its asked size gives."""
     rates: dict[str, tuple[float, float]] = {}
     meta = read_meta(root) if Path(root).is_dir() else None
     same = bool(
@@ -751,13 +753,14 @@ def estimate_bytes(
     if store_composed:
         from .compose import COMPOSE_VERSION, detail_upscale
 
-        composed: dict[str, tuple[float, float]] = {}
-        if same and (meta.get("composed") or {}).get("version") == COMPOSE_VERSION:
+        composed: dict[str, float] = {}
+        record = meta.get("composed") if same else None
+        if isinstance(record, dict) and record.get("version") == COMPOSE_VERSION:
             by_class = {}
             for entry in meta.get("entities", {}).values():
-                rec = entry.get("composed") or {}
+                rec = entry.get("composed")
                 # A record damaged in bake.json measures nothing; the bake writes it anew.
-                if not rec.get("file") or not rec.get("size"):
+                if not isinstance(rec, dict) or not rec.get("file") or not rec.get("size"):
                     continue
                 path = Path(root) / rec["file"]
                 if not path.is_file():
@@ -765,19 +768,13 @@ def estimate_bytes(
                 acc = by_class.setdefault(entry.get("class", ""), [0.0, 0.0])
                 acc[0] += path.stat().st_size
                 acc[1] += float(rec["size"]) ** 2
-            composed = {
-                c: (b / t / RATE_SLACK, b / t * RATE_SLACK) for c, (b, t) in by_class.items()
-            }
+            composed = {c: b / t * RATE_SLACK for c, (b, t) in by_class.items()}
         export = analysis.export
-        for name, ent in export.entities.items():
-            lo, hi = composed.get(ent.cls, COMPOSED_BYTES_PER_TEXEL)
+        for ent in export.entities.values():
             k = detail_upscale(
                 ent.pos, ent.uv1, ent.mat, export.materials, export.textures, ent.size
             )
-            texels = float(ent.size * k) ** 2
-            per[name] += lo * texels
-            low += lo * texels
-            high += hi * texels
+            high += composed.get(ent.cls, COMPOSED_BYTES_PER_TEXEL) * float(ent.size * k) ** 2
     return low, high, per
 
 

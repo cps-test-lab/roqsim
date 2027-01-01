@@ -93,9 +93,10 @@ estimate (``about 9.1 to 14.2 MB, max_mb 12``). A bake only perhaps over is judg
 encoded: refused then, its passes stay in the work directory, and the same command with ``max_mb``
 raised encodes them without baking again (``every light map is in DIR; encoding only``), in seconds.
 
-With ``store_composed: true`` the composed textures count too, in the estimate (from each light
-map's size and how much finer its textures make it, at the bytes per composed texel of the world's
-last bake when it holds them, else at up to 0.45, and nothing at the least) and in the exact judgement, where a refusal says
+With ``store_composed: true`` the composed textures count too: in the estimate's upper end (from each
+light map's size and how much finer its textures make it, at the bytes per composed texel of the
+world's last bake when it holds them, else at 0.45; its lower end, which refuses a bake, leaves them
+out, as a plain texture may take next to nothing) and in the exact judgement, where a refusal says
 how much of the bake they are and names the largest files of both kinds. They are composed from the
 encoded light maps after Blender, as a load composes them, so a bake refused for its size composes
 them again from the kept passes once ``max_mb`` is raised, still without Blender.
@@ -124,7 +125,7 @@ A room of about 45 m² with 30 props: 32 light maps.
   the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
   texel on disk, depending on what it holds (a plain floor least, a prop most). With
   ``store_composed: true`` the composed textures come on top: for a furnished building of about
-  3,300 geoms and 417 light maps, 29 MB beside 23 MB of light maps (a made-up light; a real one
+  3,300 geoms (without its ceiling) and 417 light maps (with it), 29 MB beside 23 MB of light maps (a made-up light; a real one
   compresses less, by about a third on the light maps measured).
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
   the GPU, against 16 unbaked). The light maps are composed side by side, a large one in bands of rows

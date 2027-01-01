@@ -1452,7 +1452,7 @@ def test_a_warm_cache_spares_decoding_the_stored_textures(tmp_path, monkeypatch)
     world = write_world(tmp_path)
     root = synthetic_bake(world, light=0.8)
     meta = _store_composed(world, root)
-    del meta["entities"]["P"]["composed"]
+    meta["entities"]["P"]["composed"] = "not a record"
     (root / "bake.json").write_text(json.dumps(meta))
     first, stats = _loaded_stats(world)
     assert stats["cache"] == "miss" and stats["composed"]["composed"] == 1
