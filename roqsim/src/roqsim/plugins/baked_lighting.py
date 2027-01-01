@@ -65,6 +65,8 @@ schema)::
                             #   hangs on a joint to the world does and what floats free does not
       moving_shadows: true  # the key light throws the shadow of what moves (off for software GL)
       cache: true           # keep the composed bake in $XDG_CACHE_HOME/roqsim/composed, load it from there
+      store_composed: false # true: roqsim bake also keeps the composed textures in the bake (counted in
+                            #   max_mb), and a load reads them instead of composing
       max_mb: 5.0           # the most the bake may take on disk; roqsim bake fails above it
 """
 
@@ -137,6 +139,12 @@ class BakedLightingPlugin(Plugin):
             bool,
             default=True,
             doc="keep the composed bake in the user's cache, and load it from there",
+        ),
+        "store_composed": Field(
+            bool,
+            default=False,
+            doc="roqsim bake also keeps each light map's composed texture in the bake (counted in "
+            "max_mb); a load reads it instead of composing it",
         ),
         "max_mb": Field(
             float, default=5.0, minimum=0.0, unit="MB", doc="the bake's size cap on disk"
@@ -324,6 +332,15 @@ class BakedLightingPlugin(Plugin):
             )
             return
         self.compose_stats = stats
+        made = stats["composed"]
+        if made["composed"]:
+            log.info(
+                "%s: composed %d of %d light maps (%s)",
+                self.address,
+                made["composed"],
+                made["stored"] + made["composed"],
+                "; ".join(f"{why}: {n}" for why, n in made["why"].items()),
+            )
         if verdict["status"] == "partial":
             raise_condition(
                 ctx,
@@ -348,5 +365,6 @@ class BakedLightingPlugin(Plugin):
                 "compose_seconds": stats["seconds"],
                 "geoms": stats["geoms"],
                 "cache": stats["cache"],
+                "composed": stats["composed"],
             },
         )

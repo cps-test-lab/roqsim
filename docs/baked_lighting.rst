@@ -93,6 +93,17 @@ estimate (``about 9.1 to 14.2 MB, max_mb 12``). A bake only perhaps over is judg
 encoded: refused then, its passes stay in the work directory, and the same command with ``max_mb``
 raised encodes them without baking again (``every light map is in DIR; encoding only``), in seconds.
 
+With ``store_composed: true`` the composed textures count too: in the estimate's upper end (from each
+light map's size and how much finer its textures make it, at the bytes per composed texel of the
+world's last bake when it holds them, else at 0.45; its lower end, which refuses a bake, leaves them
+out, as a plain texture may take next to nothing) and in the exact judgement, where a refusal says
+how much of the bake they are and names the largest files of both kinds. They are composed from the
+encoded light maps after Blender, as a load composes them, so a bake refused for its size composes
+them again from the kept passes once ``max_mb`` is raised, still without Blender.
+
+A bake stopped while it is written (a full disk) leaves no ``bake.json``: the world is drawn unbaked
+and says so until the same command, run again, writes it from the kept passes.
+
 A light map Blender cannot bake (an error while laying it out or baking it) is said in its log with
 the light map's name and the reason (``roqsim-bake: cannot bake desk_3: RuntimeError: ...``), and
 Blender goes on with the rest. Once all are through, the bake fails listing each such light map and
@@ -115,14 +126,22 @@ A room of about 45 m² with 30 props: 32 light maps.
   `A long bake: progress, failures, going on`_.
 - **On disk**: about 4 MB (3.8). The default cap is 5 MB per world (``max_mb``): every rebake adds its size to
   the history of the repository the world lives in. A light map takes about 0.1 to 0.2 bytes per
-  texel on disk, depending on what it holds (a plain floor least, a prop most).
+  texel on disk, depending on what it holds (a plain floor least, a prop most). With
+  ``store_composed: true`` the composed textures come on top: for a furnished building of about
+  3,300 geoms (without its ceiling) and 417 light maps (with it), about 1.25 times the bytes of its
+  light maps (a made-up light; a real one compresses less, by about a third on the light maps
+  measured).
 - **Load**: five to ten seconds more, composing the textures in memory (about 150 MiB of textures on
   the GPU, against 16 unbaked). The light maps are composed side by side, a large one in bands of rows
   (``BAND_TEXELS`` in ``roqsim.bake.compose``), so the time grows with the texels over the CPU's
   cores rather than with the largest map; the maps of an entity none of whose geoms is in the world
   (a ceiling the world removes) are not read. The compiled copy of the world the bake is checked
   against is let go once the world is drawn. A furnished building of a few thousand geoms and about
-  240 light maps composes in about 8 s on a desktop CPU.
+  240 light maps composes in about 8 s on a desktop CPU. With the composed textures in the bake
+  (``store_composed``) nothing is composed: the building of about 3,300 geoms above, drawn with 239
+  of its 417 light maps, then loads in about half the time where the user's cache holds nothing of
+  it, and in the same time as from a warm cache. ``roqsim bake --compose-only`` takes about as long
+  as one or two such loads that compose.
 - **Drawing**: on a GPU, the colour camera runs at between half and two thirds of the unbaked world's
   frame rate; most of that is the key light's shadow pass. In software GL (no GPU) set ``moving_shadows: false``
   and the baked world draws at the unbaked world's rate; only what moves loses its shadow.
@@ -156,8 +175,10 @@ The keys
        exclude: []         # static geoms (glob on the name) left unbaked, lit live
        occluders: [...]    # the moving geoms (globs) whose shadow is baked; see below
        moving_shadows: true
-       max_mb: 5.0
+       max_mb: 5.0         # the bake's size on disk, its composed textures included
        cache: true         # keep the composed pages for the next load; not in the fingerprint
+       store_composed: false  # roqsim bake also keeps the composed textures in the bake, and a load
+                           #   reads them instead of composing; not in the fingerprint
 
 Everything that changes the result is a key, so the world says how it was baked and the bake's
 fingerprint sees it; ``roqsim bake``'s flags (``--device``, ``--jobs``, ``--blender``) change none.
@@ -269,6 +290,48 @@ cache (``$XDG_CACHE_HOME/roqsim/composed``, the eight most recently used) and th
 same world reads them back instead. The entry is keyed on a hash of every input the composition
 reads -- every file of the bake, each entity's triangles, UVs and materials, the textures they name,
 and roqsim's own code that composes it -- so a change to any of them composes again; ``cache: false`` composes every time and keeps nothing.
+
+A bake may also hold the composed textures themselves, one lossless WebP per light map
+(``<entity>.composed.webp``, ``python -m pydoc roqsim.bake.store``): ``roqsim bake`` writes them
+when the world sets ``store_composed: true``. They are off by default because they cost disk: a
+composed texture is in colour and, where an entity's textures are finer than its light map, finer
+too, so they take about as many bytes as the light maps again, or more, and every rebake adds them
+to the history of the repository the world lives in. They count in ``max_mb``. The key is not in the
+fingerprint, so turning it on or off never makes a bake stale, and a load reads composed textures
+wherever a bake holds fitting ones, whichever world made it. A load reads a light map's
+composed texture instead of composing it when all of these hold, and composes it otherwise:
+
+- the bake is fresh, or partial (as for drawing it at all);
+- its textures were composed by this roqsim's composition (``COMPOSE_VERSION`` in
+  ``roqsim.bake.compose``, raised with every change that changes a texel) for the run-time rig and
+  composition constants as they are;
+- every geom of the light map is in the world (a light map that lost some, such as walls sharing a
+  map with a removed ceiling, composes; one that lost all is not drawn);
+- what its composition reads is what it read then: its light map's files, the exposure, and the
+  world's normals, UVs, materials and textures, and how fine these make the composed texture, kept as
+  a digest with each texture. So a read texture is the one composing would make. The float noise
+  another CPU leaves in a turned geom's position or normal is not in the digest: a bake made on one
+  machine is read on another.
+
+A bake made before, or with the key off, gains its composed textures without Blender:
+
+.. code-block:: bash
+
+   roqsim bake worlds/building.yaml --compose-only
+
+loads the world as ``roqsim bake`` does, composes every light map from the bake's own maps and the
+world, checks ``max_mb``, and writes only the composed textures and their records in ``bake.json``;
+the light maps and the fingerprint stay byte for byte. It is refused for a world whose
+``store_composed`` is false (the next bake would drop them again), for a bake missing or stale, and
+for a world loaded without some of the bake's geoms: the textures are composed whole, so load the
+world as it was baked (a ``--set`` that keeps what a plugin removes).
+
+The load says once why it composed what it did: a log line (``composed 3 of 239 light maps (...)``)
+and ``composed`` in the ``bake_used`` record (how many were read, how many composed, each reason and
+how many). A load from the user's cache composes nothing and logs no such line; its record says
+``cache: hit``. A texture that cannot be read, or is not the file its record was written with (a
+merge that took one without the other), is composed, with a warning. When nothing is left to
+compose, the user's cache is neither read nor written (``cache: unused`` in the record).
 
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not
 declare it draws the bake (``baked_lighting`` in ``roqsim renderers describe``) is refused when the

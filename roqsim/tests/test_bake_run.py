@@ -1531,3 +1531,301 @@ def test_a_two_sided_floor_is_pushed_apart_across_the_maps_its_sides_lie_in(tmp_
         baked = np.load(tmp_path / "work" / "entities" / f"{name}.npz")["pos"][mine]
         heights[name] = sorted(np.unique(np.round(baked[..., 2], 6)))
     assert heights == {"floor": [0.0005], "shell": [-0.0005]}
+
+
+def _drawn_stats(world, cache=True):
+    from test_assets import model_signature
+
+    from roqsim.plugins.baked_lighting import BakedLightingPlugin
+
+    overrides = {"components": {"baked_lighting": {"cache": cache}}}
+    engine = Engine(load_config(str(world), overrides), preview=True)
+    engine.setup()
+    try:
+        assert [c["code"] for c in engine.ctx.conditions][-1] == "bake_used"
+        (plugin,) = [p for p in engine.plugins if isinstance(p, BakedLightingPlugin)]
+        return model_signature(engine.ctx.model), plugin.compose_stats
+    finally:
+        engine.shutdown()
+
+
+def test_without_store_composed_the_bake_has_no_composed_textures(fake_blender, tmp_path):
+    world = write_world(tmp_path)
+    summary = _bake(world, blender=fake_blender())
+    meta = json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+    assert "composed" not in meta and summary["composed_bytes"] == 0
+    assert not list((tmp_path / "room.bake").glob("*.composed.webp"))
+
+
+def test_store_composed_keeps_what_a_load_would_compose(fake_blender, tmp_path, monkeypatch):
+    """With store_composed the bake holds every light map's composed texture, counted in its size,
+    and a load reads them, drawing what composing draws."""
+    from roqsim.bake import compose as compose_module
+
+    world = write_world(tmp_path, store_composed=True)
+    summary = _bake(world, blender=fake_blender())
+    root = tmp_path / "room.bake"
+    meta = json.loads((root / "bake.json").read_text())
+    assert meta["composed"]["version"] == compose_module.COMPOSE_VERSION
+    files = sorted(p.name for p in root.glob("*.composed.webp"))
+    assert files == sorted(f"{e}.composed.webp" for e in meta["entities"])
+    assert summary["composed_bytes"] == sum((root / f).stat().st_size for f in files)
+    assert meta["bytes"] == sum(p.stat().st_size for p in root.iterdir() if p.name != "bake.json")
+    assert "compose_s" in summary["times"]
+    stored, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["composed"] == 0
+    monkeypatch.setattr(compose_module, "COMPOSE_VERSION", compose_module.COMPOSE_VERSION + 1)
+    composed, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["stored"] == 0
+    assert stored == composed
+
+
+def test_a_bake_over_max_mb_with_its_composed_textures_writes_them_without_blender_once_raised(
+    fake_blender, tmp_path, monkeypatch
+):
+    """The composed textures count in max_mb: a bake its light maps alone would fit is refused with
+    them, naming them, its passes kept; with max_mb raised it encodes and composes, without
+    Blender."""
+    world = write_world(tmp_path, max_mb=5.0)
+    work, calls = tmp_path / "work", tmp_path / "calls"
+    monkeypatch.setenv("FAKE_BLENDER_NOISE", "1.0")
+    monkeypatch.setenv("FAKE_BLENDER_CALLS", str(calls))
+    light_only = _bake(world, blender=fake_blender(), work=tmp_path / "work0")["bytes"]
+    world = write_world(tmp_path, max_mb=light_only / 1e6 * 1.01, store_composed=True)
+    with pytest.raises(
+        BakeRunError,
+        match=r"MB of it composed textures\), over max_mb .*composed\.webp.*store_composed: false"
+        r".*with max_mb raised it only encodes and composes them, without baking",
+    ):
+        _bake(world, blender=fake_blender(), work=work)
+    processes = len(_calls(calls))
+    world = write_world(tmp_path, max_mb=50.0, store_composed=True)
+    said = []
+    summary = _bake(world, blender=fake_blender(), work=work, log=said.append)
+    assert len(_calls(calls)) == processes, "Blender ran again"
+    assert any("encoding only" in s for s in said)
+    assert summary["composed_bytes"] > 0
+
+
+def test_a_rebake_without_the_key_removes_the_composed_textures(fake_blender, tmp_path):
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    assert list((tmp_path / "room.bake").glob("*.composed.webp"))
+    world = write_world(tmp_path)
+    _bake(world, blender=fake_blender())
+    assert not list((tmp_path / "room.bake").glob("*.composed.webp"))
+    assert "composed" not in json.loads((tmp_path / "room.bake" / "bake.json").read_text())
+
+
+def test_the_size_estimate_counts_composed_textures(fake_blender, tmp_path):
+    """With store_composed the estimate adds each light map's composed texels at the most, at the
+    default rate for a world baked before without them and at what its last bake's took, per class of
+    surface, once it has some. At the least, which refuses a bake, it adds nothing."""
+    from roqsim.bake.compose import detail_upscale
+
+    world = write_world(tmp_path, store_composed=True)
+    engine, plugin = _plugin(world)
+    try:
+        root, export = plugin.root, plugin.analysis.export
+        fine = {
+            n: float(
+                e.size
+                * detail_upscale(e.pos, e.uv1, e.mat, export.materials, export.textures, e.size)
+            )
+            ** 2
+            for n, e in export.entities.items()
+        }
+        low0, high0, per0 = run.estimate_bytes(plugin.analysis, root)
+        low, high, per = run.estimate_bytes(plugin.analysis, root, store_composed=True)
+        assert high == pytest.approx(high0 + run.COMPOSED_BYTES_PER_TEXEL * sum(fine.values()))
+        assert low == low0 and per == per0
+        run.bake(plugin, blender=fake_blender())
+        meta = json.loads((root / "bake.json").read_text())
+        stored = sum(
+            (root / e["composed"]["file"]).stat().st_size for e in meta["entities"].values()
+        )
+        # The same world again: each class takes what it took, so the most is that and the slack.
+        assert {n: float(e["composed"]["size"]) ** 2 for n, e in meta["entities"].items()} == fine
+        low0, high0, _ = run.estimate_bytes(plugin.analysis, root)
+        low, high, _ = run.estimate_bytes(plugin.analysis, root, store_composed=True)
+        assert low == low0
+        assert high == pytest.approx(high0 + stored * run.RATE_SLACK, rel=1e-6)
+    finally:
+        engine.shutdown()
+
+
+def test_a_refusal_before_blender_judges_the_light_maps_alone(fake_blender, tmp_path):
+    """Leaving the composed textures out would not help there, so it does not say so."""
+    said = []
+    for store_composed in (False, True):
+        world = write_world(tmp_path, max_mb=0.01, store_composed=store_composed)
+        with pytest.raises(BakeRunError, match="at least") as err:
+            _bake(world, blender=fake_blender())
+        said.append(str(err.value))
+    assert said[0] == said[1] and "store_composed" not in said[0]
+
+
+@pytest.mark.parametrize("size", [None, "x", [1], -3])
+def test_a_damaged_composed_record_does_not_stop_the_next_bake(fake_blender, tmp_path, size):
+    """The estimate measures the last bake's composed textures; a record that is none, or whose
+    size is none, measures nothing, and baking again writes it whole."""
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    path = tmp_path / "room.bake" / "bake.json"
+    whole = json.loads(path.read_text())
+    meta = json.loads(path.read_text())
+    first, second, *_ = meta["entities"].values()
+    first["composed"]["size"] = size
+    second["composed"] = ["not a record"]
+    path.write_text(json.dumps(meta))
+    _bake(world, blender=fake_blender())
+    again = json.loads(path.read_text())["entities"]
+    assert {n: e["composed"] for n, e in again.items()} == {
+        n: e["composed"] for n, e in whole["entities"].items()
+    }
+
+
+def test_compose_only_adds_the_composed_textures_and_leaves_the_light_maps(
+    fake_blender, tmp_path, monkeypatch, capsys
+):
+    """A bake made without them gains its composed textures without Blender: its light maps and its
+    fingerprint stay byte for byte, and a load then reads what a bake with store_composed holds."""
+    world = write_world(tmp_path)
+    _bake(world, blender=fake_blender())
+    root = tmp_path / "room.bake"
+    before = {p.name: p.read_bytes() for p in root.iterdir() if p.name != "bake.json"}
+    old = json.loads((root / "bake.json").read_text())
+    world = write_world(tmp_path, store_composed=True)
+    monkeypatch.setenv("BLENDER", str(tmp_path / "no-blender"))
+    assert run.main([str(world), "--compose-only"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    after = {p.name: p.read_bytes() for p in root.iterdir() if p.name != "bake.json"}
+    assert {n: b for n, b in after.items() if not n.endswith(".composed.webp")} == before
+    meta = json.loads((root / "bake.json").read_text())
+    assert meta["fingerprint"] == old["fingerprint"] and meta["digest"] == old["digest"]
+    assert summary["composed_bytes"] == sum(
+        len(b) for n, b in after.items() if n.endswith(".composed.webp")
+    )
+    assert meta["bytes"] == sum(len(b) for b in after.values())
+    _, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"] == {"stored": 3, "composed": 0, "why": {}}
+    # And what it wrote is what the bake writes with the key on.
+    composed_only = {n: b for n, b in after.items() if n.endswith(".composed.webp")}
+    _bake(world, blender=fake_blender())
+    rebaked = {p.name: p.read_bytes() for p in root.glob("*.composed.webp")}
+    assert rebaked == composed_only
+
+
+def _compose_only(world):
+    engine, plugin = _plugin(world)
+    try:
+        return run.compose_only(plugin)
+    finally:
+        engine.shutdown()
+
+
+def test_composed_textures_a_stopped_compose_only_left_are_not_read(
+    fake_blender, tmp_path, monkeypatch
+):
+    """--compose-only stopped after its textures and before bake.json: the records there are the
+    last bake's, which the new files do not match, so a load composes each light map, with a warning,
+    and draws what composing draws."""
+    from roqsim.bake import compose, store
+
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    want, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["stored"] == 3
+    real = compose.compose_bake
+
+    def other_textures(*args, **kwargs):
+        files, records = real(*args, **kwargs)
+        sizes = {records[n]["file"]: records[n]["size"] for n in records}
+        gray = {
+            f: store.encode_composed(np.full((s, s, 3), 90, np.uint8)) for f, s in sizes.items()
+        }
+        return gray, records
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(compose, "compose_bake", other_textures)
+    monkeypatch.setattr(store, "_write_meta", stop)
+    with pytest.raises(KeyboardInterrupt):
+        _compose_only(world)
+    monkeypatch.undo()
+    got, stats = _drawn_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"] == {
+        "stored": 0,
+        "composed": 3,
+        "why": {"a composed texture cannot be read": 3},
+    }
+
+
+@pytest.mark.parametrize("writer", ["compose-only", "bake"])
+def test_a_bake_json_the_disk_cannot_hold_draws_no_other_light(
+    fake_blender, tmp_path, monkeypatch, writer
+):
+    """A full disk while bake.json is written leaves no part of one. --compose-only changed no light
+    map, so the one there was stays and the bake loads as before; a bake replaced them, so it leaves
+    none: the world is drawn unbaked and says so, not with new light maps under the old scales."""
+    import errno
+
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    root = tmp_path / "room.bake"
+    old = (root / "bake.json").read_bytes()
+    write_text = Path.write_text
+
+    def full(self, text, *args, **kwargs):
+        if self.name.startswith("bake.json"):
+            write_text(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_text(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="No space left"):
+        if writer == "compose-only":
+            _compose_only(world)
+        else:
+            _bake(world, blender=fake_blender())
+    monkeypatch.undo()
+    left = sorted(p.name for p in root.iterdir() if p.name.startswith("bake.json"))
+    if writer == "bake":
+        assert left == []
+        engine = Engine(load_config(str(world)), preview=True)
+        try:
+            engine.setup()
+            assert [c["code"] for c in engine.ctx.conditions] == ["bake_missing"]
+        finally:
+            engine.shutdown()
+        return
+    assert left == ["bake.json"] and (root / "bake.json").read_bytes() == old
+    _, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["stored"] == 3
+
+
+@pytest.mark.parametrize("case", ["key off", "no bake", "stale", "partial"])
+def test_compose_only_refuses_a_world_it_cannot_compose_whole(fake_blender, tmp_path, capsys, case):
+    if case != "no bake":
+        _bake(write_world(tmp_path), blender=fake_blender())
+    world = write_world(tmp_path, store_composed=case != "key off")
+    if case == "stale":
+        xml = (tmp_path / "room.xml").read_text()
+        (tmp_path / "room.xml").write_text(
+            xml.replace(
+                '<body name="P/table" pos="0.5 0.5 0">', '<body name="P/table" pos="0.7 0.5 0">'
+            )
+        )
+    elif case == "partial":
+        world.write_text(world.read_text() + "  - ceiling: {keep: false, above_z: 2.495}\n")
+    says = {
+        "key off": "store_composed is false",
+        "no bake": "no bake at",
+        "stale": "is stale",
+        "partial": "not in the world as it loads",
+    }[case]
+    assert run.main([str(world), "--compose-only"]) == 1
+    assert says in capsys.readouterr().err
+    assert not list((tmp_path / "room.bake").glob("*.composed.webp"))
