@@ -81,7 +81,7 @@ LAMP_W_M2 = 3.0
 #: receives :data:`SKY_TO_LAMP` times what a lamp of ``diffuse`` 1 gives it.
 SKY_RADIANCE = SKY_TO_LAMP * LAMP_W_M2 / math.pi
 #: The name of the skybox texture :func:`add_backdrop` adds, numbered where the world has a texture
-#: of that name. A name of roqsim's own, which no model a component adds later brings.
+#: of that name. A name of roqsim's own, so that :func:`drop_backdrop` can tell it from a model's.
 BACKDROP_TEXTURE = "roqsim_sky"
 #: The custom numeric that holds a world's sky where its own lights are replaced (:func:`keep_sky`).
 SKY_NUMERIC = "roqsim_sky"
@@ -172,3 +172,11 @@ def add_backdrop(spec: mujoco.MjSpec, s: float | None = None) -> bool:
     tex.rgb1 = rgb
     tex.rgb2 = rgb
     return True
+
+
+def drop_backdrop(spec: mujoco.MjSpec) -> None:
+    """Take the backdrop :func:`add_backdrop` wrote out of *spec*, a scene about to be attached to a
+    world as a model: what stands behind the world is the world's. A skybox of the scene's own stays."""
+    for tex in list(spec.textures):
+        if tex.type == mujoco.mjtTexture.mjTEXTURE_SKYBOX and tex.name == BACKDROP_TEXTURE:
+            spec.delete(tex)

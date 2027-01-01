@@ -17,7 +17,7 @@ from installed_requirements import ROOT, not_testable
 from roqsim.config import load_config_from_dict
 from roqsim.engine import Engine
 from roqsim.rendering import FrameRenderer
-from roqsim.sky import has_skybox, sky
+from roqsim.sky import BACKDROP_TEXTURE, backdrop_rgb, sky, sky_of_spec
 from roqsim.world import world_file
 
 
@@ -83,10 +83,14 @@ def _shipped_mjcf_worlds() -> list[str]:
 
 
 @pytest.mark.parametrize("mjcf", _shipped_mjcf_worlds())
-def test_every_shipped_world_mjcf_has_a_skybox(mjcf):
+def test_every_shipped_world_mjcf_has_the_backdrop_of_its_sky(mjcf):
     if why := not_testable(Path(mjcf).parts[0]):
         pytest.skip(f"{mjcf}: {why}")
-    assert has_skybox(mujoco.MjSpec.from_file(str(ROOT / mjcf))), (
+    spec = mujoco.MjSpec.from_file(str(ROOT / mjcf))
+    boxes = [t for t in spec.textures if t.type == mujoco.mjtTexture.mjTEXTURE_SKYBOX]
+    assert boxes, (
         f"{mjcf} declares no skybox and draws black: give it its sky's backdrop "
         "(roqsim.sky.add_backdrop, or a generator that writes it)"
     )
+    if boxes[0].name == BACKDROP_TEXTURE:  # written by roqsim; a skybox of its own is as it likes
+        assert list(boxes[0].rgb1) == pytest.approx(backdrop_rgb(sky_of_spec(spec)), abs=1e-4)

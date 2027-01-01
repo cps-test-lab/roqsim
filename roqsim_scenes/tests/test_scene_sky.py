@@ -11,6 +11,7 @@ import mujoco
 import pytest
 
 from roqsim.sky import sky
+from roqsim.world import ROOM_SKY
 from roqsim_scenes.cli import mjcf_to_world, scene_to_mjcf
 
 _OBJ = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n"
@@ -89,3 +90,20 @@ def test_mjcf_to_world_keeps_a_skybox_of_the_sources_own(tmp_path):
     (t,) = _skyboxes(model)
     assert model.texture(t).name == "night"
     assert _texel(model, t) == pytest.approx([0.0] * 3)
+
+
+def test_a_generated_scene_spawns_as_a_model_and_the_world_keeps_its_backdrop(tmp_path):
+    from roqsim.config import load_config_from_dict
+    from roqsim.engine import Engine
+
+    src, out = tmp_path / "src.xml", tmp_path / "out" / "w.xml"
+    src.write_text(_SOURCE.format(asset=""))
+    mjcf_to_world.main(["--mjcf", str(src), "--out", str(out), "--no-ground-plane"])
+    spawn = {"spawn_model": {"model": str(out), "motion": "static"}}
+    engine = Engine(load_config_from_dict({"sim": {}, "components": [spawn]}))
+    engine.setup()
+    try:
+        (t,) = _skyboxes(engine.ctx.model)
+        assert _texel(engine.ctx.model, t) == pytest.approx([ROOM_SKY] * 3, abs=1 / 255)
+    finally:
+        engine.shutdown()
