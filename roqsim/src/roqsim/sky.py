@@ -155,8 +155,9 @@ def has_skybox(spec: mujoco.MjSpec) -> bool:
 
 def add_backdrop(spec: mujoco.MjSpec, s: float | None = None) -> bool:
     """Give *spec* the sky's backdrop: a flat skybox of :func:`backdrop_rgb`, of *s* or else the
-    spec's own sky (:func:`sky_of_spec`). A spec that declares a skybox keeps it; returns whether one
-    was added."""
+    spec's own sky (:func:`sky_of_spec`). A spec that declares a skybox keeps it, and a backdrop
+    written for an earlier ambient is written anew; returns whether one was added."""
+    drop_backdrop(spec)
     if has_skybox(spec):
         return False
     rgb = backdrop_rgb(sky_of_spec(spec) if s is None else s)
@@ -175,8 +176,8 @@ def add_backdrop(spec: mujoco.MjSpec, s: float | None = None) -> bool:
 
 
 def drop_backdrop(spec: mujoco.MjSpec) -> None:
-    """Take the backdrop :func:`add_backdrop` wrote out of *spec*, a scene about to be attached to a
-    world as a model: what stands behind the world is the world's. A skybox of the scene's own stays."""
+    """Take the backdrop :func:`add_backdrop` wrote out of *spec*: for a scene about to be attached to
+    a world as a model, behind which stands the world's. A skybox of the scene's own stays."""
     for tex in list(spec.textures):
         if tex.type == mujoco.mjtTexture.mjTEXTURE_SKYBOX and tex.name == BACKDROP_TEXTURE:
             spec.delete(tex)

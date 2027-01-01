@@ -89,6 +89,15 @@ def test_a_backdrop_is_added_as_a_flat_skybox_of_the_specs_sky():
     spec.compile()
 
 
+def test_a_backdrop_follows_an_ambient_changed_after_it():
+    spec = mujoco.MjSpec.from_string(WORLD)
+    add_backdrop(spec)
+    spec.visual.headlight.ambient = [0.0, 0.0, 0.0]
+    assert add_backdrop(spec)
+    (tex,) = spec.textures
+    assert list(tex.rgb1) == pytest.approx([0.4] * 3)
+
+
 def test_a_texture_of_the_worlds_own_with_the_backdrops_name_does_not_stop_the_backdrop():
     spec = mujoco.MjSpec.from_string(
         WORLD.replace(
