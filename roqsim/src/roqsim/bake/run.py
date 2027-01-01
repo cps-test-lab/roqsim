@@ -663,7 +663,7 @@ def finish(analysis: Analysis, passes: Path) -> tuple[dict[str, bytes], dict, di
 BYTES_PER_TEXEL = (0.08, 0.25)
 #: Bytes on disk per composed texel (``store_composed``), at the least and at the most, for a world
 #: whose last bake holds none to measure: about 0.22 measured with a building's baked light on its
-#: props, 0.32 with a smooth made-up light over all of it.
+#: props, 0.3 with a smooth made-up light over all of it.
 COMPOSED_BYTES_PER_TEXEL = (0.1, 0.45)
 #: How far a world's next bake may differ from its last one's bytes per texel, either way.
 RATE_SLACK = 1.25

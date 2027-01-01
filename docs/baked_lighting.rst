@@ -314,7 +314,8 @@ world as it was baked (a ``--set`` that keeps what a plugin removes).
 
 The load says once why it composed what it did: a log line (``composed 3 of 239 light maps (...)``)
 and ``composed`` in the ``bake_used`` record (how many were read, how many composed, each reason and
-how many). A texture that cannot be read is composed, with a warning. When nothing is left to
+how many). A load from the user's cache composes nothing and logs no such line; its record says
+``cache: hit``. A texture that cannot be read is composed, with a warning. When nothing is left to
 compose, the user's cache is neither read nor written (``cache: unused`` in the record).
 
 Only the classic renderer (``mujoco``) draws a baked world today. A camera whose renderer does not

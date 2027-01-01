@@ -1355,8 +1355,9 @@ def test_a_bake_composed_by_another_version_or_for_another_rig_composes_and_says
     want, _ = _loaded_stats(world, cache=False)
     meta = _store_composed(world, root)
     if change == "version":
-        monkeypatch.setattr(compose_module, "COMPOSE_VERSION", compose_module.COMPOSE_VERSION + 1)
-        why = "composed by version 1, this roqsim composes version 2"
+        version = compose_module.COMPOSE_VERSION
+        monkeypatch.setattr(compose_module, "COMPOSE_VERSION", version + 1)
+        why = f"composed by version {version}, this roqsim composes version {version + 1}"
     else:
         meta["composed"]["constants"]["rig"]["key"]["diffuse"] += 0.1
         (root / "bake.json").write_text(json.dumps(meta))
@@ -1435,13 +1436,17 @@ def test_an_unreadable_composed_texture_composes_with_a_warning(tmp_path, caplog
     assert "P.composed.webp: not an image" in caplog.text
 
 
-def test_a_bake_made_before_loads_as_today(tmp_path):
-    """A bake without composed textures composes every light map and keeps the pages in the user's
-    cache, as before."""
+def test_a_bake_made_before_loads_as_today(tmp_path, caplog):
+    """A bake without composed textures composes every light map, saying so, and keeps the pages in
+    the user's cache; a load from there composes none and says nothing of composing."""
+    caplog.set_level("INFO", logger="roqsim.plugins.baked_lighting")
     world = write_world(tmp_path)
     root = synthetic_bake(world, light=0.8)
     assert "composed" not in read_meta(root)
     first, stats = _loaded_stats(world)
     assert stats["cache"] == "miss" and stats["composed"]["stored"] == 0
+    assert "the bake holds no composed textures" in caplog.text
+    caplog.clear()
     second, stats = _loaded_stats(world)
     assert stats["cache"] == "hit" and second == first
+    assert "light maps (" not in caplog.text

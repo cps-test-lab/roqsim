@@ -772,7 +772,8 @@ def compose(
     loads (:func:`roqsim.bake.analysis.analyse_spec`), *d* its data at the pose analysed. Returns what
     was composed and what it cost. An entity whose composed texture the bake holds and may draw
     (:func:`from_store`) reads it; ``composed`` in what is returned counts those ``stored`` and those
-    ``composed``, and says ``why`` the others were (each reason and how many). With *cache_dir*, when
+    ``composed`` (on a cache ``hit``, whose pages hold every entity, all of them), and says ``why`` the
+    others were (each reason and how many). With *cache_dir*, when
     any is to be composed, the atlas pages are loaded from the entry of the same inputs there, else
     composed and kept there (:mod:`.compose_cache`); ``cache`` in what is returned says which (``hit``,
     ``miss``, ``off``, or ``unused`` when every texture was read from the bake). *progress*, when
