@@ -13,6 +13,9 @@ and each panel hangs ``drop`` below it -- a panel is drawn where a real one is, 
 Everything this plugin emits sits above head height, which is what lets the core ``ceiling`` plugin
 (``roqsim``) take the whole ceiling out by height for a top-down view: list ``ceiling`` *after* this one
 in the world's plugins, since build order is list order and it can only delete what already exists.
+Listed so, this plugin is told the ceiling's cut while it builds and leaves out the panels above it
+before it attaches them (:func:`roqsim.cut.trim_above_cut`), rather than have the ceiling delete each
+from the whole world; the field's body stays, empty, so its entity still resolves.
 
 Config::
 
@@ -42,6 +45,7 @@ import math
 import mujoco
 
 from roqsim.context import Entity, SimContext
+from roqsim.cut import trim_above_cut
 from roqsim.plugin import Plugin
 
 _PANEL_RGBA = [0.95, 0.95, 0.94, 1.0]
@@ -194,6 +198,9 @@ class CeilingPanelsPlugin(Plugin):
         frame = spec.worldbody.add_frame()
         frame.pos = [(x0 + x1) / 2, (y0 + y1) / 2, self.z]
         frame.quat = [math.cos(self.yaw / 2), 0.0, 0.0, math.sin(self.yaw / 2)]
+        # Leave out what an opened ceiling after this one would delete, one pass over the world
+        # each; the body stays, empty, so the entity still names it.
+        trim_above_cut(child, frame, ctx)
         spec.attach(child, prefix=self.prefix, frame=frame)
 
     def configure(self, ctx: SimContext) -> None:

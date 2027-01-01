@@ -298,7 +298,10 @@ Besides assets, the package ships a few reusable scene plugins (registered in th
   (`start`/`end`/`branches`), and a linear LED batten that can carry a **real light** (`emit: true`),
   so a room is lit from where the light visibly comes from. All three are visual-only and sit above
   head height, which is what lets the core `ceiling` plugin (`roqsim`) delete slab, panels, battens and
-  ducts in one go for a top-down view — list `ceiling` *after* them, build order is list order. The
+  ducts in one go for a top-down view — list `ceiling` *after* them, build order is list order. Listed
+  so, each leaves out what lies above the ceiling's cut before it attaches its geometry
+  (`roqsim.cut.trim_above_cut`), so opening a large building's roof costs no pass over the world per
+  panel; their bodies stay, empty, and their entities still resolve. The
   panels and the deck carry a little `emission`: a ceiling faces away from every lamp in the room, so
   white panels without it render as dark grey slabs.
 

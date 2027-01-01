@@ -24,19 +24,23 @@ removing geometry, so it is the entry running that opens the roof. ``enabled:`` 
 sibling meaning "run this component at all", so ``ceiling: {enabled: false}`` leaves the ceiling
 standing -- the opposite of what someone writing it wants. It is refused by name rather than obeyed.
 
-Removal happens in ``build`` (pre-compile), one ``spec.delete`` per geom and per mesh nothing else
-uses; the materials and textures the removed geoms used stay in the model.
+Removal happens in ``build`` (pre-compile) and is shared. A plugin listed before this one is told the
+cut while it builds (:meth:`removes_above`, ``ctx.cut_above``) and may leave out what lies above it
+before it attaches its geometry (:func:`roqsim.cut.trim_above_cut`), each delete a pass over its own
+small spec; this plugin then removes the rest, one ``spec.delete`` per geom and per mesh nothing else
+uses, each a pass over the whole world. The materials and textures the removed geoms used stay in the
+model. A plugin listed after this one keeps its geometry: build order is list order.
 """
 
 from __future__ import annotations
 
-import itertools
 import logging
 
 import mujoco
 import numpy as np
 
 from ..context import SimContext
+from ..cut import geoms_above
 from ..plugin import Plugin
 from ..schema import Field
 
@@ -76,6 +80,11 @@ class CeilingPlugin(Plugin):
             errors.append("'above_z' must be finite")
         return errors
 
+    def removes_above(self) -> float | None:
+        """The cut, while the ceiling is to come off: the plugins listed before this one are told it
+        as they build, and leave out what this one would delete (:func:`roqsim.cut.trim_above_cut`)."""
+        return None if self.settings.keep else float(self.settings.above_z)
+
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
         above_z = self.settings.above_z
         if self.settings.keep:
@@ -84,28 +93,24 @@ class CeilingPlugin(Plugin):
         # Measure world-space geom heights on a throwaway compile of a copy (the only reliable source
         # of mesh bounds before the real compile). A copy, as every plugin that measures mid-build
         # compiles one: compiling the spec itself freezes its name lookup, so `spec.body` and
-        # `spec.site` would miss what later plugins add.
-        model = spec.copy().compile()
+        # `spec.site` would miss what later plugins add. Its identical meshes and textures are
+        # merged first: this runs before the engine merges the world's, and a copy per attached prop
+        # would be parsed, decoded and held here, which is most of a furnished world's peak memory.
+        # Which of two identical meshes a geom points to does not change its bounds.
+        measure = spec.copy()
+        measure.dedup_assets()
+        model = measure.compile()
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
 
-        corners = np.array(list(itertools.product((-1.0, 1.0), repeat=3)))  # 8 unit-cube corners
         ceiling_names: set[str] = set()
-        for g in range(model.ngeom):
-            center = model.geom_aabb[g][:3]
-            half = model.geom_aabb[g][3:]
-            # AABB corners in the geom frame -> world z (handles the inertia-frame recentre + rotation
-            # MuJoCo gives mesh geoms). world = xpos + R @ local, so world_z = xpos_z + R[2,:] . local;
-            # R = geom_xmat (row-major), so R[2,:] is row 2 -> geom_xmat.reshape(3,3)[2].
-            local = center + corners * half
-            world_z = data.geom_xpos[g][2] + local @ data.geom_xmat[g].reshape(3, 3)[2]
-            if world_z.min() > above_z:
-                nm = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)
-                if nm:  # unnamed geoms can't be addressed on the spec; scene geoms are all named
-                    ceiling_names.add(nm)
+        for g in geoms_above(model, data, above_z):
+            nm = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)
+            if nm:  # unnamed geoms can't be addressed on the spec; scene geoms are all named
+                ceiling_names.add(nm)
 
         if not ceiling_names:
-            _log.info("ceiling: nothing above z=%.2f m to remove", above_z)
+            _log.info("ceiling: nothing above z=%.2f m is left to remove", above_z)
             return
 
         # Delete the ceiling geoms, remembering their meshes so we can drop the ones nothing else uses.

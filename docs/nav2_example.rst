@@ -78,7 +78,8 @@ Each starts the sim + ROS 2 bridge (``roqsim_ros_bridge``) on its world (``world
 * ``nav2_spot.launch.py`` needs the NVIDIA Spot policy, which is not committed: ``make venv`` tries
   to fetch it and carries on if it cannot, ``python -m roqsim_quadruped.policy.fetch_policy`` fetches
   it, or ``SPOT_POLICY_PATH`` names a copy (see ``roqsim_quadruped/README.md``). Without one,
-  ``spot_locomotion`` refuses to load.
+  ``spot_locomotion`` refuses to load, as it does without torch below 2.16, ``roqsim_quadruped``'s
+  ``spot`` extra, which ``make venv`` installs.
 * Spot's body cameras publish the topics and frames the ``spot_ros2`` driver does
   (``camera/<station>/image``, ``depth/<station>/image``, ``depth_registered/<station>/image``,
   each with its ``camera_info``, Spot's frames under ``body``), so a perception node written against

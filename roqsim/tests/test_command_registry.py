@@ -224,8 +224,8 @@ def test_every_command_has_a_one_line_summary(tree):
 def test_listing_the_tree_does_not_import_the_tools(tree):
     """`roqsim --help` must not pay for what it only names.
 
-    The tools import mujoco, scipy, Pillow and lxml, and torch reaches the tree through the policy
-    packages. Reading each docstring from source keeps a listing at a tenth of the cost of importing
+    The tools import mujoco, scipy, Pillow and lxml, and torch reaches the tree through the Spot
+    policy. Reading each docstring from source keeps a listing at a tenth of the cost of importing
     the modules behind it -- and it is the only reason a Blender-hosted tool can appear in a listing
     at all, since importing that one raises ImportError outside Blender.
     """

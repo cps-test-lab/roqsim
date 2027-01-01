@@ -7,6 +7,8 @@ import socket
 import stat
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 
 import pytest
 from harness import RunningWorld, sdk_robot, world
@@ -232,3 +234,10 @@ def test_the_cert_tool_prints_the_ca_it_made(tmp_path, capsys):
     assert main(["--dir", str(tmp_path)]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "ca.pem")
     assert (tmp_path / "ca.pem").is_file()
+
+
+def test_the_package_brings_the_torch_its_spot_walks_on():
+    """It serves only a Spot run by spot_locomotion, whose policy needs roqsim_quadruped's extra."""
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    project = tomllib.loads(pyproject.read_text())["project"]
+    assert "roqsim_quadruped[spot]" in project["dependencies"]

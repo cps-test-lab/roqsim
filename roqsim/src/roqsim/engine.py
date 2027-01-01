@@ -337,9 +337,14 @@ class Engine:
             if world_path is None and not self._world_plugins():
                 build_world(spec, world_name)  # a built-in name (or None -> empty_room)
 
-        for plugin in self.plugins:
+        # Each plugin is told the cut of the plugins after it that remove what was built before them
+        # (an opened ceiling), so it can leave out what they would delete one by one from the world.
+        cuts = _cuts_after(self.plugins)
+        for plugin, cut in zip(self.plugins, cuts, strict=True):
+            self.ctx.cut_above = cut
             self._loading(plugin, "build", "Building")
             self._timed(plugin, "build", plugin.build, spec, self.ctx)
+        self.ctx.cut_above = None
 
         # Merge the identical assets that attach duplicated per instance (e.g. 240 copies of one
         # prop's mesh + texture). On by default; ``sim.dedup_assets: false`` opts out for debugging.
@@ -874,3 +879,15 @@ class Engine:
 def _file_assets(spec: mujoco.MjSpec) -> set[str]:
     """The names of the meshes and textures of ``spec`` read from a file."""
     return {m.name for m in spec.meshes if m.file} | {t.name for t in spec.textures if t.file}
+
+
+def _cuts_after(plugins) -> list[float | None]:
+    """For each plugin, the lowest :meth:`~roqsim.plugin.Plugin.removes_above` of those after it."""
+    out: list[float | None] = []
+    lowest: float | None = None
+    for plugin in reversed(plugins):
+        out.append(lowest)
+        cut = plugin.removes_above()
+        if cut is not None:
+            lowest = cut if lowest is None else min(lowest, cut)
+    return out[::-1]

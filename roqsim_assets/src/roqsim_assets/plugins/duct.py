@@ -11,7 +11,8 @@ flat ``diffuser_radius`` disc -- the round outlet you see from the floor. An emp
 
 Like ``ceiling_panels`` everything here sits above head height, so the core ``ceiling`` plugin can
 delete the lot by height for a top-down view -- list ``ceiling`` after this one, build order is list
-order.
+order. Listed so, the run leaves out what lies above the ceiling's cut before it is attached
+(:func:`roqsim.cut.trim_above_cut`); its body stays, empty, so its entity still resolves.
 
 Config::
 
@@ -38,6 +39,7 @@ import math
 import mujoco
 
 from roqsim.context import Entity, SimContext
+from roqsim.cut import trim_above_cut
 from roqsim.plugin import Plugin
 
 _STEEL_RGBA = [0.72, 0.73, 0.75, 1.0]
@@ -181,6 +183,9 @@ class DuctPlugin(Plugin):
         frame = spec.worldbody.add_frame()
         frame.pos = [self.start[0], self.start[1], self.z]
         frame.quat = [math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)]
+        # Leave out what an opened ceiling after this one would delete, one pass over the world
+        # each; the body stays, empty, so the entity still names it.
+        trim_above_cut(child, frame, ctx)
         spec.attach(child, prefix=self.prefix, frame=frame)
 
     def configure(self, ctx: SimContext) -> None:

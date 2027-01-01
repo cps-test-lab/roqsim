@@ -553,6 +553,18 @@ class Plugin:
         """
         return []
 
+    def removes_above(self) -> float | None:
+        """The height above which this plugin removes every geom built before it, or ``None``.
+
+        The ``ceiling`` plugin opens a roof this way. A plugin listed before it is told the cut while
+        it builds (``ctx.cut_above``) and may leave out what would be removed anyway, before it
+        attaches it (:func:`roqsim.cut.trim_above_cut`): deleting from the world one geom at a time
+        costs a pass over the whole world each. A plugin built between the two does not see what was
+        left out. Declared by the plugin, never looked up by name.
+        Default: none.
+        """
+        return None
+
     # -- lifecycle hooks (all optional) -------------------------------------------------------
     def build(self, spec: mujoco.MjSpec, ctx: SimContext) -> None:
         """Pre-compile: mutate the ``MjSpec`` (add bodies/geoms/sensors/assets).

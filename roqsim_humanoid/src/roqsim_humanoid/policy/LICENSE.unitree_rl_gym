@@ -1,3 +1,11 @@
+Unitree G1 walk policy -- motion.onnx and its deploy config g1.yaml.
+
+Upstream:   https://github.com/unitreerobotics/unitree_rl_gym @ 276801e46c5d433564f24658bac64f254b7d2d4b
+motion.onnx is derived from the upstream checkpoint deploy/pre_train/g1/motion.pt: converted from
+TorchScript to ONNX with its weights unchanged (roqsim_humanoid/THIRD_PARTY.md). g1.yaml is verbatim.
+The licence of both follows.
+
+==============================================================================
 BSD 3-Clause License
 Copyright (c) 2016-2023 HangZhou YuShu TECHNOLOGY CO.,LTD. ("Unitree Robotics")
 All rights reserved.

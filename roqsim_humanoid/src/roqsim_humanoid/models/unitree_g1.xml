@@ -5,7 +5,7 @@
        (the framework's spawn/odom convention), and the head mesh is the vendored one with the opening
        for its Livox Mid-360 cut by external/convert/g1_head_window.py (the manifest mounts the sensor).
        The 12 leg joints + `<motor>` torque actuators, joint ordering, and the rigid upper-body
-       geoms (head/torso/arms carried on base_link) are kept verbatim so the pretrained motion.pt
+       geoms (head/torso/arms carried on base_link) are kept verbatim so the pretrained motion.onnx
        policy sees exactly the conventions it was trained on. No <option>/timestep here: the world
        sets sim.timestep (0.002) so the attached model inherits it. -->
   <compiler angle="radian" meshdir="meshes/"/>
