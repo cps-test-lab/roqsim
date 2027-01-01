@@ -1715,6 +1715,86 @@ def test_compose_only_adds_the_composed_textures_and_leaves_the_light_maps(
     assert rebaked == composed_only
 
 
+def _compose_only(world):
+    engine, plugin = _plugin(world)
+    try:
+        return run.compose_only(plugin)
+    finally:
+        engine.shutdown()
+
+
+def test_composed_textures_a_stopped_compose_only_left_are_not_read(
+    fake_blender, tmp_path, monkeypatch
+):
+    """--compose-only stopped after its textures and before bake.json: the records there are the
+    last bake's, which the new files do not match, so a load composes each light map, with a warning,
+    and draws what composing draws."""
+    from roqsim.bake import compose, store
+
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    want, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["stored"] == 3
+    real = compose.compose_bake
+
+    def other_textures(*args, **kwargs):
+        files, records = real(*args, **kwargs)
+        sizes = {records[n]["file"]: records[n]["size"] for n in records}
+        gray = {
+            f: store.encode_composed(np.full((s, s, 3), 90, np.uint8)) for f, s in sizes.items()
+        }
+        return gray, records
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(compose, "compose_bake", other_textures)
+    monkeypatch.setattr(store, "_write_meta", stop)
+    with pytest.raises(KeyboardInterrupt):
+        _compose_only(world)
+    monkeypatch.undo()
+    got, stats = _drawn_stats(world, cache=False)
+    assert got == want
+    assert stats["composed"] == {
+        "stored": 0,
+        "composed": 3,
+        "why": {"a composed texture cannot be read": 3},
+    }
+
+
+@pytest.mark.parametrize("writer", ["compose-only", "bake"])
+def test_a_bake_json_the_disk_cannot_hold_leaves_the_one_there_was(
+    fake_blender, tmp_path, monkeypatch, writer
+):
+    """A full disk while bake.json is written, by --compose-only or by a bake, leaves the one there
+    was whole, and nothing beside it; the bake loads as before."""
+    import errno
+
+    world = write_world(tmp_path, store_composed=True)
+    _bake(world, blender=fake_blender())
+    root = tmp_path / "room.bake"
+    old = (root / "bake.json").read_bytes()
+    write_text = Path.write_text
+
+    def full(self, text, *args, **kwargs):
+        if self.name.startswith("bake.json"):
+            write_text(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_text(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="No space left"):
+        if writer == "compose-only":
+            _compose_only(world)
+        else:
+            _bake(world, blender=fake_blender())
+    monkeypatch.undo()
+    assert (root / "bake.json").read_bytes() == old
+    assert sorted(p.name for p in root.iterdir() if p.name.startswith("bake.json")) == ["bake.json"]
+    _, stats = _drawn_stats(world, cache=False)
+    assert stats["composed"]["stored"] == 3
+
+
 @pytest.mark.parametrize("case", ["key off", "no bake", "stale", "partial"])
 def test_compose_only_refuses_a_world_it_cannot_compose_whole(fake_blender, tmp_path, capsys, case):
     if case != "no bake":

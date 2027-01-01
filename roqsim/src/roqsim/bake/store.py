@@ -225,6 +225,17 @@ def _is_bake_file(path: Path) -> bool:
     return path.suffix in (".png", ".npz") or path.name.endswith(COMPOSED_SUFFIX)
 
 
+def _write_meta(root: Path, text: str) -> None:
+    """Write ``bake.json`` beside it and put it in its place, so a full disk or a stop halfway leaves
+    the one there was, whole."""
+    tmp = root / (BAKE_JSON + ".tmp")
+    try:
+        tmp.write_text(text)
+        tmp.replace(root / BAKE_JSON)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def write(root: Path, meta: dict, files: dict[str, bytes]) -> int:
     """Write a bake into *root* (replacing what was there: a light map or composed texture it does not
     list is removed); returns its size in bytes."""
@@ -240,7 +251,7 @@ def write(root: Path, meta: dict, files: dict[str, bytes]) -> int:
         total += len(data)
     meta = {**meta, "bytes": total}
     text = json.dumps(meta, indent=1, sort_keys=True) + "\n"
-    (root / BAKE_JSON).write_text(text)
+    _write_meta(root, text)
     return total + len(text.encode())
 
 
@@ -259,7 +270,7 @@ def write_composed(root: Path, meta: dict, files: dict[str, bytes]) -> int:
     )
     meta = {**meta, "bytes": light + sum(len(b) for b in files.values())}
     text = json.dumps(meta, indent=1, sort_keys=True) + "\n"
-    (root / BAKE_JSON).write_text(text)
+    _write_meta(root, text)
     return size_on_disk(root)
 
 
