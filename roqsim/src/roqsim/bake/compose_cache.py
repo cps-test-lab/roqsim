@@ -114,16 +114,19 @@ def texture_digests(textures):
     return digest
 
 
-#: A normal's component below this is float noise around zero (a turned geom's, whose last bits depend
-#: on the CPU), far below what the single precision a composition computes in tells from zero.
-NORMAL_NOISE = 1e-9
+#: The steps of 1 a digest takes a normal's components in: as fine as single precision, in which a
+#: composition reads them, tells values near 1 apart.
+NORMAL_STEPS = 1 << 24
+#: Where in a step the next begins. The components a mesh or a turn by a round angle gives (0, 0.5,
+#: halfway between two of single precision) lie on the steps or halfway, far from it.
+NORMAL_OFFSET = 0.3183
 
 
 def _normals(nrm) -> np.ndarray:
-    """Normals as a composition reads them, in single precision, the noise around zero dropped."""
-    out = np.asarray(nrm, np.float32).copy()
-    out[np.abs(out) < NORMAL_NOISE] = 0.0
-    return out
+    """Normals in the steps a digest takes them in (:data:`NORMAL_STEPS`). Their last bits in double
+    precision, which depend on the CPU that turned the geom, move none across a step but by chance."""
+    steps = np.asarray(nrm, np.float64) * NORMAL_STEPS + NORMAL_OFFSET
+    return np.floor(steps).astype(np.int64)
 
 
 def entity_digest(job, root: Path, meta: dict, materials, texture_digest, upscale: int) -> str:
@@ -135,8 +138,8 @@ def entity_digest(job, root: Path, meta: dict, materials, texture_digest, upscal
     Two compositions of the same digest make the same texture, texel for texel.
 
     The triangles' positions shape a composition through *upscale* alone, and its normals in single
-    precision, so they are taken as that: their last bits in double precision are another CPU's to
-    decide, and a bake made on one machine is read on another.
+    precision, so they are taken as that (:func:`_normals`): their last bits in double precision are
+    another CPU's to decide, and a bake made on one machine is read on another.
 
     A material is taken by what it is, numbered in the order the entity's triangles first use it,
     not by its index in the world: a world drawn without some of its geoms (a removed ceiling) numbers

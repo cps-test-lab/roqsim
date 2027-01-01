@@ -1337,8 +1337,8 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
     export.materials[export.entities["P"].mat[0]] = {**first, "texture": 99}
     textured = digests()
     assert textured["P"] != untextured["P"]
-    # The world's triangles, by how fine a texture is on them: on an
-    # entity this small its detail is more than a composed texture carries.
+    # The world's triangles, by how fine a texture is on them: on an entity this small its detail is
+    # more than a composed texture carries.
     export.textures[99] = np.zeros((512, 512, 3), np.uint8)
     ent.uv1[:] = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
     fine = digests()
@@ -1349,6 +1349,22 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
     textured = digests()
     export.textures[99][3, 2, 1] = 1
     assert digests()["P"] != textured["P"]
+
+
+def test_a_digest_s_normals_keep_their_step_under_float_noise():
+    """What a turned mesh's normals often are -- zero, a half, a single-precision value, and halfway
+    between two of them, where rounding to single precision turns on the last bit -- digests the same
+    with the last bits changed; a change single precision sees does not."""
+    from roqsim.bake.compose_cache import _normals
+
+    single = np.random.default_rng(7).uniform(-1, 1, 500).astype(np.float32)
+    after = np.nextafter(single, np.float32(2))
+    halfway = (single.astype(np.float64) + after) / 2
+    values = np.concatenate([[0.0, 0.5, -0.5, 1.0, -1.0], single, halfway])
+    want = _normals(values)
+    for noise in (-2.3e-16, 2.3e-16):
+        assert np.array_equal(_normals(values + noise), want)
+    assert (_normals(values + 1.2e-7) != want).all()
 
 
 def test_another_cpu_s_float_noise_still_reads_the_stored_textures(tmp_path, monkeypatch):
