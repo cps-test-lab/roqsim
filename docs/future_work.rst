@@ -177,3 +177,37 @@ item names the evidence that would justify it.
 - *A recommendation needs the study.* Item 6 changes what ``roqsim check`` advises, which is only
   as sound as the measurement behind it, and a reduced mode that holds for a block may not for a
   sheet or a cable.
+
+A run's motion from the recorded state alone
+--------------------------------------------
+
+**Context.** A recording keeps a run's motion twice: the ``state`` channel (the full MuJoCo state at
+the capture rate, float32, taken after the step) and the decoded ``poses`` and ``joints`` channels,
+which a reader without MuJoCo uses -- a table builder, a live view following a growing recording,
+``roqsim health``. Dropping the decoded channels and drawing every pose from the state would leave
+one source of truth and save their share of a recording (about a fifth of a ~100 s mobile-robot
+run).
+
+**What it takes.**
+
+- *The state at the instant the published messages describe.* After ``mj_step`` the derived
+  quantities (``xpos``, ``xquat``, ``cvel``, ``sensordata``) still belong to the state the step
+  started from, while ``qpos``, ``qvel`` and the time belong to its end. A ``poses`` row is the
+  former, stamped with the latter, as every message a bridge publishes for that step is. The
+  ``state_ticks`` channel (float64, taken before the step) reproduces every ``poses`` row to its
+  rounding; the float32 ``state`` after the step reproduces neither the poses nor their twists,
+  since the step's acceleration is not recorded. So the capture rate's samples would have to be
+  taken as the ticks are.
+- *Float64.* float32 cannot hold a long run's wheel angle to the decoded channels' precision.
+- *A reader with MuJoCo and the world.* A body's pose is the kinematic chain applied to the joint
+  positions; only free-floating and mocap bodies can be read from the state with numpy alone. A
+  second implementation of the kinematics outside MuJoCo would drift from it. Restoring the state
+  costs a world rebuild, about 1 GB and a second per recording for a mobile robot today; a world
+  built without what a table does not need (renderer, textures, visual meshes) may need less.
+- *A live view without MuJoCo.* A reader that follows a running recording would need the poses
+  some other way: written while the run runs into a small file of their own that is not kept, or
+  read on request by a process that follows the recording in the simulator's environment.
+
+**Why not now.** The decoded channels cost a fraction of what the rebuild would cost every reader,
+and they are the only source a reader without MuJoCo has. They are kept, encoded as the
+recording's other payloads are.
