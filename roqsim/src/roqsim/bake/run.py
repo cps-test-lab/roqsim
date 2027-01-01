@@ -63,6 +63,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from importlib import resources
 from pathlib import Path
@@ -684,26 +685,21 @@ def _max_mb_next(store_composed: bool) -> str:
     return MAX_MB_NEXT + ", or keep the composed textures out of the bake (store_composed: false)"
 
 
-def compose_for_bake(
-    analysis: Analysis, files: dict, entries: dict, exposure: float, staging: Path
-):
+def compose_for_bake(analysis: Analysis, files: dict, entries: dict, exposure: float, work: Path):
     """The composed texture of every entity of a bake about to be written (*files*, *entries* and
     *exposure*, :func:`finish`), from its light maps as a load reads them, encoded: written to
-    *staging* (emptied first) and composed from there (:func:`roqsim.bake.compose.compose_bake`). Its
-    files are returned, its records set in *entries*."""
+    a temporary directory in *work* and composed from there (:func:`roqsim.bake.compose.compose_bake`).
+    Its files are returned, its records set in *entries*."""
     from .compose import ComposeError, compose_bake
 
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
-    for name, data in files.items():
-        (staging / name).write_bytes(data)
     meta = bake_meta(analysis, entries, exposure, {})
-    try:
-        composed, records = compose_bake(analysis, staging, meta)
-    except ComposeError as err:
-        raise BakeRunError(f"the composed textures cannot be made: {err}") from None
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="encoded-", dir=work) as staging:
+        for name, data in files.items():
+            (Path(staging) / name).write_bytes(data)
+        try:
+            composed, records = compose_bake(analysis, Path(staging), meta)
+        except ComposeError as err:
+            raise BakeRunError(f"the composed textures cannot be made: {err}") from None
     for name, record in records.items():
         entries[name]["composed"] = record
     return composed
@@ -1026,7 +1022,7 @@ def bake(
     composed_bytes = 0
     if store_composed:
         t0 = time.perf_counter()
-        composed = compose_for_bake(analysis, files, entries, info["exposure"], work / "encoded")
+        composed = compose_for_bake(analysis, files, entries, info["exposure"], work)
         files.update(composed)
         composed_bytes = sum(len(b) for b in composed.values())
         times["compose_s"] = round(time.perf_counter() - t0, 2)

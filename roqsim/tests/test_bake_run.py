@@ -1763,11 +1763,12 @@ def test_composed_textures_a_stopped_compose_only_left_are_not_read(
 
 
 @pytest.mark.parametrize("writer", ["compose-only", "bake"])
-def test_a_bake_json_the_disk_cannot_hold_leaves_the_one_there_was(
+def test_a_bake_json_the_disk_cannot_hold_draws_no_other_light(
     fake_blender, tmp_path, monkeypatch, writer
 ):
-    """A full disk while bake.json is written, by --compose-only or by a bake, leaves the one there
-    was whole, and nothing beside it; the bake loads as before."""
+    """A full disk while bake.json is written leaves no part of one. --compose-only changed no light
+    map, so the one there was stays and the bake loads as before; a bake replaced them, so it leaves
+    none: the world is drawn unbaked and says so, not with new light maps under the old scales."""
     import errno
 
     world = write_world(tmp_path, store_composed=True)
@@ -1789,8 +1790,17 @@ def test_a_bake_json_the_disk_cannot_hold_leaves_the_one_there_was(
         else:
             _bake(world, blender=fake_blender())
     monkeypatch.undo()
-    assert (root / "bake.json").read_bytes() == old
-    assert sorted(p.name for p in root.iterdir() if p.name.startswith("bake.json")) == ["bake.json"]
+    left = sorted(p.name for p in root.iterdir() if p.name.startswith("bake.json"))
+    if writer == "bake":
+        assert left == []
+        engine = Engine(load_config(str(world)), preview=True)
+        try:
+            engine.setup()
+            assert [c["code"] for c in engine.ctx.conditions] == ["bake_missing"]
+        finally:
+            engine.shutdown()
+        return
+    assert left == ["bake.json"] and (root / "bake.json").read_bytes() == old
     _, stats = _drawn_stats(world, cache=False)
     assert stats["composed"]["stored"] == 3
 

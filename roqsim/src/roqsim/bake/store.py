@@ -238,12 +238,13 @@ def _write_meta(root: Path, text: str) -> None:
 
 def write(root: Path, meta: dict, files: dict[str, bytes]) -> int:
     """Write a bake into *root* (replacing what was there: a light map or composed texture it does not
-    list is removed); returns its size in bytes."""
+    list is removed); returns its size in bytes. The old ``bake.json`` goes first and the new one
+    comes last, so a write stopped halfway leaves no bake, never new light maps under the old scales."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    keep = set(files) | {BAKE_JSON}
+    (root / BAKE_JSON).unlink(missing_ok=True)
     for old in root.iterdir():
-        if old.is_file() and old.name not in keep and (_is_bake_file(old) or old.name == BAKE_JSON):
+        if old.is_file() and old.name not in files and _is_bake_file(old):
             old.unlink()
     total = 0
     for name, data in files.items():
