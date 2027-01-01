@@ -177,7 +177,7 @@ def collision_mjcf(boxes: list[Box], name: str) -> str:
         "  <asset>\n"
         "    <!-- The backdrop of its sky (roqsim.sky): MuJoCo's default headlight, ambient 0.1 +"
         " diffuse 0.4. -->\n"
-        '    <texture name="sky" type="skybox" builtin="flat" rgb1=".5 .5 .5" rgb2=".5 .5 .5"'
+        '    <texture name="roqsim_sky" type="skybox" builtin="flat" rgb1=".5 .5 .5" rgb2=".5 .5 .5"'
         ' width="8" height="48"/>\n'
         "  </asset>\n"
         "  <worldbody>\n"

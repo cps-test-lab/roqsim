@@ -138,9 +138,10 @@ No key of the world sets it: a world changes its sky by changing its ambient -- 
 ``<light ambient=...>`` in its MJCF, ``light.fill`` in a ``scene-to-mjcf`` scene, ``--headlight-ambient``
 of ``mjcf-to-world``. The empty room's sky is 0.67, and MuJoCo's default headlight alone is 0.5.
 
-**MuJoCo's classic renderer lights with the ambient as it is.** The ambient is not a light that
-anything occludes: it brightens every face alike, the inside of a box as much as its outside, and it
-throws no shadow. Only the lamps throw shadows. The bake and a renderer that traces light occlude the
+**MuJoCo's classic renderer lights with the ambient as it is.** The headlight's
+``ambient`` is not occluded: it brightens every face alike, the inside of a box as much as its outside.
+A light's own ``ambient`` goes where that light does: none outside its cone, and none in its shadow when
+it throws one. The bake and a renderer that traces light occlude the
 sky as daylight is occluded, so an open face is lit by it and a closed one is not.
 
 **Its backdrop is the sky's grey.** What MuJoCo draws where no geometry is, is a skybox of

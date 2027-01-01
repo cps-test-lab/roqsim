@@ -330,7 +330,7 @@
    "w/s/assets/scene_Wall_03.obj": "a99eecfba51d0b6d4bf21a5eb1a6ef8a59ef5fc8bbc94b6361bba31580a6ce9f",
    "w/s/assets/scene_Wall_04.obj": "d892e5d8129bc26cc0f8f5383d2acec9e281598920eabc5c658fd0236a8a3f54",
    "w/s/assets/scene_Wall_05.obj": "1eb085cf25eec9e93b46908287f5ef07839f9331acd1159350e5276eb4e495c3",
-   "w/s/s.xml": "d0464db80f8cf49c3dce93b564bfc92540185efdc1a490e564d3d6eb83230097"
+   "w/s/s.xml": "daf7fd675a3e90a52129b555ae1b375542afb64ae4293954d19d3620fb5084b3"
   },
   "l_room_with_a_door": {
    "scene/floorplan.json": "0b321a8dffc7c3a3ca97e5238c817aec5218f0ad04a27ca74f1745f209a6befb",
@@ -354,7 +354,7 @@
    "w/s/assets/scene_Wall_06.obj": "9da9e7ce862f7a96315c3262f412e9d4bc531121a246c16f21e995007c7fc4da",
    "w/s/assets/scene_Wall_07.obj": "7bc7114e90f3ddbe1a6fdba752990b0d13ac4bb0b0d3c6042fa54c6a4a1b5b5d",
    "w/s/assets/scene_Wall_08.obj": "1faf08d16e9cc5e37d79113873d51f2b193a01d52d61a73a7b9ba42de2d45e80",
-   "w/s/s.xml": "57c9b054ae621ddf7373abe3b546dcca04cdc11ffda0b6078171026e53cdc6e3"
+   "w/s/s.xml": "c0824805545330d640d06c4df8ade1201e3cc3fa037a7b7410ff9e6a1fab9c6a"
   },
   "run_on_corner": {
    "scene/floorplan.json": "a6560c6479fe16af477b6005fb0c7ba4e20bf50f8f130c6676263db3dad83fe1",
@@ -370,7 +370,7 @@
    "w/s/assets/scene_Wall_02.obj": "c5dd10a6af8f890e6a7f3400bf0b872193685a5f1b0fc9c7471f6c7242809178",
    "w/s/assets/scene_Wall_03.obj": "a99eecfba51d0b6d4bf21a5eb1a6ef8a59ef5fc8bbc94b6361bba31580a6ce9f",
    "w/s/assets/scene_Wall_04.obj": "aea9dc4dfac93e31e0dcaaaec2f462055a7f954ed407a7ae8d053b8035466e6f",
-   "w/s/s.xml": "f57bca9231cdf3caa0cf8833dd24ec458d07cf24fccab0a1cdf8e7563137375d"
+   "w/s/s.xml": "f877babdcb964a6f7715462a3a08d81f9cf43b16c46f9e1858ea8d89a476f93c"
   },
   "triangle": {
    "scene/floorplan.json": "3fa18fcbbc3f039a291a24807da2f7ee180e5529f8a3314175cf205ab8703c1c",
@@ -384,7 +384,7 @@
    "w/s/assets/scene_Wall_01.obj": "d640f169ea3d2f20fbb5ff8ec7a39698001da2d00abf358d3561fbebae070b88",
    "w/s/assets/scene_Wall_02.obj": "5360e59d84268600080bc615eb9c62f357a4945c84a3a33cd3c1b596e3350f18",
    "w/s/assets/scene_Wall_03.obj": "9d2a5aa442b7486fbd710b88a30388c5eb3cddb2f6939a5a0c9c3b721eb3875c",
-   "w/s/s.xml": "5659ea233a30e66ba5e8f4c1ab8197551ae03441d844776ecced5de9274020e2"
+   "w/s/s.xml": "dedf80901216bd56c43a8ae08e5ab8adc586495b92fcac8b38d887cd4594172a"
   }
  }
 }

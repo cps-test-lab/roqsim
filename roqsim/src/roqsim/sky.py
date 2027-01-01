@@ -33,8 +33,9 @@ grey.
 
 **How each renderer takes it.**
 
-* MuJoCo's classic renderer lights with the ambient as it is. It is not a light that can be occluded:
-  it brightens every face alike, the inside of a box as much as its outside, and throws no shadow.
+* MuJoCo's classic renderer lights with the ambient as it is. The headlight's is not occluded: it
+  brightens every face alike, the inside of a box as much as its outside. A light's own ambient goes
+  where that light does: none outside its cone, and none in its shadow when it throws one.
 * Its backdrop is a skybox of the sky's grey (:func:`backdrop_rgb`, :func:`add_backdrop`): a white
   face open to a uniform sky has the sky's own radiance, so the backdrop is as bright as a white card
   lit by the sky alone. The worlds roqsim makes carry it; one that wants another backdrop declares
@@ -80,8 +81,8 @@ LAMP_W_M2 = 3.0
 #: receives :data:`SKY_TO_LAMP` times what a lamp of ``diffuse`` 1 gives it.
 SKY_RADIANCE = SKY_TO_LAMP * LAMP_W_M2 / math.pi
 #: The name of the skybox texture :func:`add_backdrop` adds, numbered where the world has a texture
-#: of that name.
-BACKDROP_TEXTURE = "sky"
+#: of that name. A name of roqsim's own, which no model a component adds later brings.
+BACKDROP_TEXTURE = "roqsim_sky"
 #: The custom numeric that holds a world's sky where its own lights are replaced (:func:`keep_sky`).
 SKY_NUMERIC = "roqsim_sky"
 

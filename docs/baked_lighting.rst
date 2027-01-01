@@ -247,7 +247,7 @@ beside ``dir``, are refused, naming the light and the key.
 sky of 1 W/(m² sr) per unit of the world's ambient -- its headlight's ambient and diffuse and its
 fixed lights' ambient. It lights every face open to it, as daylight does, so faces turned away from the
 lamps are not left to bounced light alone, and a face it cannot reach (the inside of a closed box)
-stays dark, as MuJoCo's own ambient cannot leave it. Open to all of it, a face receives pi W/m² per
+stays dark, as MuJoCo's headlight ambient cannot leave it. Open to all of it, a face receives pi W/m² per
 unit of ambient against a lamp's 3 W/m² per unit of ``diffuse``: the ratio pi / 3 a physically based
 renderer draws. An area light of ``power_w`` P gives about P / (pi d²) at d metres under it. A world
 changes the bake's sky by changing its ambient, and the bake goes stale; ``roqsim bake`` says the sky
