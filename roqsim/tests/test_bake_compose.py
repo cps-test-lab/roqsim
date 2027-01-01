@@ -1261,8 +1261,10 @@ def test_the_composition_is_its_version_s():
 
 
 def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path):
-    """The digest a composed texture is kept with covers what its composition reads -- the world's
-    normals among them, which the fingerprint does not -- and nothing else."""
+    """The digest a composed texture is kept with covers every input its composition reads -- the
+    light map's files and scale, its layout, the world's triangles, albedo UVs and normals (which
+    the fingerprint does not see), its materials' colours and their textures' texels -- and nothing
+    else."""
     from roqsim.bake.compose import match
     from roqsim.bake.compose_cache import entity_digest, texture_digests
 
@@ -1273,20 +1275,48 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
     meta = read_meta(root)
     export = analysis.export
 
-    def digests(meta=meta):
+    def digests(meta=meta, layout=None):
         jobs = match(analysis, root, meta)
+        for job in jobs:
+            if layout is not None and job[0] == "P":
+                layout(job[2])
         tex = texture_digests(export.textures)
         return {j[0]: entity_digest(j, root, meta, export.materials, tex) for j in jobs}
+
+    def only_p(changed):
+        others = {k: v for k, v in base.items() if k != "P"}
+        return (
+            changed["P"] != base["P"] and {k: v for k, v in changed.items() if k != "P"} == others
+        )
 
     base = digests()
     assert digests() == base
     assert len(set(base.values())) == len(base)
+    # Each of its light map's files the composition decodes, and the light's scale.
+    for kind in ("light", "chroma"):
+        path = root / f"P.{kind}.png"
+        data = path.read_bytes()
+        path.write_bytes(data + b"\0")
+        assert only_p(digests())
+        path.write_bytes(data)
+    assert digests() == base
+    scaled = json.loads(json.dumps(meta))
+    scaled["entities"]["P"]["light_scale"] = float(scaled["entities"]["P"]["light_scale"]) * 1.01
+    assert only_p(digests(scaled))
+    # Its layout, as read from the bake; each turned triangle.
+    assert only_p(digests(layout=lambda sub: sub.uv.__setitem__(0, sub.uv[0] * 0.5)))
+    assert only_p(digests(layout=lambda sub: sub.flip.__setitem__(0, ~sub.flip[0])))
+    # The world's triangles, albedo UVs and normals.
     ent = export.entities["P"]
+    for field in ("pos", "uv1"):
+        values = getattr(ent, field)
+        kept = values[0].copy()
+        values[0] = kept + 0.25
+        assert only_p(digests())
+        values[0] = kept
+    assert digests() == base
     ent.nrm[0] = -ent.nrm[0]
-    turned = digests()
-    assert turned["P"] != base["P"] and {k: v for k, v in turned.items() if k != "P"} == {
-        k: v for k, v in base.items() if k != "P"
-    }
+    assert only_p(digests())
     ent.nrm[0] = -ent.nrm[0]
     assert digests() == base
     brighter = digests({**meta, "exposure": 1.31})
@@ -1302,6 +1332,15 @@ def test_an_entity_s_digest_changes_with_every_input_of_its_composition(tmp_path
         "rgba": [0.5, 0.5, 0.5, 1.0],
     }
     assert digests()["P"] != base["P"]
+    # A texture on it, and then each of that texture's texels.
+    first = export.materials[export.entities["P"].mat[0]]
+    untextured = digests()
+    export.textures[99] = np.zeros((4, 4, 3), np.uint8)
+    export.materials[export.entities["P"].mat[0]] = {**first, "texture": 99}
+    textured = digests()
+    assert textured["P"] != untextured["P"]
+    export.textures[99][3, 2, 1] = 1
+    assert digests()["P"] != textured["P"]
 
 
 def _store_composed(world, root):
@@ -1485,10 +1524,11 @@ def test_an_entity_missing_some_geoms_composes_and_the_rest_are_read(tmp_path):
     assert stats["composed"]["why"] == {"some geoms of the light map are not in the world": 1}
 
 
-@pytest.mark.parametrize("damage", ["file", "another bake's file", "record"])
+@pytest.mark.parametrize("damage", ["file", "a flipped bit", "another bake's file", "record"])
 def test_an_unreadable_composed_texture_composes_with_a_warning(tmp_path, caplog, damage):
-    """A texture that is no image, one another bake made (a merge that took the file without its
-    record) and a record that lacks a value each compose that light map, and only it."""
+    """A texture that is no image, one with a single bit flipped (which may still decode, to other
+    texels), one another bake made (a merge that took the file without its record) and a record that
+    lacks a value each compose that light map, and only it."""
     from roqsim.bake.store import encode_composed
 
     world = write_world(tmp_path)
@@ -1499,6 +1539,11 @@ def test_an_unreadable_composed_texture_composes_with_a_warning(tmp_path, caplog
     says = "P.composed.webp"
     if damage == "file":
         (root / record["file"]).write_bytes(b"not an image")
+    elif damage == "a flipped bit":
+        path = root / record["file"]
+        data = bytearray(path.read_bytes())
+        data[len(data) // 2] ^= 0x10
+        path.write_bytes(bytes(data))
     elif damage == "record":
         del record["emission"]
         (root / "bake.json").write_text(json.dumps(meta))
