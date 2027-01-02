@@ -162,6 +162,12 @@ counts in the sky, and so in the bake, and leaves the backdrop as it was.
 
 An MJCF written by hand with no skybox draws MuJoCo's black, as any MuJoCo tool draws it.
 
+**A camera's image holds the backdrop** wherever no geometry is: in a room without walls or a ceiling that
+can be most of the picture, and what reads the image (a detector, a policy) reads it too. The same goes for a
+recording rendered again: the backdrop is that of the roqsim that renders it. To repeat a study on camera
+images, pin the version of roqsim it ran with. The empty room, the floorplan and the height-field worlds have
+no key for another backdrop; a world of its own MJCF declares one, as above.
+
 **One ratio to a lamp.** MuJoCo's classic renderer, the bake and a physically based renderer behind the
 render socket share it; ``filament`` does not: it draws the backdrop, and lights with its own
 environment and intensities, as above. The ratio is what a face fully open to the sky receives from one unit
