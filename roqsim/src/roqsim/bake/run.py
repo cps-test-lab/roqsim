@@ -952,8 +952,8 @@ def bake(
             f"{_mb(low)} to {_mb(high)} MB"
             + (" with the composed textures" if store_composed else "")
             + f", max_mb {cap / 1e6:g}; sky "
-            f"{analysis.light['sky']:g}"
-            + ("" if analysis.light.get("sky_given") else " (the rule's)")
+            f"{analysis.light['sky']:g} W/(m² sr), the world's ambient of "
+            f"{analysis.light['ambient']:g}"
             + (f"; reusing the UV layout of {len(reused)}" if reused else "")
         )
         this_run = {

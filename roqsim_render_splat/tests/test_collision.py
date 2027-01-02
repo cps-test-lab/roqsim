@@ -88,3 +88,12 @@ def test_a_world_that_places_no_splat_is_said(tmp_path, capsys):
     world.write_text("sim: {}\ncomponents: []\n")
     assert collision.main([str(world), "--out", str(tmp_path / "c.xml")]) == 2
     assert "places no splat" in capsys.readouterr().err
+
+
+def test_the_fitted_room_has_the_backdrop_of_its_sky():
+    from roqsim.sky import backdrop_rgb, sky_of_spec
+
+    room = {"walls": [{"centre": [1, 0, 1], "half": [0.05, 1, 1]}], "boxes": []}
+    spec = mujoco.MjSpec.from_string(collision.mjcf(room, "room"))
+    (box,) = [t for t in spec.textures if t.type == mujoco.mjtTexture.mjTEXTURE_SKYBOX]
+    assert list(box.rgb1) == pytest.approx(backdrop_rgb(sky_of_spec(spec)))

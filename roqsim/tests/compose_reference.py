@@ -28,7 +28,6 @@ from roqsim.bake.compose import (
     _rig,
     _spec_geom,
     _visual_name,
-    _welded_to_world,
     affine_uv,
     barycentric,
     detail_upscale,
@@ -40,6 +39,7 @@ from roqsim.bake.compose import (
 )
 from roqsim.bake.settings import RIG, rig_light
 from roqsim.bake.store import BakeError, EntityMaps, read_entity
+from roqsim.sky import welded_to_world
 
 
 def compose_entity(
@@ -204,7 +204,7 @@ def compose(
         "light": {
             light.name
             for light in spec.lights
-            if light.name and not _welded_to_world(light.parent, spec)
+            if light.name and not welded_to_world(light.parent, spec)
         },
     }
     adds = []

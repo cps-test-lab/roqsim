@@ -6,6 +6,7 @@
   </visual>
 
   <asset>
+    <texture type="skybox" colorspace="auto" name="roqsim_sky" builtin="flat" rgb1="0.7 0.7 0.7" rgb2="0.7 0.7 0.7" width="8" height="48"/>
     <texture type="2d" colorspace="auto" name="ground_tex" builtin="checker" rgb1="0.85 0.85 0.85" rgb2="0.78 0.78 0.79" width="512" height="512"/>
     <material name="ground_mat" texture="ground_tex" texuniform="true" reflectance="0.2"/>
     <mesh name="scene_turtlebot3_world_turtlebot3_world_symbol_one_one" content_type="model/obj" file="turtlebot3_world_turtlebot3_world_symbol_one_one.obj" inertia="shell"/>

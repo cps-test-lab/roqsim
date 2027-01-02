@@ -171,6 +171,7 @@ from roqsim.flex import (
 from roqsim.models import ModelError, apply_assets, resolve_model
 from roqsim.plugin import Plugin
 from roqsim.pose import PoseError, parse_pose
+from roqsim.sky import drop_backdrop
 from roqsim.types import Transform, Transforms
 
 _TF_MODES = (False, "dynamic", "static")
@@ -414,6 +415,8 @@ class SpawnModelPlugin(Plugin):
         frame = spec.worldbody.add_frame()
         frame.pos = self.pos
         frame.quat = self.quat
+        # A scene roqsim generated, spawned as a model: its backdrop stays with its own world.
+        drop_backdrop(child)
         spec.attach(child, prefix=self.prefix, frame=frame)
 
     def _apply_physics_overrides(self, child: mujoco.MjSpec, bodies, asset) -> None:

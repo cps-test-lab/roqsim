@@ -48,7 +48,8 @@ from roqsim.render import (
     reset_to_home,
 )
 from roqsim.rendering import FrameRenderer
-from roqsim.world import FLOOR_RGB1, FLOOR_RGB2, SKY_RGB1, SKY_RGB2
+from roqsim.sky import add_backdrop
+from roqsim.world import FLOOR_RGB1, FLOOR_RGB2, ROOM_SKY
 
 _SIZE = 480  # square source PNG; the doc pages display it at ~150px.
 
@@ -84,14 +85,8 @@ def _ground_and_light(spec: mujoco.MjSpec) -> None:
     """Give a bare model MJCF the room's checker ground (named ``floor``) + a light so it renders lit
     and grounded. Some robot models reference a world-provided ``floor`` in a contact pair and won't
     compile standalone without it. No-ops when the model already defines a ``floor``/its own light."""
-    if not any(g.name == "floor" for g in spec.geoms):
-        sky = spec.add_texture()
-        sky.name = "ss_sky"
-        sky.type = mujoco.mjtTexture.mjTEXTURE_SKYBOX
-        sky.builtin = mujoco.mjtBuiltin.mjBUILTIN_GRADIENT
-        sky.width = sky.height = 512
-        sky.rgb1 = SKY_RGB1
-        sky.rgb2 = SKY_RGB2
+    grounded = not any(g.name == "floor" for g in spec.geoms)
+    if grounded:
         tex = spec.add_texture()
         tex.name = "ss_grid"
         tex.type = mujoco.mjtTexture.mjTEXTURE_2D
@@ -120,6 +115,10 @@ def _ground_and_light(spec: mujoco.MjSpec) -> None:
         light.diffuse = [PREVIEW_LIGHT_DIFFUSE] * 3
         spec.visual.headlight.diffuse = [PREVIEW_HEADLIGHT_DIFFUSE] * 3
         spec.visual.headlight.ambient = [PREVIEW_HEADLIGHT_AMBIENT] * 3
+    if grounded:
+        # The room's backdrop, as `roqsim render` of the model keeps it: the preview's own light is
+        # brighter than the room's, and its sky would be white, hiding a white model.
+        add_backdrop(spec, ROOM_SKY)
 
 
 def mounts_devices(model_file: Path) -> bool:

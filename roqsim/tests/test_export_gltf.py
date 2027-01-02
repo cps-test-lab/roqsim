@@ -1369,6 +1369,20 @@ def test_a_fixed_light_is_a_punctual_light_on_its_body_shining_along_its_directi
     assert glb.json["scenes"][0]["extras"]["headlight"]["active"] is False
 
 
+def test_the_scene_carries_the_worlds_sky(tmp_path):
+    from roqsim.sky import SKY_RADIANCE
+
+    model, data = _compile(_LIGHTS)
+    sky = _export(model, data, tmp_path).json["scenes"][0]["extras"]["sky"]
+    # The headlight is off; no light has an ambient.
+    assert sky == {"ambient": 0.0, "radiance": 0.0, "backdrop": [0.0, 0.0, 0.0]}
+    model, data = _compile(_LIGHTS.replace('active="0" ', 'ambient="0.3 0.3 0.3" '))
+    sky = _export(model, data, tmp_path).json["scenes"][0]["extras"]["sky"]
+    assert sky["ambient"] == pytest.approx(0.5)  # ambient 0.3, diffuse 0.2
+    assert sky["radiance"] == pytest.approx(SKY_RADIANCE * 0.5)
+    assert sky["backdrop"] == pytest.approx([0.5] * 3)
+
+
 def test_a_light_shining_straight_up_is_turned_half_round():
     from roqsim.export_gltf import rotation_onto
 

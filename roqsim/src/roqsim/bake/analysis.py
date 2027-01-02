@@ -36,7 +36,6 @@ def analyse(
     settings: BakeSettings,
     *,
     lights="auto",
-    sky: float | None = None,
     emitters: list[dict] | None = None,
     exclude: tuple[str, ...] = (),
     occluders: tuple[str, ...] | None = None,
@@ -46,7 +45,7 @@ def analyse(
     export = export_world(
         m, d, settings, emitter_geoms=geom_to_source, exclude=tuple(exclude), occluders=occluders
     )
-    light = bake_lights.resolve(m, d, lights, sources, export.bounds, sky=sky)
+    light = bake_lights.resolve(m, d, lights, sources, export.bounds)
     return Analysis(export, light, fp.compute(export, light, settings), settings, model=m)
 
 

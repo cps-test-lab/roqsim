@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import tempfile
 import textwrap
 from pathlib import Path
@@ -226,7 +225,11 @@ def test_a_removed_ceiling_draws_the_rest_baked(tmp_path):
 def test_a_robot_in_the_world_keeps_its_bake(tmp_path):
     world = write_world(tmp_path)
     synthetic_bake(world)
-    robot = '<body name="bot" pos="0 1 0.2"><freejoint/><geom name="bot" type="box" size="0.2 0.2 0.1"/></body>'
+    # Its headlamp's ambient is no part of the world's sky, so the bake's light is the same.
+    robot = (
+        '<body name="bot" pos="0 1 0.2"><freejoint/><geom name="bot" type="box" size="0.2 0.2 0.1"/>'
+        '<light name="headlamp" ambient="0.4 0.4 0.4"/></body>'
+    )
     (tmp_path / "room.xml").write_text(room(extra=robot))
     engine = loaded(world)
     try:
@@ -244,6 +247,31 @@ def test_the_bake_is_kept_beside_the_mjcf_and_reads_back(tmp_path):
     for entry in meta["entities"].values():
         for f in entry["files"]:
             assert (root / f).is_file()
+
+
+def test_a_world_that_sets_the_bakes_sky_is_refused_saying_what_to_set(tmp_path):
+    """The bake's sky is the world's ambient (roqsim.sky); a ``sky`` key would light the bake alone."""
+    with pytest.raises(PluginError, match="the bake's sky is the world's ambient"):
+        loaded(write_world(tmp_path, sky=20))
+
+
+def test_a_baked_worlds_sky_is_the_one_it_was_baked_with_not_its_rigs(tmp_path):
+    from roqsim.sky import sky
+
+    world = write_world(tmp_path)
+    unbaked = loaded(world)
+    had = sky(unbaked.ctx.model)
+    unbaked.shutdown()
+    synthetic_bake(world)
+    engine = loaded(world)
+    try:
+        assert codes(engine) == ["bake_used"]
+        m = engine.ctx.model
+        # The rig's own ambient is another number: read from its lights, the sky would be that.
+        assert sum(float(np.mean(a)) for a in m.light_ambient) != pytest.approx(had)
+        assert sky(m) == pytest.approx(had)
+    finally:
+        engine.shutdown()
 
 
 def test_a_composed_texture_reads_back_byte_for_byte(tmp_path):
@@ -290,33 +318,6 @@ def test_a_rewritten_bake_keeps_only_the_composed_textures_it_lists(tmp_path):
     assert sorted(p.name for p in root.iterdir()) == ["a.composed.webp", "a.light.png", "bake.json"]
     write(root, {"format": 1}, {"a.light.png": b"a"})
     assert sorted(p.name for p in root.iterdir()) == ["a.light.png", "bake.json"]
-
-
-@pytest.mark.parametrize(
-    "sky, says",
-    [
-        (-1, "'sky' must be >= 0.0"),
-        ("bright", "'sky' must be float"),
-        (True, "'sky' must be float"),
-    ],
-)
-def test_a_sky_that_is_no_number_from_0_stops_the_world_as_it_loads(tmp_path, sky, says):
-    with pytest.raises(PluginError, match=re.escape(says)):
-        loaded(write_world(tmp_path, sky=sky))
-
-
-def test_a_sky_that_is_not_finite_is_refused():
-    from roqsim.plugins.baked_lighting import BakedLightingPlugin
-    from roqsim.schema import validate
-
-    for sky in (float("inf"), float("nan")):
-        errors = validate(BakedLightingPlugin.CONFIG_SCHEMA, {"sky": sky})
-        assert any("'sky' must be a finite number" in e for e in errors)
-
-
-def test_a_sky_of_a_number_from_0_loads(tmp_path):
-    for sky in (0, 0.5, 20):
-        loaded(write_world(tmp_path, sky=sky)).shutdown()
 
 
 def test_a_world_without_an_mjcf_must_name_the_path(tmp_path):

@@ -50,6 +50,13 @@ from roqsim.world import resolve_file_ref
 from .ply import SplatFileError, read_splat
 from .renderer import splat_placement
 
+#: The backdrop of the sky (:mod:`roqsim.sky`) of a room lit by MuJoCo's default headlight, as the
+#: ``<asset>`` a collision MJCF carries.
+BACKDROP = """  <asset>
+    <!-- The backdrop of its sky (roqsim.sky): MuJoCo's default headlight, ambient 0.1 + diffuse 0.4. -->
+    <texture name="roqsim_sky" type="skybox" builtin="flat" rgb1=".5 .5 .5" rgb2=".5 .5 .5" width="8" height="48"/>
+  </asset>"""
+
 
 def world_points(world: str | Path, min_opacity: float = 0.5) -> tuple[np.ndarray, dict]:
     """The opaque Gaussians' centres of *world*'s splat, in the world's frame and metres.
@@ -176,6 +183,7 @@ def mjcf(result: dict, name: str) -> str:
         f'<mujoco model="{name}">',
         "  <!-- Fitted from the splat by `roqsim splat collision`: the robot collides with these;",
         "       the splat renderer draws the capture instead, MuJoCo's renderer draws them. -->",
+        BACKDROP,
         "  <worldbody>",
         '    <light pos="0 0 3" dir="0 0 -1" diffuse=".7 .7 .7"/>',
         '    <geom name="floor" type="plane" size="0 0 0.05" rgba=".5 .5 .5 1"/>',

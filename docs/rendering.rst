@@ -124,6 +124,79 @@ decorations or the moving bodies alone, and a camera asking for either is refuse
   own, given back for the next world on its thread when it closes, and never destroyed: destroying
   one ends MuJoCo's own renderer in the same process (:doc:`architecture` §8).
 
+A world's sky
+-------------
+
+A world's sky is one number, read from its ambient (:mod:`roqsim.sky`): the headlight's ``ambient``
+and ``diffuse`` (when the headlight is on) and the ``ambient`` of every active light fixed to the
+world, each the mean of its red, green and blue. A light on what moves (a robot's headlamp) is no part
+of it::
+
+   sky = mean(headlight.ambient) + mean(headlight.diffuse) + sum of mean(light.ambient)
+
+No key of the world sets it: a world changes its sky by changing its ambient -- ``<headlight>`` and
+``<light ambient=...>`` in its MJCF, ``light.fill`` in a ``scene-to-mjcf`` scene, ``--headlight-ambient``
+of ``mjcf-to-world``. The empty room's sky is 0.67, and MuJoCo's default headlight alone is 0.5.
+
+**MuJoCo's classic renderer lights with the ambient as it is.** The headlight's
+``ambient`` is not occluded: it brightens every face alike, the inside of a box as much as its outside.
+A light's own ``ambient`` goes where that light does: none outside its cone, and none in its shadow when
+it throws one. The bake and a renderer that traces light occlude the
+sky as daylight is occluded, so an open face is lit by it and a closed one is not.
+
+**Its backdrop is the sky's grey.** What MuJoCo draws where no geometry is, is a skybox of
+``min(sky, 1)`` in each channel: a white face open to a uniform sky has the sky's own radiance, so
+the backdrop is as bright as a white card lit by the sky alone. The worlds roqsim makes carry it --
+the empty room, the floorplan and height-field worlds, and those ``scene-to-mjcf`` and
+``mjcf-to-world`` write. A world whose MJCF declares a skybox keeps its own, so a world that wants a
+black backdrop declares a black one:
+
+.. code-block:: xml
+
+   <asset>
+     <texture name="night" type="skybox" builtin="flat" rgb1="0 0 0" rgb2="0 0 0" width="8" height="48"/>
+   </asset>
+
+The backdrop is written with the world. A light with an ``ambient`` that a component adds to it afterwards
+counts in the sky, and so in the bake, and leaves the backdrop as it was.
+
+An MJCF written by hand with no skybox draws MuJoCo's black, as any MuJoCo tool draws it.
+
+**A camera's image holds the backdrop** wherever no geometry is: in a room without walls or a ceiling that
+can be most of the picture, and what reads the image (a detector, a policy) reads it too. The same goes for a
+recording rendered again: the backdrop is that of the roqsim that renders it. To repeat a study on camera
+images, pin the version of roqsim it ran with. The empty room, the floorplan and the height-field worlds have
+no key for another backdrop; a world of its own MJCF declares one, as above.
+
+**One ratio to a lamp.** MuJoCo's classic renderer, the bake and a physically based renderer behind the
+render socket share it; ``filament`` does not: it draws the backdrop, and lights with its own
+environment and intensities, as above. The ratio is what a face fully open to the sky receives from one unit
+of it, over what a face straight under a lamp of ``diffuse`` 1 receives:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Renderer
+     - The sky, per unit
+     - A lamp of ``diffuse`` 1
+     - Ratio
+   * - MuJoCo's classic renderer
+     - adds 1 times the colour, to every face
+     - adds 1 times the colour, straight under it
+     - 1
+   * - A physically based renderer behind the render socket
+     - a dome light of 1000 cd/m²: pi x 1000 lx on an open face
+     - 3000 lx
+     - pi / 3, about 1.05
+   * - The bake (:doc:`baked_lighting`)
+     - a white sky of 1 W/(m² sr): pi W/m² on an open face
+     - 3 W/m²
+     - pi / 3
+
+The two ratios, 1 and pi / 3, agree to within 5 %, so neither is corrected. The
+photometric scale and the ratio are :data:`roqsim.sky.LAMP_LUX`, :data:`roqsim.sky.DOME_NITS` and
+:data:`roqsim.sky.SKY_TO_LAMP`.
+
 What is installed, and what each takes
 --------------------------------------
 

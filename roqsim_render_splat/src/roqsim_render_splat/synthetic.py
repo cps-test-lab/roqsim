@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .collision import BACKDROP
 from .ply import Splat, write_splat
 
 #: Degree-0 spherical harmonics' constant: colour = 0.5 + SH_C0 * f_dc.
@@ -174,6 +175,7 @@ def collision_mjcf(boxes: list[Box], name: str) -> str:
     return (
         f'<mujoco model="{name}">\n'
         "  <!-- What the robot collides with. The splat renderer does not draw it; MuJoCo's does. -->\n"
+        f"{BACKDROP}\n"
         "  <worldbody>\n"
         '    <light pos="0 0 2.3" dir="0 0 -1" diffuse=".7 .7 .7"/>\n'
         + "\n".join(geoms)

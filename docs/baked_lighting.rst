@@ -171,7 +171,6 @@ The keys
                            #   default 512, high 1024); a multiple of 64 up to 4096
        map_cap: 0          # any other light map at most this across (0: the preset's, 4096)
        lights: auto        # or a list of lights, below
-       sky: 20             # a uniform white sky's radiance, W/(m² sr); left out: the rule's, below
        emitters: []        # [{match: "*/lamp_diffuser", strength_w_m2: 20.0, colour: [...], display_rgba: [...]}]
        exclude: []         # static geoms (glob on the name) left unbaked, lit live
        occluders: [...]    # the moving geoms (globs) whose shadow is baked; see below
@@ -224,9 +223,12 @@ Where the light comes from
    emissive surface of 83 W/m² in the bake, glowing at run time. The world's MJCF lights are then their
    run-time stand-ins and are not baked again.
 2. **The MJCF lights** welded to the world -- point, spot (a ``cutoff`` of 90° is a point), directional
-   as a sun.
+   as a sun. Each gives the face straight under it what a sun of its ``diffuse`` gives, 3 W/m² per
+   unit: a point or spot light at h metres above the world's origin (at least 1 m) is
+   ``3 x diffuse x 4 pi h²`` watts, as a physically based renderer scales it, so the sky stands to it
+   at the same ratio wherever it hangs.
 3. **The default** -- one area light the size of the static footprint, 10 cm under its top, facing
-   down, and a dim sky: an overcast skylight.
+   down.
 
 ``emitters`` adds lamps no material declares (a photographer's LED panel) and sets a fixture's
 strength. ``lights`` as a list replaces rules 2 and 3. Each light has a ``type``, optionally a
@@ -241,12 +243,17 @@ strength. ``lights`` as a list replaces rules 2 and 3. Each light has a ``type``
 Each key is checked when the world loads. A key the light's type does not read, and ``yaw_deg``
 beside ``dir``, are refused, naming the light and the key.
 
-``sky`` is a uniform white sky's radiance, in W/(m² sr), a finite number of 0 or more, checked when
-the world loads. Left out, the rule's sky stands: 0.0025 with the default light, 0 with fixtures,
-MJCF lights or a ``lights`` list. A sky lights every face open to it, as an environment's
-dome light does, so faces turned away from the lamps are not left to bounced light alone. Open to all
-of it, a face receives pi times ``sky`` in W/m²; an area light of ``power_w`` P gives about
-P / (pi d²) at d metres under it. The bake says the sky it used, and whether it was the rule's.
+**The sky is the world's**, whatever the rule (:doc:`rendering`, "A world's sky"): a uniform white
+sky of 1 W/(m² sr) per unit of the world's ambient -- its headlight's ambient and diffuse and its
+fixed lights' ambient. It lights every face open to it, as daylight does, so faces turned away from the
+lamps are not left to bounced light alone, and a face it cannot reach (the inside of a closed box)
+stays dark, as MuJoCo's headlight ambient cannot leave it. Open to all of it, a face receives pi W/m² per
+unit of ambient against a lamp's 3 W/m² per unit of ``diffuse``: the ratio pi / 3 a physically based
+renderer draws. An area light of ``power_w`` P gives about P / (pi d²) at d metres under it. A world
+changes the bake's sky by changing its ambient, and the bake goes stale; ``roqsim bake`` says the sky
+it used and the ambient it came from. There is no key for it: a sky for the bake alone would make the
+baked world disagree with the world drawn live, and a world that still sets ``sky`` is refused,
+saying so.
 
 Only the ratio between sources matters: one exposure per world puts the shell's lit walls at a fixed
 level.
