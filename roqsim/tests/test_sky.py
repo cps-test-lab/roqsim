@@ -108,6 +108,8 @@ def test_a_texture_of_the_worlds_own_with_the_backdrops_name_does_not_stop_the_b
     )
     assert add_backdrop(spec)
     assert [t.name for t in spec.textures] == ["roqsim_sky", "roqsim_sky_2"]
+    assert add_backdrop(spec)  # written anew, not kept as a skybox of the world's own
+    assert [t.name for t in spec.textures] == ["roqsim_sky", "roqsim_sky_2"]
     spec.compile()
 
 

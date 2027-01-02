@@ -62,6 +62,7 @@ what a lamp of 1 straight above adds), within 5 % of pi / 3, so no renderer corr
 from __future__ import annotations
 
 import math
+import re
 
 import mujoco
 import numpy as np
@@ -179,5 +180,7 @@ def drop_backdrop(spec: mujoco.MjSpec) -> None:
     """Take the backdrop :func:`add_backdrop` wrote out of *spec*: for a scene about to be attached to
     a world as a model, behind which stands the world's. A skybox of the scene's own stays."""
     for tex in list(spec.textures):
-        if tex.type == mujoco.mjtTexture.mjTEXTURE_SKYBOX and tex.name == BACKDROP_TEXTURE:
+        if tex.type == mujoco.mjtTexture.mjTEXTURE_SKYBOX and (
+            re.fullmatch(rf"{BACKDROP_TEXTURE}(_\d+)?", tex.name)
+        ):
             spec.delete(tex)
